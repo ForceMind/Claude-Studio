@@ -17,23 +17,39 @@ namespace ClaudeStudio.ControlPlane {
         public string Schema { get; set; }
         public string UpstreamHost { get; set; }
         public int UpstreamPort { get; set; }
+        public bool LiveForwardUpstream { get; set; }
         public bool StaticTemplateSyncOptIn { get; set; }
+        public string CustomClaudeExePath { get; set; }
+        public string SpaceAAccountName { get; set; }
         public string SpaceALanguage { get; set; }
         public string SpaceATimezone { get; set; }
+        public string SpaceAChildLang { get; set; }
+        public int SpaceAOffsetMinutes { get; set; }
+        public string SpaceBAccountName { get; set; }
         public string SpaceBLanguage { get; set; }
         public string SpaceBTimezone { get; set; }
+        public string SpaceBChildLang { get; set; }
+        public int SpaceBOffsetMinutes { get; set; }
         public List<PersistedProjectEntry> Projects { get; set; }
         public string LastSavedUtc { get; set; }
 
         public StudioUserConfig() {
-            Schema = "claude-studio-config-v1";
+            Schema = "claude-studio-config-v2";
             UpstreamHost = "127.0.0.1";
             UpstreamPort = 0;
+            LiveForwardUpstream = false;
             StaticTemplateSyncOptIn = false;
+            CustomClaudeExePath = "";
+            SpaceAAccountName = "ClaudeSpaceA";
             SpaceALanguage = "zh-CN";
             SpaceATimezone = "Asia/Shanghai";
+            SpaceAChildLang = "zh_CN.UTF-8";
+            SpaceAOffsetMinutes = 480;
+            SpaceBAccountName = "ClaudeSpaceB";
             SpaceBLanguage = "en-US";
             SpaceBTimezone = "America/Los_Angeles";
+            SpaceBChildLang = "en_US.UTF-8";
+            SpaceBOffsetMinutes = -420;
             Projects = new List<PersistedProjectEntry>();
             LastSavedUtc = DateTime.UtcNow.ToString("o");
         }
@@ -56,6 +72,14 @@ namespace ClaudeStudio.ControlPlane {
                 var cfg = ser.Deserialize<StudioUserConfig>(raw);
                 if (cfg == null) return new StudioUserConfig();
                 if (cfg.Projects == null) cfg.Projects = new List<PersistedProjectEntry>();
+                if (string.IsNullOrWhiteSpace(cfg.SpaceAAccountName)) cfg.SpaceAAccountName = "ClaudeSpaceA";
+                if (string.IsNullOrWhiteSpace(cfg.SpaceBAccountName)) cfg.SpaceBAccountName = "ClaudeSpaceB";
+                if (string.IsNullOrWhiteSpace(cfg.SpaceALanguage)) cfg.SpaceALanguage = "zh-CN";
+                if (string.IsNullOrWhiteSpace(cfg.SpaceATimezone)) cfg.SpaceATimezone = "Asia/Shanghai";
+                if (string.IsNullOrWhiteSpace(cfg.SpaceAChildLang)) cfg.SpaceAChildLang = "zh_CN.UTF-8";
+                if (string.IsNullOrWhiteSpace(cfg.SpaceBLanguage)) cfg.SpaceBLanguage = "en-US";
+                if (string.IsNullOrWhiteSpace(cfg.SpaceBTimezone)) cfg.SpaceBTimezone = "America/Los_Angeles";
+                if (string.IsNullOrWhiteSpace(cfg.SpaceBChildLang)) cfg.SpaceBChildLang = "en_US.UTF-8";
                 // Hard safety boundary: never auto-restore reserved host proxy port 10810 on startup.
                 if (cfg.UpstreamPort == StudioEngine.ReservedHostProxyPort) cfg.UpstreamPort = 0;
                 return cfg;
@@ -73,7 +97,7 @@ namespace ClaudeStudio.ControlPlane {
             }
             string path = string.IsNullOrWhiteSpace(customPath) ? DefaultConfigPath : customPath;
             try {
-                cfg.Schema = "claude-studio-config-v1";
+                cfg.Schema = "claude-studio-config-v2";
                 cfg.LastSavedUtc = DateTime.UtcNow.ToString("o");
                 string dir = Path.GetDirectoryName(Path.GetFullPath(path));
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);

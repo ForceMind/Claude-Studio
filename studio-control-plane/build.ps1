@@ -25,6 +25,9 @@ $sources = @(
     (Join-Path $srcDir 'HandoffGenerator.cs'),
     (Join-Path $srcDir 'OAuthCallbackRouter.cs'),
     (Join-Path $srcDir 'StudioConfig.cs'),
+    (Join-Path $srcDir 'OfficialClaudeLocator.cs'),
+    (Join-Path $srcDir 'SpaceAccountProvisioner.cs'),
+    (Join-Path $srcDir 'LiveSessionHost.cs'),
     (Join-Path $srcDir 'ClientAdapter.cs'),
     (Join-Path $srcDir 'EmbeddedProxyRelay.cs'),
     (Join-Path $srcDir 'NtfsSingleWriterEnforcer.cs'),
@@ -55,6 +58,7 @@ $args = @(
     '/reference:System.Xaml.dll',
     '/reference:System.Windows.Forms.dll',
     '/reference:System.Drawing.dll',
+    '/reference:System.Security.dll',
     '/reference:System.Web.Extensions.dll'
 ) + $sources
 
@@ -89,7 +93,8 @@ if (Test-Path -LiteralPath $vcvars) {
     }
 }
 
-$hash = (Get-FileHash -LiteralPath $outExe -Algorithm SHA256).Hash
+$sha = [Security.Cryptography.SHA256]::Create()
+try { $hash = ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($outExe)))).Replace('-', '') } finally { $sha.Dispose() }
 [pscustomobject]@{
     built = $true
     exePath = $outExe

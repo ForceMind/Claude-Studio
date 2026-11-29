@@ -5,8 +5,11 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
 
 namespace ClaudeStudio.ControlPlane {
     public static class Program {
@@ -15,16 +18,22 @@ namespace ClaudeStudio.ControlPlane {
             if (args != null && args.Length >= 2 && string.Equals(args[0], "--self-test", StringComparison.OrdinalIgnoreCase)) {
                 return RunSelfTest(args[1]);
             }
-            if (args != null && args.Length >= 1 && string.Equals(args[0], "--live-ephemeral-lab", StringComparison.OrdinalIgnoreCase)) {
-                string scriptPath = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "launch-ephemeral-real-desktop-gui.ps1"));
-                if (!File.Exists(scriptPath)) {
-                    MessageBox.Show("Missing launcher script: " + scriptPath, "Claude Studio", MessageBoxButton.OK, MessageBoxImage.Error);
-                    return 2;
-                }
-                string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
-                Process.Start(new ProcessStartInfo { FileName = ps, Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath + "\"", UseShellExecute = true });
-                return 0;
+            if (args != null && args.Length >= 2 && string.Equals(args[0], "--ephemeral-e2e-test", StringComparison.OrdinalIgnoreCase)) {
+                return RunPureCSharpEphemeralE2E(args[1]);
             }
+            if (args != null && args.Length >= 1 && (
+                string.Equals(args[0], "--live-ephemeral", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[0], "--live-ephemeral-lab", StringComparison.OrdinalIgnoreCase))) {
+                return RunInteractiveLiveMode(LiveSessionMode.EphemeralLab, "--live-ephemeral");
+            }
+            if (args != null && args.Length >= 1 && string.Equals(args[0], "--live-persistent", StringComparison.OrdinalIgnoreCase)) {
+                return RunInteractiveLiveMode(LiveSessionMode.PersistentDaily, "--live-persistent");
+            }
+            if (args != null && args.Length >= 1 && string.Equals(args[0], "--uninstall-persistent", StringComparison.OrdinalIgnoreCase)) {
+                return RunInteractiveUninstall();
+            }
+
+            // Default: double-clicking ClaudeStudioControlPlane.exe opens the clean WPF Console immediately!
             using (var engine = new StudioEngine()) {
                 var saved = StudioConfigStore.Load();
                 string cfgSummary;
@@ -34,6 +43,183 @@ namespace ClaudeStudio.ControlPlane {
                 app.Run(win);
             }
             return 0;
+        }
+
+        static bool RelaunchElevated(string flag) {
+            try {
+                string selfExe = Process.GetCurrentProcess().MainModule.FileName;
+                Process.Start(new ProcessStartInfo {
+                    FileName = selfExe,
+                    Arguments = flag,
+                    UseShellExecute = true,
+                    Verb = "runas"
+                });
+                return true;
+            } catch (System.ComponentModel.Win32Exception ex) {
+                if (ex.NativeErrorCode != 1223) {
+                    MessageBox.Show("无法提升管理员权限：" + ex.Message, "Claude Studio 控制台", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+                return false;
+            }
+        }
+
+        static int RunInteractiveUninstall() {
+            if (!SpaceAccountProvisioner.IsCurrentProcessElevated()) {
+                RelaunchElevated("--uninstall-persistent");
+                return 0;
+            }
+            try {
+                var cfg = StudioConfigStore.Load();
+                string summary = LiveSessionHost.UninstallPersistentResources(cfg, true);
+                MessageBox.Show("长期双空间清理完成：\n" + summary, "Claude Studio 控制台", MessageBoxButton.OK, MessageBoxImage.Information);
+                return 0;
+            } catch (Exception ex) {
+                MessageBox.Show("清理过程中出现错误：\n" + ex.Message, "Claude Studio 控制台", MessageBoxButton.OK, MessageBoxImage.Error);
+                return 1;
+            }
+        }
+
+        static int RunInteractiveLiveMode(LiveSessionMode mode, string selfFlag) {
+            if (!SpaceAccountProvisioner.IsCurrentProcessElevated()) {
+                RelaunchElevated(selfFlag);
+                return 0;
+            }
+
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var cfg = StudioConfigStore.Load();
+            LiveSessionHost host = null;
+            Exception bootErr = null;
+
+            // Clean dark-mode startup progress splash while pure-C# LiveSessionHost prepares accounts & app staging!
+            var splash = new Window {
+                Title = "Claude Studio 控制台 · 正在初始化",
+                Width = 480, Height = 150,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                ResizeMode = ResizeMode.NoResize,
+                WindowStyle = WindowStyle.ToolWindow,
+                Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#0F172A")),
+                Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#F8FAFC")),
+                FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI")
+            };
+            var statusText = new TextBlock {
+                Text = "正在初始化双空间安全隔离引擎...",
+                FontSize = 13.5, TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(20)
+            };
+            splash.Content = statusText;
+
+            splash.ContentRendered += (s, e) => {
+                new Thread(() => {
+                    try {
+                        host = LiveSessionHost.Start(mode, cfg, msg => {
+                            splash.Dispatcher.BeginInvoke(new Action(() => statusText.Text = msg));
+                        });
+                    } catch (Exception ex) {
+                        bootErr = ex;
+                    } finally {
+                        splash.Dispatcher.BeginInvoke(new Action(() => splash.Close()));
+                    }
+                }) { IsBackground = true }.Start();
+            };
+
+            splash.ShowDialog();
+
+            if (bootErr != null || host == null) {
+                MessageBox.Show("实机双空间引擎初始化失败：\n" + (bootErr != null ? bootErr.Message : "未知错误"),
+                    "Claude Studio 控制台", MessageBoxButton.OK, MessageBoxImage.Error);
+                app.Shutdown(1);
+                return 1;
+            }
+
+            try {
+                app.ShutdownMode = ShutdownMode.OnMainWindowClose;
+                var win = new MainWindow(host.Engine);
+                app.Run(win);
+            } finally {
+                // Guaranteed 100% pure-C# rollback when the user closes the console window!
+                try { host.Dispose(); } catch { }
+            }
+            return 0;
+        }
+
+        // Automated E2E verification of the EXACT pure-C# LiveSessionHost(EphemeralLab) path used by the GUI!
+        static int RunPureCSharpEphemeralE2E(string reportOutPath) {
+            var checks = new Dictionary<string, bool>();
+            var details = new Dictionary<string, object>();
+            string errorMsg = null;
+            string stageDirSeen = "";
+            string[] observedContainerSids = new string[0];
+
+            try {
+                var cfg = new StudioUserConfig { LiveForwardUpstream = false, UpstreamPort = 0 };
+                using (var host = LiveSessionHost.Start(LiveSessionMode.EphemeralLab, cfg)) {
+                    stageDirSeen = host.StagedAppDir;
+                    details["claudeVersion"] = host.ClaudeInfo.Version;
+                    details["claudeSource"] = host.ClaudeInfo.SourceNote;
+
+                    var snapA = host.Engine.StartSpace(SpaceId.A);
+                    var snapB = host.Engine.StartSpace(SpaceId.B);
+                    Thread.Sleep(3500);
+
+                    int cbPidA; string cbMsgA;
+                    bool cbOkA = host.Engine.DeliverOAuthCallback(SpaceId.A, "claude://standalone-e2e/cb?code=E2E_SECRET_123&state=E2E_ST_A", out cbPidA, out cbMsgA);
+                    bool secretClean = true;
+                    foreach (var log in host.Engine.GetAuditLog()) {
+                        if (log.Message.IndexOf("E2E_SECRET_123", StringComparison.Ordinal) >= 0) secretClean = false;
+                    }
+
+                    // Render live WPF MainWindow attached directly to pure-C# LiveSessionHost engine!
+                    var win = new MainWindow(host.Engine);
+                    win.ShowActivated = false;
+                    win.Left = -20000;
+                    win.Show();
+                    win.UpdateLayout();
+                    win.RefreshTelemetryOnly();
+                    bool wpfOk = (win.ActualWidth >= 900) && (win.ActualHeight >= 600);
+                    win.ExitCleanly();
+
+                    observedContainerSids = host.Backend.GetAllObservedContainerSids();
+                    checks["pureCSharpLiveDualRealDesktopStarted"] =
+                        (snapA.State == SpaceNetworkState.ProxyOnline) &&
+                        (snapB.State == SpaceNetworkState.ProxyOnline) &&
+                        (snapA.ContainerSid != snapB.ContainerSid) &&
+                        (snapA.ProxyPort != snapB.ProxyPort);
+                    checks["pureCSharpOAuthCallbackAndRedaction"] = cbOkA && (cbPidA > 0) && secretClean;
+                    checks["pureCSharpLiveWpfWindowAndExit"] = wpfOk &&
+                        host.Engine.IsSpaceStopped(SpaceId.A) && host.Engine.IsSpaceStopped(SpaceId.B);
+                    details["spaceAHelperPid"] = cbPidA;
+                    details["spaceAPort"] = snapA.ProxyPort;
+                    details["spaceBPort"] = snapB.ProxyPort;
+                }
+
+                // After LiveSessionHost.Dispose(): verify 100% pure-C# rollback!
+                int residualWfp = 0;
+                foreach (string csid in observedContainerSids) residualWfp += StudioLabWfp.CountFiltersReferencingPackage(csid);
+                bool labAGone = !SpaceAccountProvisioner.UserExists("ClaudeStudioLabA") && !Directory.Exists(@"C:\Users\ClaudeStudioLabA");
+                bool labBGone = !SpaceAccountProvisioner.UserExists("ClaudeStudioLabB") && !Directory.Exists(@"C:\Users\ClaudeStudioLabB");
+                bool stageGone = string.IsNullOrEmpty(stageDirSeen) || !Directory.Exists(stageDirSeen);
+                checks["pureCSharpZeroResidualRollback"] = (residualWfp == 0) && labAGone && labBGone && stageGone;
+                details["residualWfpFilters"] = residualWfp;
+                details["labAGone"] = labAGone;
+                details["labBGone"] = labBGone;
+                details["stageGone"] = stageGone;
+            } catch (Exception ex) {
+                errorMsg = ex.ToString();
+            }
+
+            bool allOk = (errorMsg == null) && checks.Count >= 4;
+            foreach (var kv in checks) if (!kv.Value) allOk = false;
+            var rep = new Dictionary<string, object> {
+                { "outcome", allOk ? "passed-phase10-pure-csharp-standalone-app" : "failed-phase10-pure-csharp-standalone-app" },
+                { "utcFinished", DateTime.UtcNow.ToString("o") },
+                { "error", errorMsg },
+                { "checks", checks },
+                { "details", details }
+            };
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(reportOutPath)));
+            File.WriteAllText(reportOutPath, new JavaScriptSerializer().Serialize(rep), new UTF8Encoding(false));
+            return allOk ? 0 : 1;
         }
 
         static void RunCmd(string exe, string arguments) {
@@ -81,7 +267,7 @@ namespace ClaudeStudio.ControlPlane {
                     mockUpstream = new TcpListener(IPAddress.Loopback, 0);
                     mockUpstream.Start();
                     int upPort = ((IPEndPoint)mockUpstream.LocalEndpoint).Port;
-                    mockUpstream.Stop(); // offline first!
+                    mockUpstream.Stop();
                     string errUp;
                     engine.ConfigureUpstream("127.0.0.1", upPort, false, out errUp);
                     var coldA = engine.StartSpace(SpaceId.A);
@@ -140,7 +326,7 @@ namespace ClaudeStudio.ControlPlane {
                         brief.Contains("README.md") &&
                         brief.Contains("Completed Phase 5 engine");
 
-                    // 7. Phase 9 OAuth Callback Router Validation & Secret Redaction + Config Persistence Round-Trip
+                    // 7. OAuth Callback Router Validation & Secret Redaction + Config Persistence Round-Trip
                     int cbPid; string cbMsg;
                     bool rejScheme = !engine.DeliverOAuthCallback(SpaceId.B, "https://evil.example/cb?code=1", out cbPid, out cbMsg);
                     bool rejQuote = !engine.DeliverOAuthCallback(SpaceId.B, "claude://auth?code=a\"b", out cbPid, out cbMsg);
@@ -165,10 +351,29 @@ namespace ClaudeStudio.ControlPlane {
                     checks["sanitizedConfigPersistenceRoundTrip"] = blockedSave10810 && savedOk &&
                         (loadedCfg.UpstreamPort == upPort) && (loadedCfg.Projects.Count == 1) && !loadedCfg.StaticTemplateSyncOptIn;
 
-                    // 8. Live WPF MainWindow Construction, Measure/Arrange Render Smoke & Tray/Hotkey/Timer Lifecycle
+                    // 8. Phase 10 Pure-C# Official Locator & DPAPI Vault Round-Trip & Account Name Validation
+                    var located = OfficialClaudeLocator.Discover(null);
+                    string vaultPath = Path.Combine(tempRoot, "test-vault.dat");
+                    SpaceAccountProvisioner.SaveVault(new SpaceVaultPayload {
+                        AccountA = "ClaudeSpaceA", PasswordA = "SynthPassA!1", AccountB = "ClaudeSpaceB", PasswordB = "SynthPassB!2"
+                    }, vaultPath);
+                    byte[] rawVaultBytes = File.ReadAllBytes(vaultPath);
+                    string rawVaultAscii = Encoding.UTF8.GetString(rawVaultBytes);
+                    var loadedVault = SpaceAccountProvisioner.LoadVault(vaultPath);
+                    string acctErr;
+                    bool badHostAcct = !SpaceAccountProvisioner.ValidateSafeAccountName(Environment.UserName, out acctErr);
+                    bool badAdminAcct = !SpaceAccountProvisioner.ValidateSafeAccountName("Administrator", out acctErr);
+                    bool goodSpaceAcct = SpaceAccountProvisioner.ValidateSafeAccountName("ClaudeSpaceA", out acctErr);
+                    checks["pureCSharpLocatorAndDpapiVault"] =
+                        located.Found &&
+                        (rawVaultAscii.IndexOf("SynthPassA!1", StringComparison.Ordinal) < 0) &&
+                        (loadedVault != null && loadedVault.PasswordA == "SynthPassA!1" && loadedVault.PasswordB == "SynthPassB!2") &&
+                        badHostAcct && badAdminAcct && goodSpaceAcct;
+
+                    // 9. Live WPF MainWindow Construction, Measure/Arrange Render Smoke & Tray/Hotkey/Timer Lifecycle
                     var win = new MainWindow(engine);
                     win.ShowActivated = false;
-                    win.Left = -20000; // Render off-screen cleanly without stealing user focus
+                    win.Left = -20000;
                     win.Show();
                     win.UpdateLayout();
                     win.RefreshTelemetryOnly();
@@ -176,7 +381,7 @@ namespace ClaudeStudio.ControlPlane {
                     win.ExitCleanly();
                     checks["wpfWindowAndTrayLifecycleClean"] = wpfRendered;
 
-                    // 8. Emergency Kill-Switch & Host Continuity & Sanitized Diagnostic Export (zero host username PII)
+                    // 10. Emergency Kill-Switch & Host Continuity & Sanitized Diagnostic Export (zero host username PII)
                     engine.StartSpace(SpaceId.A);
                     engine.StartSpace(SpaceId.B);
                     engine.EmergencyKillSwitchAll();
@@ -194,6 +399,7 @@ namespace ClaudeStudio.ControlPlane {
 
                     details["upstreamPort"] = upPort;
                     details["hostNativeTimezone"] = NativeTimezoneHelper.ReadWin32NativeTimezone();
+                    details["detectedClaudeVersion"] = located.Version;
                     details["diagnosticJsonBytes"] = diagJson.Length;
                 }
             } catch (Exception ex) {

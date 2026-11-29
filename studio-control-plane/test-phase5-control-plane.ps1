@@ -46,7 +46,8 @@ $fullReport = [ordered]@{
 }
 
 [IO.File]::WriteAllText($reportPath, ($fullReport | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding($false)))
-$sha12 = (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash.Substring(0, 12)
+$sha = [Security.Cryptography.SHA256]::Create()
+try { $sha12 = ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($reportPath)))).Replace('-', '').Substring(0, 12) } finally { $sha.Dispose() }
 
 [pscustomobject]@{
     runId = $runId

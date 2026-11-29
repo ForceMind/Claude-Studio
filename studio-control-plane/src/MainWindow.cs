@@ -29,6 +29,7 @@ namespace ClaudeStudio.ControlPlane {
         const int HOTKEY_SPACE_B = 0x4202;
 
         readonly StudioEngine engine;
+        readonly OfficialClaudeInstallInfo detectedClaude;
         Forms.NotifyIcon trayIcon;
         HwndSource hwndSource;
         DispatcherTimer liveRefreshTimer;
@@ -36,6 +37,7 @@ namespace ClaudeStudio.ControlPlane {
         bool allowExit;
 
         // Global bar controls
+        CheckBox liveForwardCheck;
         TextBox upstreamHostBox;
         TextBox upstreamPortBox;
         TextBlock upstreamBadge;
@@ -43,6 +45,8 @@ namespace ClaudeStudio.ControlPlane {
 
         // Space card controls
         sealed class SpaceCardUi {
+            public TextBlock TitleText;
+            public TextBlock SubTitleText;
             public TextBlock StatePill;
             public Border StatePillBorder;
             public TextBlock SidText;
@@ -52,7 +56,18 @@ namespace ClaudeStudio.ControlPlane {
         }
         readonly Dictionary<SpaceId, SpaceCardUi> cardUi = new Dictionary<SpaceId, SpaceCardUi>();
 
-        // Tabs controls
+        // Settings tab controls
+        TextBox claudeExeBox;
+        TextBlock claudeDetectStatus;
+        TextBox acctABox;
+        ComboBox langACombo;
+        ComboBox tzACombo;
+        TextBox acctBBox;
+        ComboBox langBCombo;
+        ComboBox tzBCombo;
+        TextBlock settingsStatusText;
+
+        // Projects & templates controls
         TextBox projectPathBox;
         ListBox projectListBox;
         TextBlock projectStatusText;
@@ -60,15 +75,17 @@ namespace ClaudeStudio.ControlPlane {
         TextBox templateSourceBox;
         TextBlock templateStatusText;
 
+        // Handoff controls
         ComboBox handoffDirCombo;
         TextBox handoffSummaryBox;
         TextBox handoffNextBox;
         TextBox handoffPreviewBox;
 
-        TextBox localeMatrixBox;
-        TextBox auditLogBox;
+        // OAuth / Diagnostics / Audit controls
         TextBox oauthUrlBox;
         TextBlock oauthStatusText;
+        TextBox localeMatrixBox;
+        TextBox auditLogBox;
 
         static MediaBrush HexBrush(string hex) {
             var c = (MediaColor)System.Windows.Media.ColorConverter.ConvertFromString(hex);
@@ -79,11 +96,12 @@ namespace ClaudeStudio.ControlPlane {
 
         public MainWindow(StudioEngine studioEngine) {
             engine = studioEngine;
-            Title = "Claude Studio · 双空间沙盒控制面 (" + engine.ModeLabel + ")";
-            Width = 1040;
-            Height = 760;
-            MinWidth = 920;
-            MinHeight = 660;
+            detectedClaude = OfficialClaudeLocator.Discover(engine.CustomClaudeExePath);
+            Title = "Claude Studio 控制台 · " + engine.ModeLabel;
+            Width = 1120;
+            Height = 820;
+            MinWidth = 960;
+            MinHeight = 700;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = HexBrush("#0F172A");
             Foreground = HexBrush("#F8FAFC");
@@ -108,8 +126,8 @@ namespace ClaudeStudio.ControlPlane {
             hwndSource = HwndSource.FromHwnd(helper.Handle);
             if (hwndSource != null) {
                 hwndSource.AddHook(WndProc);
-                bool a = RegisterHotKey(helper.Handle, HOTKEY_SPACE_A, MOD_CONTROL | MOD_ALT, 0x31 /* '1' */);
-                bool b = RegisterHotKey(helper.Handle, HOTKEY_SPACE_B, MOD_CONTROL | MOD_ALT, 0x32 /* '2' */);
+                bool a = RegisterHotKey(helper.Handle, HOTKEY_SPACE_A, MOD_CONTROL | MOD_ALT, 0x31);
+                bool b = RegisterHotKey(helper.Handle, HOTKEY_SPACE_B, MOD_CONTROL | MOD_ALT, 0x32);
                 hotkeysRegistered = a || b;
             }
         }
@@ -127,15 +145,15 @@ namespace ClaudeStudio.ControlPlane {
             trayIcon = new Forms.NotifyIcon {
                 Icon = SystemIcons.Shield,
                 Visible = true,
-                Text = "Claude Studio 双空间控制面"
+                Text = "Claude Studio 双空间控制台"
             };
             var menu = new Forms.ContextMenuStrip();
-            menu.Items.Add("显示控制面", null, (s, e) => ShowAndActivate());
+            menu.Items.Add("显示控制台", null, (s, e) => ShowAndActivate());
             menu.Items.Add("启动 / 聚焦 Space A (Ctrl+Alt+1)", null, (s, e) => { engine.StartSpace(SpaceId.A); ShowAndActivate(); });
             menu.Items.Add("启动 / 聚焦 Space B (Ctrl+Alt+2)", null, (s, e) => { engine.StartSpace(SpaceId.B); ShowAndActivate(); });
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("一键全部急停离线", null, (s, e) => engine.EmergencyKillSwitchAll());
-            menu.Items.Add("退出并全量清理回滚", null, (s, e) => ExitCleanly());
+            menu.Items.Add("退出并全量回收 WFP 规则", null, (s, e) => ExitCleanly());
             trayIcon.ContextMenuStrip = menu;
             trayIcon.DoubleClick += (s, e) => ShowAndActivate();
         }
@@ -154,7 +172,6 @@ namespace ClaudeStudio.ControlPlane {
 
         void OnWindowClosing(object sender, System.ComponentModel.CancelEventArgs e) {
             if (!allowExit) {
-                // Clean exit by default when user clicks X (prevents hidden orphan window); tray menu also available.
                 engine.EmergencyKillSwitchAll();
             }
         }
@@ -172,16 +189,21 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         UIElement BuildLayout() {
-            var root = new Grid { Margin = new Thickness(16) };
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Global bar
+            var root = new Grid { Margin = new Thickness(14) };
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Mode banner
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Global proxy bar
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Dual cards
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Tabs
 
+            var banner = BuildModeBanner();
+            Grid.SetRow(banner, 0);
+            root.Children.Add(banner);
+
             var topBar = BuildGlobalBar();
-            Grid.SetRow(topBar, 0);
+            Grid.SetRow(topBar, 1);
             root.Children.Add(topBar);
 
-            var cardsGrid = new Grid { Margin = new Thickness(0, 12, 0, 12) };
+            var cardsGrid = new Grid { Margin = new Thickness(0, 10, 0, 10) };
             cardsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             cardsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
             cardsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -194,13 +216,135 @@ namespace ClaudeStudio.ControlPlane {
             Grid.SetColumn(cardB, 2);
             cardsGrid.Children.Add(cardB);
 
-            Grid.SetRow(cardsGrid, 1);
+            Grid.SetRow(cardsGrid, 2);
             root.Children.Add(cardsGrid);
 
             var tabs = BuildTabs();
-            Grid.SetRow(tabs, 2);
+            Grid.SetRow(tabs, 3);
             root.Children.Add(tabs);
             return root;
+        }
+
+        Border BuildModeBanner() {
+            bool isLive = engine.IsLiveBackend;
+            bool isPersistent = engine.SessionMode == LiveSessionMode.PersistentDaily;
+            string bgHex = isPersistent ? "#064E3B" : (isLive ? "#134E4A" : "#1E293B");
+            string borderHex = isPersistent ? "#10B981" : (isLive ? "#14B8A6" : "#3B82F6");
+
+            var border = new Border {
+                Background = HexBrush(bgHex),
+                BorderBrush = HexBrush(borderHex),
+                BorderThickness = new Thickness(1.2),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(14, 9, 14, 9),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            var dock = new DockPanel { LastChildFill = true };
+
+            var rightBtns = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+            if (!isLive) {
+                var ephBtn = MakeButton("▶ 启动临时实机双空间（免建账号·关窗全清）", "#0F766E", "#FFFFFF");
+                ephBtn.FontWeight = FontWeights.Bold;
+                ephBtn.Click += (s, e) => ElevateIntoMode("--live-ephemeral", false);
+                var perBtn = MakeButton("★ 启动长期双空间实机模式（保留资料）", "#2563EB", "#FFFFFF");
+                perBtn.FontWeight = FontWeights.Bold;
+                perBtn.Click += (s, e) => StartPersistentModeWithConfirm();
+                rightBtns.Children.Add(ephBtn);
+                rightBtns.Children.Add(perBtn);
+            } else {
+                var noteBadge = new TextBlock {
+                    Text = isPersistent
+                        ? "已连接实机 PSEC 1.1 · 关闭窗口自动清零 WFP，保留独立登录资料"
+                        : "已连接临时实机 PSEC 1.1 · 关闭窗口自动删除临时账户与全部 WFP",
+                    Foreground = HexBrush("#CCFBF1"), FontSize = 12, FontWeight = FontWeights.SemiBold,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                rightBtns.Children.Add(noteBadge);
+            }
+            DockPanel.SetDock(rightBtns, Dock.Right);
+            dock.Children.Add(rightBtns);
+
+            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            left.Children.Add(new TextBlock {
+                Text = "当前模式：" + engine.ModeLabel,
+                FontSize = 14, FontWeight = FontWeights.Bold, Foreground = HexBrush("#F8FAFC")
+            });
+            string claudeLabel = detectedClaude.Found
+                ? string.Format("官方 Claude Desktop 已就绪：v{0}（零修改宿主安装）", detectedClaude.Version)
+                : "未自动检测到官方 Claude Desktop（请在「空间与代理设置」中指定 claude.exe）";
+            left.Children.Add(new TextBlock {
+                Text = claudeLabel,
+                FontSize = 11.5, Foreground = HexBrush(detectedClaude.Found ? "#A7F3D0" : "#FDE68A"),
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+            dock.Children.Add(left);
+
+            border.Child = dock;
+            return border;
+        }
+
+        void ElevateIntoMode(string flag, bool closeCurrentOnSuccess) {
+            if (!detectedClaude.Found && flag != "--uninstall-persistent") {
+                MessageBox.Show("尚未检测到官方 Claude Desktop，请先在「空间与代理设置」中指定 claude.exe。", "未检测到客户端", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            SaveCurrentConfigSilent();
+            try {
+                string selfExe = Process.GetCurrentProcess().MainModule.FileName;
+                Process.Start(new ProcessStartInfo {
+                    FileName = selfExe,
+                    Arguments = flag,
+                    UseShellExecute = true,
+                    Verb = "runas"
+                });
+                if (closeCurrentOnSuccess || flag == "--live-ephemeral" || flag == "--live-persistent") {
+                    ExitCleanly();
+                }
+            } catch (System.ComponentModel.Win32Exception ex) {
+                if (ex.NativeErrorCode != 1223) {
+                    MessageBox.Show("无法启动管理员模式：" + ex.Message, "启动失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+            } catch (Exception ex) {
+                MessageBox.Show("启动异常：" + ex.Message, "启动失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+
+        void StartPersistentModeWithConfirm() {
+            ApplySettingsFormToEngine();
+            var cfg = engine.ExportUserConfig(templateOptInCheck != null && templateOptInCheck.IsChecked == true);
+            string errA, errB;
+            if (!SpaceAccountProvisioner.ValidateSafeAccountName(cfg.SpaceAAccountName, out errA)) {
+                MessageBox.Show("Space A 账户名无效：" + errA, "设置检查", MessageBoxButton.OK, MessageBoxImage.Warning); return;
+            }
+            if (!SpaceAccountProvisioner.ValidateSafeAccountName(cfg.SpaceBAccountName, out errB)) {
+                MessageBox.Show("Space B 账户名无效：" + errB, "设置检查", MessageBoxButton.OK, MessageBoxImage.Warning); return;
+            }
+            if (string.Equals(cfg.SpaceAAccountName, cfg.SpaceBAccountName, StringComparison.OrdinalIgnoreCase)) {
+                MessageBox.Show("Space A 与 Space B 不能使用相同的账户名。", "设置检查", MessageBoxButton.OK, MessageBoxImage.Warning); return;
+            }
+
+            string netDesc = (cfg.LiveForwardUpstream && cfg.UpstreamPort > 0)
+                ? string.Format("转发至指定上游代理 {0}:{1}", cfg.UpstreamHost, cfg.UpstreamPort)
+                : "本地零外网演练模式（可在启动后随时切换至指定上游）";
+            var ans = MessageBox.Show(
+                string.Format(
+                    "将通过 UAC 启动【长期双空间实机模式】：\n\n" +
+                    "• Space A 标准账户：{0}（{1} · {2}）\n" +
+                    "• Space B 标准账户：{3}（{4} · {5}）\n" +
+                    "• 代理出口模式：{6}\n" +
+                    "• 账户随机强密码仅经 Windows DPAPI 加密存放在当前用户目录，随时可在软件内一键卸载清理；\n" +
+                    "• 绝不修改宿主 WindowsApps、C:\\、桌面 ACL、系统 DNS 或 10810 端口。\n\n是否继续？",
+                    cfg.SpaceAAccountName, cfg.SpaceALanguage, cfg.SpaceATimezone,
+                    cfg.SpaceBAccountName, cfg.SpaceBLanguage, cfg.SpaceBTimezone, netDesc),
+                "确认启动长期双空间实机模式", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (ans != MessageBoxResult.Yes) return;
+            ElevateIntoMode("--live-persistent", true);
+        }
+
+        void SaveCurrentConfigSilent() {
+            ApplySettingsFormToEngine();
+            string ignored;
+            StudioConfigStore.Save(engine.ExportUserConfig(templateOptInCheck != null && templateOptInCheck.IsChecked == true), out ignored);
         }
 
         Border BuildGlobalBar() {
@@ -209,7 +353,7 @@ namespace ClaudeStudio.ControlPlane {
                 BorderBrush = HexBrush("#334155"),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(14, 10, 14, 10)
+                Padding = new Thickness(14, 9, 14, 9)
             };
             var dock = new DockPanel { LastChildFill = true };
 
@@ -220,12 +364,30 @@ namespace ClaudeStudio.ControlPlane {
             dock.Children.Add(killBtn);
 
             var left = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+            liveForwardCheck = new CheckBox {
+                Content = "转发至真实上游",
+                IsChecked = engine.LiveForwardUpstream,
+                Foreground = HexBrush("#E2E8F0"),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0),
+                ToolTip = "取消勾选=本地零外网演练；勾选=经独立指定上游代理正常访问外部服务"
+            };
+            left.Children.Add(liveForwardCheck);
+
             left.Children.Add(new TextBlock {
-                Text = "上游代理：", VerticalAlignment = VerticalAlignment.Center,
-                Foreground = HexBrush("#CBD5E1"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 6, 0)
+                Text = "上游：", VerticalAlignment = VerticalAlignment.Center,
+                Foreground = HexBrush("#CBD5E1"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 4, 0)
             });
-            upstreamHostBox = new TextBox { Text = string.IsNullOrWhiteSpace(engine.UpstreamHost) ? "127.0.0.1" : engine.UpstreamHost, Width = 92, Padding = new Thickness(6, 4, 6, 4), Background = HexBrush("#0F172A"), Foreground = MediaBrushes.White, BorderBrush = HexBrush("#475569") };
-            upstreamPortBox = new TextBox { Text = engine.UpstreamPort > 0 ? engine.UpstreamPort.ToString() : "59100", Width = 62, Padding = new Thickness(6, 4, 6, 4), Margin = new Thickness(4, 0, 6, 0), Background = HexBrush("#0F172A"), Foreground = MediaBrushes.White, BorderBrush = HexBrush("#475569") };
+            upstreamHostBox = new TextBox {
+                Text = string.IsNullOrWhiteSpace(engine.UpstreamHost) ? "127.0.0.1" : engine.UpstreamHost,
+                Width = 88, Padding = new Thickness(6, 4, 6, 4),
+                Background = HexBrush("#0F172A"), Foreground = MediaBrushes.White, BorderBrush = HexBrush("#475569")
+            };
+            upstreamPortBox = new TextBox {
+                Text = engine.UpstreamPort > 0 ? engine.UpstreamPort.ToString() : "59100",
+                Width = 60, Padding = new Thickness(6, 4, 6, 4), Margin = new Thickness(4, 0, 6, 0),
+                Background = HexBrush("#0F172A"), Foreground = MediaBrushes.White, BorderBrush = HexBrush("#475569")
+            };
             left.Children.Add(upstreamHostBox);
             left.Children.Add(upstreamPortBox);
 
@@ -237,7 +399,7 @@ namespace ClaudeStudio.ControlPlane {
                     return;
                 }
                 string err;
-                if (!engine.ConfigureUpstream(upstreamHostBox.Text, port, false, out err)) {
+                if (!engine.ConfigureUpstreamMode(upstreamHostBox.Text, port, liveForwardCheck.IsChecked == true, false, out err)) {
                     MessageBox.Show(err, "安全边界拦截", MessageBoxButton.OK, MessageBoxImage.Warning);
                 }
             };
@@ -245,26 +407,21 @@ namespace ClaudeStudio.ControlPlane {
 
             var saveCfgBtn = MakeButton("保存配置", "#1E40AF", "#FFFFFF");
             saveCfgBtn.Click += (s, e) => {
+                ApplySettingsFormToEngine();
                 string err;
                 var cfg = engine.ExportUserConfig(templateOptInCheck != null && templateOptInCheck.IsChecked == true);
                 if (StudioConfigStore.Save(cfg, out err)) {
-                    MessageBox.Show("已保存脱敏配置（不含任何凭据或私有代理认证）：\n" + StudioConfigStore.DefaultConfigPath, "保存成功", MessageBoxButton.OK, MessageBoxImage.Information);
+                    MessageBox.Show("已保存脱敏配置（不含任何密码或凭据）：\n" + StudioConfigStore.DefaultConfigPath, "保存成功", MessageBoxButton.OK, MessageBoxImage.Information);
                 } else {
                     MessageBox.Show("保存失败：" + err, "配置保存拦截", MessageBoxButton.OK, MessageBoxImage.Warning);
                 }
             };
             left.Children.Add(saveCfgBtn);
 
-            if (!engine.IsLiveBackend) {
-                var liveLabBtn = MakeButton("实机双空间演练 (UAC)", "#0F766E", "#FFFFFF");
-                liveLabBtn.Click += (s, e) => LaunchEphemeralRealDesktopLab();
-                left.Children.Add(liveLabBtn);
-            }
-
-            upstreamBadge = new TextBlock { Text = "● 上游未连通", Foreground = HexBrush("#F59E0B"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 12, 0), FontWeight = FontWeights.SemiBold };
+            upstreamBadge = new TextBlock { Text = "● 上游未连通", Foreground = HexBrush("#F59E0B"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 10, 0), FontWeight = FontWeights.SemiBold };
             left.Children.Add(upstreamBadge);
 
-            hostBadge = new TextBlock { Text = "● 宿主在线", Foreground = HexBrush("#10B981"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0), FontWeight = FontWeights.SemiBold };
+            hostBadge = new TextBlock { Text = "● 宿主在线", Foreground = HexBrush("#10B981"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), FontWeight = FontWeights.SemiBold };
             left.Children.Add(hostBadge);
 
             var hostBtn = MakeButton("测宿主对照", "#334155", "#E2E8F0");
@@ -291,60 +448,65 @@ namespace ClaudeStudio.ControlPlane {
             DockPanel.SetDock(stripe, Dock.Top);
             outer.Children.Add(stripe);
 
-            var body = new StackPanel { Margin = new Thickness(14, 12, 14, 12) };
+            var body = new StackPanel { Margin = new Thickness(14, 10, 14, 10) };
             var header = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
             var pillText = new TextBlock { Text = "已停止", FontSize = 12, FontWeight = FontWeights.Bold, Foreground = MediaBrushes.White };
             var pillBorder = new Border { Background = HexBrush("#475569"), CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 3, 10, 3), Child = pillText };
             DockPanel.SetDock(pillBorder, Dock.Right);
             header.Children.Add(pillBorder);
 
+            var titleText = new TextBlock { FontSize = 15, FontWeight = FontWeights.Bold, Foreground = HexBrush("#F8FAFC") };
+            var subTitleText = new TextBlock { FontSize = 11.5, Foreground = HexBrush("#94A3B8"), Margin = new Thickness(0, 2, 0, 0) };
             var titleStack = new StackPanel();
-            titleStack.Children.Add(new TextBlock {
-                Text = string.Format("{0} · {1} · {2}", cfg.DisplayName, cfg.UiLanguage, cfg.RendererTimezone),
-                FontSize = 15, FontWeight = FontWeights.Bold, Foreground = HexBrush("#F8FAFC")
-            });
-            titleStack.Children.Add(new TextBlock {
-                Text = string.Format("OS 标准账户: {0} | 快捷键: Ctrl+Alt+{1} | 资料物理隔离", cfg.LocalAccountName, id == SpaceId.A ? "1" : "2"),
-                FontSize = 11.5, Foreground = HexBrush("#94A3B8"), Margin = new Thickness(0, 2, 0, 0)
-            });
+            titleStack.Children.Add(titleText);
+            titleStack.Children.Add(subTitleText);
             header.Children.Add(titleStack);
             body.Children.Add(header);
 
             var sidText = new TextBlock { FontSize = 11.5, Foreground = HexBrush("#CBD5E1"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 2) };
             var wfpText = new TextBlock { FontSize = 11.5, Foreground = HexBrush("#CBD5E1"), Margin = new Thickness(0, 2, 0, 2) };
             var portDnsText = new TextBlock { FontSize = 11.5, Foreground = HexBrush("#CBD5E1"), Margin = new Thickness(0, 2, 0, 2) };
-            var noteText = new TextBlock { FontSize = 11, Foreground = HexBrush("#94A3B8"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 10), MinHeight = 28 };
+            var noteText = new TextBlock { FontSize = 11, Foreground = HexBrush("#94A3B8"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 8), MinHeight = 26 };
             body.Children.Add(sidText);
             body.Children.Add(wfpText);
             body.Children.Add(portDnsText);
             body.Children.Add(noteText);
 
             var actions = new WrapPanel();
-            var startBtn = MakeButton("启动 / 聚焦", cfg.AccentHex, "#FFFFFF");
-            startBtn.Click += (s, e) => engine.StartSpace(id);
+            string startLabel = engine.IsLiveBackend ? "▶ 启动 / 聚焦真实 Claude" : "启动 / 聚焦";
+            var startBtn = MakeButton(startLabel, cfg.AccentHex, "#FFFFFF");
+            startBtn.FontWeight = FontWeights.SemiBold;
+            startBtn.Click += (s, e) => {
+                try { engine.StartSpace(id); }
+                catch (Exception ex) { MessageBox.Show("启动空间失败：" + ex.Message, "启动异常", MessageBoxButton.OK, MessageBoxImage.Warning); }
+            };
             var cutBtn = MakeButton("临时断网", "#B45309", "#FFFFFF");
             cutBtn.Click += (s, e) => engine.DisconnectSpaceNetworkOnly(id);
             var recBtn = MakeButton("恢复代理", "#047857", "#FFFFFF");
             recBtn.Click += (s, e) => engine.ReconnectSpaceNetwork(id);
             var stopBtn = MakeButton("停止并回收", "#475569", "#FFFFFF");
             stopBtn.Click += (s, e) => engine.StopSpaceAndRollback(id);
-            var twinBtn = MakeButton("打开模拟桌面窗", "#1D4ED8", "#FFFFFF");
-            twinBtn.Click += (s, e) => {
-                string msg;
-                if (!engine.LaunchTwinPreviewForSpace(id, projectPathBox != null ? projectPathBox.Text : "", out msg)) {
-                    MessageBox.Show(msg, "模拟客户端启动提示", MessageBoxButton.OK, MessageBoxImage.Information);
-                }
-            };
+
             actions.Children.Add(startBtn);
             actions.Children.Add(cutBtn);
             actions.Children.Add(recBtn);
             actions.Children.Add(stopBtn);
-            actions.Children.Add(twinBtn);
+            if (!engine.IsLiveBackend) {
+                var twinBtn = MakeButton("模拟桌面预览", "#1D4ED8", "#FFFFFF");
+                twinBtn.Click += (s, e) => {
+                    string msg;
+                    if (!engine.LaunchTwinPreviewForSpace(id, projectPathBox != null ? projectPathBox.Text : "", out msg)) {
+                        MessageBox.Show(msg, "模拟客户端启动提示", MessageBoxButton.OK, MessageBoxImage.Information);
+                    }
+                };
+                actions.Children.Add(twinBtn);
+            }
             body.Children.Add(actions);
 
             outer.Children.Add(body);
             card.Child = outer;
             cardUi[id] = new SpaceCardUi {
+                TitleText = titleText, SubTitleText = subTitleText,
                 StatePill = pillText, StatePillBorder = pillBorder,
                 SidText = sidText, WfpText = wfpText, PortDnsText = portDnsText, NoteText = noteText
             };
@@ -353,6 +515,7 @@ namespace ClaudeStudio.ControlPlane {
 
         TabControl BuildTabs() {
             var tabs = new TabControl { Background = HexBrush("#1E293B"), BorderBrush = HexBrush("#334155"), Foreground = MediaBrushes.White };
+            tabs.Items.Add(new TabItem { Header = "空间与代理设置", Content = BuildSettingsTab() });
             tabs.Items.Add(new TabItem { Header = "项目单写者 & 静态模板", Content = BuildProjectsTab() });
             tabs.Items.Add(new TabItem { Header = "OAuth 回调定向路由", Content = BuildOAuthCallbackTab() });
             tabs.Items.Add(new TabItem { Header = "纯文本 Handoff 抽屉", Content = BuildHandoffTab() });
@@ -361,29 +524,152 @@ namespace ClaudeStudio.ControlPlane {
             return tabs;
         }
 
-        void LaunchEphemeralRealDesktopLab() {
-            string exeDir = AppDomain.CurrentDomain.BaseDirectory;
-            string scriptPath = Path.GetFullPath(Path.Combine(exeDir, "..", "launch-ephemeral-real-desktop-gui.ps1"));
-            if (!File.Exists(scriptPath)) {
-                MessageBox.Show("未找到临时实机演练启动脚本：\n" + scriptPath, "未找到脚本", MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
+        UIElement BuildSettingsTab() {
+            var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            var stack = new StackPanel { Margin = new Thickness(12) };
+
+            // 1. Official Claude Desktop executable path
+            var exeGroup = new Border { Background = HexBrush("#0F172A"), BorderBrush = HexBrush("#334155"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(10), Margin = new Thickness(0, 0, 0, 10) };
+            var exeStack = new StackPanel();
+            exeStack.Children.Add(new TextBlock { Text = "官方 Claude Desktop 程序路径（留空则自动识别已安装的官方 MSIX 版，只读复制，绝不改动原安装）", Foreground = HexBrush("#CBD5E1"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
+            var exeRow = new DockPanel();
+            var browseExeBtn = MakeButton("浏览文件...", "#334155", "#FFFFFF");
+            browseExeBtn.Click += (s, e) => {
+                var dlg = new Forms.OpenFileDialog { Filter = "Claude Desktop (claude.exe)|claude.exe|Executable (*.exe)|*.exe", Title = "选择官方 claude.exe" };
+                if (dlg.ShowDialog() == Forms.DialogResult.OK) {
+                    claudeExeBox.Text = dlg.FileName;
+                    var info = OfficialClaudeLocator.Discover(dlg.FileName);
+                    claudeDetectStatus.Text = info.Found ? ("已选定：v" + info.Version + " · " + info.ClaudeExePath) : info.SourceNote;
+                }
+            };
+            var detectBtn = MakeButton("自动检测", "#1D4ED8", "#FFFFFF");
+            detectBtn.Click += (s, e) => {
+                claudeExeBox.Text = "";
+                var info = OfficialClaudeLocator.Discover(null);
+                claudeDetectStatus.Text = info.Found ? ("自动检测到：v" + info.Version + " · " + info.ClaudeExePath) : info.SourceNote;
+            };
+            DockPanel.SetDock(browseExeBtn, Dock.Right);
+            DockPanel.SetDock(detectBtn, Dock.Right);
+            exeRow.Children.Add(browseExeBtn);
+            exeRow.Children.Add(detectBtn);
+            claudeExeBox = new TextBox {
+                Text = engine.CustomClaudeExePath ?? "", Padding = new Thickness(6, 4, 6, 4), Margin = new Thickness(0, 0, 8, 0),
+                Background = HexBrush("#1E293B"), Foreground = MediaBrushes.White, BorderBrush = HexBrush("#475569")
+            };
+            exeRow.Children.Add(claudeExeBox);
+            exeStack.Children.Add(exeRow);
+            claudeDetectStatus = new TextBlock {
+                Text = detectedClaude.Found ? ("当前生效：v" + detectedClaude.Version + " · " + detectedClaude.ClaudeExePath) : detectedClaude.SourceNote,
+                Foreground = HexBrush("#94A3B8"), FontSize = 11.5, Margin = new Thickness(0, 4, 0, 0)
+            };
+            exeStack.Children.Add(claudeDetectStatus);
+            exeGroup.Child = exeStack;
+            stack.Children.Add(exeGroup);
+
+            // 2. Space A & Space B preferences side-by-side
+            var spacesGrid = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            spacesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            spacesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            spacesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var cfgA = engine.GetConfig(SpaceId.A);
+            var cfgB = engine.GetConfig(SpaceId.B);
+            var panelA = BuildSpaceSettingBox("Space A 长期标准空间配置", "#2563EB", cfgA, out acctABox, out langACombo, out tzACombo);
+            var panelB = BuildSpaceSettingBox("Space B 长期标准空间配置", "#D97706", cfgB, out acctBBox, out langBCombo, out tzBCombo);
+            Grid.SetColumn(panelA, 0); spacesGrid.Children.Add(panelA);
+            Grid.SetColumn(panelB, 2); spacesGrid.Children.Add(panelB);
+            stack.Children.Add(spacesGrid);
+
+            // 3. Action buttons (100% pure GUI, zero scripts!)
+            var ops = new WrapPanel { Margin = new Thickness(0, 2, 0, 6) };
+            var saveAllBtn = MakeButton("保存全部设置", "#1E40AF", "#FFFFFF");
+            saveAllBtn.Click += (s, e) => {
+                ApplySettingsFormToEngine();
+                string err;
+                if (StudioConfigStore.Save(engine.ExportUserConfig(templateOptInCheck != null && templateOptInCheck.IsChecked == true), out err)) {
+                    settingsStatusText.Foreground = HexBrush("#34D399");
+                    settingsStatusText.Text = "设置已保存至 " + StudioConfigStore.DefaultConfigPath;
+                } else {
+                    settingsStatusText.Foreground = HexBrush("#F87171");
+                    settingsStatusText.Text = "保存失败：" + err;
+                }
+                RefreshAllUi();
+            };
+            var launchEphBtn = MakeButton("启动临时实机演练 (免建长期账户·UAC)", "#0F766E", "#FFFFFF");
+            launchEphBtn.Click += (s, e) => ElevateIntoMode("--live-ephemeral", true);
+            var launchPerBtn = MakeButton("以此设置启动长期双空间 (UAC)", "#2563EB", "#FFFFFF");
+            launchPerBtn.Click += (s, e) => StartPersistentModeWithConfirm();
+            var uninstallBtn = MakeButton("彻底卸载并清理长期空间 (UAC)", "#991B1B", "#FFFFFF");
+            uninstallBtn.Click += (s, e) => {
+                var c1 = MessageBox.Show(
+                    "此操作将停止全部空间、删除本地 DPAPI 密钥库与程序暂存缓存，并删除所配置的长期标准账户及其隔离资料目录。\n宿主自身账户、宿主机安装版 Claude 与宿主设置不受影响。\n\n确定要彻底清理吗？",
+                    "确认卸载长期双空间", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                if (c1 != MessageBoxResult.Yes) return;
+                ElevateIntoMode("--uninstall-persistent", false);
+            };
+            ops.Children.Add(saveAllBtn);
+            ops.Children.Add(launchEphBtn);
+            ops.Children.Add(launchPerBtn);
+            ops.Children.Add(uninstallBtn);
+            stack.Children.Add(ops);
+
+            settingsStatusText = new TextBlock { Foreground = HexBrush("#93C5FD"), FontSize = 12, TextWrapping = TextWrapping.Wrap };
+            stack.Children.Add(settingsStatusText);
+            scroll.Content = stack;
+            return scroll;
+        }
+
+        Border BuildSpaceSettingBox(string header, string accentHex, SpaceProfileConfig cfg, out TextBox acctBox, out ComboBox langCombo, out ComboBox tzCombo) {
+            var b = new Border { Background = HexBrush("#0F172A"), BorderBrush = HexBrush(accentHex), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(10) };
+            var sp = new StackPanel();
+            sp.Children.Add(new TextBlock { Text = header, Foreground = HexBrush("#F8FAFC"), FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 8) });
+
+            sp.Children.Add(new TextBlock { Text = "Windows 隔离标准账户名（仅属 Users 组）：", Foreground = HexBrush("#94A3B8"), FontSize = 11.5 });
+            acctBox = new TextBox {
+                Text = cfg.LocalAccountName, Padding = new Thickness(6, 4, 6, 4), Margin = new Thickness(0, 2, 0, 8),
+                Background = HexBrush("#1E293B"), Foreground = MediaBrushes.White, BorderBrush = HexBrush("#475569"),
+                IsReadOnly = (engine.SessionMode == LiveSessionMode.EphemeralLab)
+            };
+            sp.Children.Add(acctBox);
+
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var lStack = new StackPanel();
+            lStack.Children.Add(new TextBlock { Text = "界面 / 请求语言：", Foreground = HexBrush("#94A3B8"), FontSize = 11.5 });
+            langCombo = new ComboBox { Margin = new Thickness(0, 2, 0, 0), IsEditable = true };
+            foreach (string l in new[] { "zh-CN", "en-US", "ja-JP" }) langCombo.Items.Add(l);
+            langCombo.Text = cfg.UiLanguage;
+            lStack.Children.Add(langCombo);
+            Grid.SetColumn(lStack, 0); row.Children.Add(lStack);
+
+            var tStack = new StackPanel();
+            tStack.Children.Add(new TextBlock { Text = "渲染器 / 子进程时区：", Foreground = HexBrush("#94A3B8"), FontSize = 11.5 });
+            tzCombo = new ComboBox { Margin = new Thickness(0, 2, 0, 0), IsEditable = true };
+            foreach (string tz in new[] { "Asia/Shanghai", "America/Los_Angeles", "America/New_York", "Asia/Tokyo", "Europe/London", "UTC" }) tzCombo.Items.Add(tz);
+            tzCombo.Text = cfg.RendererTimezone;
+            tStack.Children.Add(tzCombo);
+            Grid.SetColumn(tStack, 2); row.Children.Add(tStack);
+
+            sp.Children.Add(row);
+            b.Child = sp;
+            return b;
+        }
+
+        void ApplySettingsFormToEngine() {
+            if (claudeExeBox != null) engine.CustomClaudeExePath = claudeExeBox.Text.Trim();
+            if (acctABox != null && langACombo != null && tzACombo != null) {
+                engine.UpdateSpacePreferences(SpaceId.A, acctABox.Text, langACombo.Text, tzACombo.Text);
             }
-            var confirm = MessageBox.Show(
-                "将通过 UAC 启动【临时双空间实机演练】模式：\n" +
-                "• 仅创建临时标准账户与官方 claude.exe 只读副本；\n" +
-                "• 不改动 WindowsApps、C:\\、桌面 ACL、宿主 Claude 资料或 10810 端口；\n" +
-                "• 默认零公网出站（仅本地测试上游），关闭窗口即 100% 自动删除账户与 WFP 规则。\n\n是否继续？",
-                "启动临时实机双空间演练", MessageBoxButton.YesNo, MessageBoxImage.Question);
-            if (confirm != MessageBoxResult.Yes) return;
-            try {
-                string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
-                Process.Start(new ProcessStartInfo {
-                    FileName = ps,
-                    Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath + "\"",
-                    UseShellExecute = true
-                });
-            } catch (Exception ex) {
-                MessageBox.Show("启动失败：" + ex.Message, "启动异常", MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (acctBBox != null && langBCombo != null && tzBCombo != null) {
+                engine.UpdateSpacePreferences(SpaceId.B, acctBBox.Text, langBCombo.Text, tzBCombo.Text);
+            }
+            int port;
+            if (upstreamPortBox != null && int.TryParse(upstreamPortBox.Text.Trim(), out port) && port > 0 && port != StudioEngine.ReservedHostProxyPort) {
+                string ignored;
+                engine.ConfigureUpstreamMode(upstreamHostBox.Text, port, liveForwardCheck != null && liveForwardCheck.IsChecked == true, false, out ignored);
             }
         }
 
@@ -391,7 +677,7 @@ namespace ClaudeStudio.ControlPlane {
             var stack = new StackPanel { Margin = new Thickness(12) };
             var banner = new Border { Background = HexBrush("#1E3A5F"), CornerRadius = new CornerRadius(6), Padding = new Thickness(10, 8, 10, 8), Margin = new Thickness(0, 0, 0, 10) };
             banner.Child = new TextBlock {
-                Text = "Windows 全局 claude:// 协议注册无法区分 Space A 与 Space B。请从浏览器复制完整 claude:// 回调地址，在此显式选择目标空间，控制面将在目标空间的精确 PSEC 1.1 容器内拉起回调承接进程（审计日志自动脱敏 code/state/token）。",
+                Text = "Windows 全局 claude:// 协议注册无法区分 Space A 与 Space B。在浏览器完成登录后，复制完整 claude:// 回调地址并点击下方目标空间按钮，控制台将直接把回调注入对应空间的 PSEC 1.1 容器内（日志自动脱敏 code/state/token）。",
                 Foreground = HexBrush("#BFDBFE"), FontSize = 12, TextWrapping = TextWrapping.Wrap
             };
             stack.Children.Add(banner);
@@ -444,8 +730,16 @@ namespace ClaudeStudio.ControlPlane {
                 projectStatusText.Text = string.Format("[{0}] {1}{2}", r.Code, r.Message, string.IsNullOrEmpty(aclNote) ? "" : (" | " + aclNote));
                 RefreshAllUi();
             };
+            var browseDirBtn = MakeButton("浏览目录...", "#334155", "#FFFFFF");
+            browseDirBtn.Click += (s, e) => {
+                using (var dlg = new Forms.FolderBrowserDialog { Description = "选择要授权给双空间的项目目录" }) {
+                    if (dlg.ShowDialog() == Forms.DialogResult.OK) projectPathBox.Text = dlg.SelectedPath;
+                }
+            };
             DockPanel.SetDock(addBtn, Dock.Right);
+            DockPanel.SetDock(browseDirBtn, Dock.Right);
             addBar.Children.Add(addBtn);
+            addBar.Children.Add(browseDirBtn);
             projectPathBox = new TextBox {
                 Text = Environment.CurrentDirectory, Padding = new Thickness(6, 4, 6, 4), Margin = new Thickness(0, 0, 8, 0),
                 Background = HexBrush("#0F172A"), Foreground = MediaBrushes.White, BorderBrush = HexBrush("#475569")
@@ -469,7 +763,7 @@ namespace ClaudeStudio.ControlPlane {
                 projectStatusText.Text = string.Format("[{0}] {1}{2}", r.Code, r.Message, string.IsNullOrEmpty(aclNote) ? "" : (" | " + aclNote));
                 RefreshAllUi();
             };
-            var bRwConflict = MakeButton("尝试并发给 B 写权 (冲突检测)", "#991B1B", "#FFFFFF");
+            var bRwConflict = MakeButton("测试并发给 B 写权 (冲突检测)", "#991B1B", "#FFFFFF");
             bRwConflict.Click += (s, e) => {
                 string aclNote;
                 var r = engine.RegisterProjectAndSyncAcl(SpaceId.B, projectPathBox.Text, ProjectAccessMode.ReadWrite, out aclNote);
@@ -499,7 +793,6 @@ namespace ClaudeStudio.ControlPlane {
             Grid.SetRow(opBar, 2);
             grid.Children.Add(opBar);
 
-            // Opt-in static template sync (default OFF, identity artifacts hard-blocked)
             var tplBorder = new Border { Background = HexBrush("#0F172A"), BorderBrush = HexBrush("#334155"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(10), Margin = new Thickness(0, 8, 0, 0) };
             var tplStack = new StackPanel();
             templateOptInCheck = new CheckBox { Content = "手动启用只读静态模板单向同步（默认关闭；系统硬拦截 .credentials.json / .claude.json / 会话目录）", Foreground = HexBrush("#CBD5E1"), IsChecked = false };
@@ -511,8 +804,15 @@ namespace ClaudeStudio.ControlPlane {
                 var res = ProjectLeaseManager.SyncReadOnlyStaticTemplate(templateSourceBox.Text, outDir, templateOptInCheck.IsChecked == true);
                 templateStatusText.Text = string.Format("[{0}] {1}", res.Code, res.Message);
             };
+            var browseTplBtn = MakeButton("浏览文件...", "#334155", "#FFFFFF");
+            browseTplBtn.Click += (s, e) => {
+                var dlg = new Forms.OpenFileDialog { Title = "选择只读静态模板文件 (如 CLAUDE.md)" };
+                if (dlg.ShowDialog() == Forms.DialogResult.OK) templateSourceBox.Text = dlg.FileName;
+            };
             DockPanel.SetDock(syncBtn, Dock.Right);
+            DockPanel.SetDock(browseTplBtn, Dock.Right);
             tplRow.Children.Add(syncBtn);
+            tplRow.Children.Add(browseTplBtn);
             templateSourceBox = new TextBox { Text = "", Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(0, 0, 8, 0), Background = HexBrush("#1E293B"), Foreground = MediaBrushes.White, BorderBrush = HexBrush("#475569") };
             tplRow.Children.Add(templateSourceBox);
             tplStack.Children.Add(tplRow);
@@ -630,16 +930,21 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         public void RefreshTelemetryOnly() {
+            string modeTag = engine.LiveForwardUpstream ? "实转发" : "零外网演练";
             upstreamBadge.Text = engine.UpstreamHealthy
-                ? string.Format("● 上游在线 ({0}:{1})", engine.UpstreamHost, engine.UpstreamPort)
-                : string.Format("● 上游离线 ({0}:{1})", engine.UpstreamHost, engine.UpstreamPort);
+                ? string.Format("● 上游在线 ({0}:{1} · {2})", engine.UpstreamHost, engine.UpstreamPort, modeTag)
+                : string.Format("● 上游离线 ({0}:{1} · {2})", engine.UpstreamHost, engine.UpstreamPort, modeTag);
             upstreamBadge.Foreground = HexBrush(engine.UpstreamHealthy ? "#10B981" : "#F59E0B");
             hostBadge.Text = engine.HostContinuous ? "● 宿主网络在线" : "● 宿主网络异常";
             hostBadge.Foreground = HexBrush(engine.HostContinuous ? "#10B981" : "#EF4444");
 
             foreach (SpaceId id in new[] { SpaceId.A, SpaceId.B }) {
+                var cfg = engine.GetConfig(id);
                 var snap = engine.GetSnapshot(id);
                 var ui = cardUi[id];
+                ui.TitleText.Text = string.Format("{0} · {1} · {2}", cfg.DisplayName, cfg.UiLanguage, cfg.RendererTimezone);
+                ui.SubTitleText.Text = string.Format("OS 标准账户: {0} | 快捷键: Ctrl+Alt+{1} | 资料物理隔离", cfg.LocalAccountName, id == SpaceId.A ? "1" : "2");
+
                 string pillLabel; string pillBg;
                 switch (snap.State) {
                     case SpaceNetworkState.ProxyOnline: pillLabel = "仅代理放行"; pillBg = "#059669"; break;

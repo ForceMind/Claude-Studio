@@ -26,15 +26,21 @@ namespace ClaudeStudio.ControlPlane {
 
         string upstreamHost = "127.0.0.1";
         int upstreamPort = 0; // Ephemeral synthetic upstream (never touches 10810 by default)
+        bool liveForwardUpstream = false;
+        string customClaudeExePath = "";
         bool upstreamHealthy = false;
         bool hostContinuous = true;
-        string modeLabel = "Synthetic Safe-Control Mode (Phase 5)";
+        string modeLabel = "安全预览模式 (未提权)";
+        LiveSessionMode sessionMode = LiveSessionMode.PreviewOnly;
 
         public event Action StateChanged;
 
         public ProjectLeaseManager Leases { get { return leaseManager; } }
         public ClientAdapterProfile ClientAdapter { get { return clientAdapter; } }
         public string ModeLabel { get { return modeLabel; } }
+        public LiveSessionMode SessionMode { get { return sessionMode; } }
+        public bool LiveForwardUpstream { get { return liveForwardUpstream; } }
+        public string CustomClaudeExePath { get { return customClaudeExePath; } set { customClaudeExePath = value ?? ""; } }
 
         public bool LaunchTwinPreviewForSpace(SpaceId id, string projectDir, out string message) {
             var cfg = GetConfig(id);
@@ -49,9 +55,14 @@ namespace ClaudeStudio.ControlPlane {
         public bool UpstreamHealthy { get { return upstreamHealthy; } }
         public bool HostContinuous { get { return hostContinuous; } }
 
-        public StudioEngine(ISpaceRuntimeBackend backend = null) {
+        public StudioEngine(ISpaceRuntimeBackend backend = null, LiveSessionMode mode = LiveSessionMode.PreviewOnly) {
             liveBackend = backend;
-            if (liveBackend != null) modeLabel = liveBackend.BackendModeLabel;
+            sessionMode = mode;
+            if (liveBackend != null) {
+                if (mode == LiveSessionMode.EphemeralLab) modeLabel = "临时实机双空间模式 (关窗全清 · 零残留)";
+                else if (mode == LiveSessionMode.PersistentDaily) modeLabel = "长期双空间实机模式 (资料持久化)";
+                else modeLabel = liveBackend.BackendModeLabel;
+            }
             var realBk = liveBackend as RealDesktopPsecBackend;
             if (realBk != null) {
                 realBk.AutomaticFaultCutoff += OnBackendAutomaticFaultCutoff;
@@ -60,7 +71,7 @@ namespace ClaudeStudio.ControlPlane {
                 Id = SpaceId.A,
                 DisplayName = "Space A",
                 AccentHex = "#2563EB",
-                LocalAccountName = "ClaudeStudioLabA",
+                LocalAccountName = (mode == LiveSessionMode.EphemeralLab) ? "ClaudeStudioLabA" : "ClaudeSpaceA",
                 SyntheticEmail = "a@example.invalid",
                 UiLanguage = "zh-CN",
                 AcceptLanguage = "zh-CN,zh;q=0.9",
@@ -74,7 +85,7 @@ namespace ClaudeStudio.ControlPlane {
                 Id = SpaceId.B,
                 DisplayName = "Space B",
                 AccentHex = "#D97706",
-                LocalAccountName = "ClaudeStudioLabB",
+                LocalAccountName = (mode == LiveSessionMode.EphemeralLab) ? "ClaudeStudioLabB" : "ClaudeSpaceB",
                 SyntheticEmail = "b@example.invalid",
                 UiLanguage = "en-US",
                 AcceptLanguage = "en-US,en;q=0.9",
@@ -268,11 +279,19 @@ namespace ClaudeStudio.ControlPlane {
                 var cfg = new StudioUserConfig {
                     UpstreamHost = upstreamHost,
                     UpstreamPort = (upstreamPort == ReservedHostProxyPort) ? 0 : upstreamPort,
+                    LiveForwardUpstream = liveForwardUpstream,
                     StaticTemplateSyncOptIn = staticTemplateOptIn,
+                    CustomClaudeExePath = customClaudeExePath ?? "",
+                    SpaceAAccountName = configs[SpaceId.A].LocalAccountName,
                     SpaceALanguage = configs[SpaceId.A].UiLanguage,
                     SpaceATimezone = configs[SpaceId.A].RendererTimezone,
+                    SpaceAChildLang = configs[SpaceId.A].ChildLangEnv,
+                    SpaceAOffsetMinutes = configs[SpaceId.A].RendererOffsetMinutes,
+                    SpaceBAccountName = configs[SpaceId.B].LocalAccountName,
                     SpaceBLanguage = configs[SpaceId.B].UiLanguage,
-                    SpaceBTimezone = configs[SpaceId.B].RendererTimezone
+                    SpaceBTimezone = configs[SpaceId.B].RendererTimezone,
+                    SpaceBChildLang = configs[SpaceId.B].ChildLangEnv,
+                    SpaceBOffsetMinutes = configs[SpaceId.B].RendererOffsetMinutes
                 };
                 foreach (var p in leaseManager.ListProjects()) {
                     cfg.Projects.Add(new PersistedProjectEntry {
@@ -286,13 +305,52 @@ namespace ClaudeStudio.ControlPlane {
             }
         }
 
+        public void UpdateSpacePreferences(SpaceId id, string accountName, string uiLang, string timezone) {
+            lock (gate) {
+                var c = configs[id];
+                if (!string.IsNullOrWhiteSpace(accountName) && sessionMode != LiveSessionMode.EphemeralLab) {
+                    c.LocalAccountName = accountName.Trim();
+                }
+                if (!string.IsNullOrWhiteSpace(uiLang)) {
+                    c.UiLanguage = uiLang.Trim();
+                    string shortLang = uiLang.Split('-')[0];
+                    c.AcceptLanguage = string.Format("{0},{1};q=0.9", c.UiLanguage, shortLang);
+                    c.ChildLangEnv = c.UiLanguage.Replace('-', '_') + ".UTF-8";
+                }
+                if (!string.IsNullOrWhiteSpace(timezone)) {
+                    c.RendererTimezone = timezone.Trim();
+                    c.RendererOffsetMinutes = GuessOffsetMinutes(c.RendererTimezone);
+                }
+            }
+            Notify();
+        }
+
+        static int GuessOffsetMinutes(string tz) {
+            switch (tz) {
+                case "Asia/Shanghai": return 480;
+                case "Asia/Tokyo": return 540;
+                case "America/Los_Angeles": return -420;
+                case "America/New_York": return -240;
+                case "Europe/London": return 60;
+                case "UTC": return 0;
+                default: return 0;
+            }
+        }
+
         public void ApplyUserConfig(StudioUserConfig cfg, out string summary) {
             summary = "No saved config loaded.";
             if (cfg == null) return;
+            lock (gate) {
+                customClaudeExePath = cfg.CustomClaudeExePath ?? "";
+                liveForwardUpstream = cfg.LiveForwardUpstream;
+            }
+            UpdateSpacePreferences(SpaceId.A, cfg.SpaceAAccountName, cfg.SpaceALanguage, cfg.SpaceATimezone);
+            UpdateSpacePreferences(SpaceId.B, cfg.SpaceBAccountName, cfg.SpaceBLanguage, cfg.SpaceBTimezone);
+
             int restoredProjects = 0;
             if (cfg.UpstreamPort > 0 && cfg.UpstreamPort != ReservedHostProxyPort && !string.IsNullOrWhiteSpace(cfg.UpstreamHost)) {
                 string err;
-                ConfigureUpstream(cfg.UpstreamHost, cfg.UpstreamPort, false, out err);
+                ConfigureUpstreamMode(cfg.UpstreamHost, cfg.UpstreamPort, cfg.LiveForwardUpstream, false, out err);
             }
             if (cfg.Projects != null) {
                 foreach (var p in cfg.Projects) {
@@ -306,13 +364,19 @@ namespace ClaudeStudio.ControlPlane {
                     if (p.SpaceBReadOnly) leaseManager.RequestMount(SpaceId.B, p.CanonicalPath, ProjectAccessMode.ReadOnly);
                 }
             }
-            summary = string.Format("Loaded sanitized config (upstream={0}:{1}, projects={2}).",
-                upstreamHost, upstreamPort, restoredProjects);
+            summary = string.Format("Loaded sanitized config (upstream={0}:{1}, liveForward={2}, projects={3}).",
+                upstreamHost, upstreamPort, liveForwardUpstream, restoredProjects);
             AddAudit("CONFIG", "GLOBAL", summary);
             Notify();
         }
 
         public bool ConfigureUpstream(string host, int port, bool allowReserved10810, out string error) {
+            bool curFwd;
+            lock (gate) curFwd = liveForwardUpstream;
+            return ConfigureUpstreamMode(host, port, curFwd, allowReserved10810, out error);
+        }
+
+        public bool ConfigureUpstreamMode(string host, int port, bool liveForwardToUpstream, bool allowReserved10810, out string error) {
             error = null;
             if (string.IsNullOrWhiteSpace(host)) { error = "Upstream host cannot be empty."; return false; }
             if (port < 1 || port > 65535) { error = "Upstream port must be 1..65535."; return false; }
@@ -324,12 +388,14 @@ namespace ClaudeStudio.ControlPlane {
             lock (gate) {
                 upstreamHost = host.Trim();
                 upstreamPort = port;
+                liveForwardUpstream = liveForwardToUpstream;
             }
             var realBk = liveBackend as RealDesktopPsecBackend;
             if (realBk != null) {
-                realBk.Relay.ConfigureUpstream(upstreamHost, upstreamPort, realBk.Relay.ZeroEgressTestMode);
+                realBk.Relay.ConfigureUpstream(upstreamHost, upstreamPort, !liveForwardToUpstream);
             }
-            AddAudit("UPSTREAM", "GLOBAL", string.Format("Configured upstream endpoint {0}:{1}", upstreamHost, upstreamPort));
+            AddAudit("UPSTREAM", "GLOBAL", string.Format("Configured upstream endpoint {0}:{1} (mode={2})",
+                upstreamHost, upstreamPort, liveForwardToUpstream ? "LIVE_FORWARD" : "ZERO_EGRESS_TEST"));
             ProbeUpstreamHealth();
             Notify();
             return true;

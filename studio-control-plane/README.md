@@ -1,38 +1,35 @@
-# Claude Studio Control Plane (Phase 5–9)
+# Claude Studio 控制台软件 (Phase 5–10)
 
-轻量原生 Windows x64 WPF 双空间控制面，直接基于 Windows 内置 `.NET Framework 4.x` (`csc.exe` `/warn:4` 零警告) 与原生 C 构建，运行期零 Electron、零 Node.js、零外部工具链依赖。
+双击即用的轻量原生 Windows x64 WPF 双空间控制台软件（`bin\ClaudeStudioControlPlane.exe`，仅约 `259 KB`），所有操作均可在图形界面内直接完成，**运行期零 PowerShell 脚本、零 Electron、零 Node.js、零外部工具链依赖**。
 
-## 核心能力
+## 日常使用（全部在软件界面内完成）
 
-- **全局顶栏 & 脱敏配置持久化（`StudioConfig.cs`）**：独立上游代理配置（硬保护宿主保留端口 `10810`，持久化与加载阶段均强制拦截）、实时上游健康灯、宿主网络对照检测、保存脱敏配置（不含任何凭据/密码/私有代理认证）、一键临时实机双空间演练入口（UAC · 零改动宿主 · 关闭窗口 100% 自动回滚）与一键全部急停离线（Kill-Switch）。
-- **双空间高对比度卡片与 1s 无闪烁遥测刷新**：`Space A`（蓝色 · `zh-CN` · `Asia/Shanghai` · `Ctrl+Alt+1`）与 `Space B`（琥珀色 · `en-US` · `America/Los_Angeles` · `Ctrl+Alt+2`），独立展示 PSEC Container SID、WFP 规则状态与清单哈希、专属代理口与实时命中/活跃隧道数、系统 DNS 代发计数（`0`），支持单空间临时断网、独立停止回滚以及一键启动高保真模拟桌面窗（`ClientAdapter`）。
-- **容器内 `claude://` OAuth 回调定向路由（`OAuthCallbackRouter.cs` + `l2_desktop_host.c`）**：解决 Windows 全局 `claude://` 协议注册无法区分 Space A 与 Space B 的问题；严格校验 `claude://` 协议头并拒绝非法协议/引号注入，经纯 `KERNEL32.dll` 第 2 层守卫原子 IPC 在目标空间精确 PSEC 1.1 容器内拉起回调承接进程，同时自动将审计日志中的 `code`/`state`/`token` 参数值脱敏为 `[REDACTED]`。
-- **纯 C# 内嵌双空间代理与自动断流看门狗（`EmbeddedProxyRelay.cs`）**：内建 A/B 独立 IPv4 回环入口监听（禁止子进程继承套接字句柄），持续监测上游健康与 `ProxyOwner` 存活；共享上游故障时实测 **`569.5 ms`** 内并行速杀双方 `ProxyOwner`、撤除动态 WFP 例外并将控制面双空间自动切至 `FaultCutoff`。
-- **真实三层 PSEC 1.1 后端（`RealDesktopPsecBackend.cs`）**：配合预编译原生辅助二进制（`StudioLayer1Psec.exe`、`StudioLayer2DesktopHost.exe`、`StudioProxyOwner.exe`），已实机 12/12 + 10/10 验证直驱双空间真实官方 Claude Desktop（`v6.6395.0.0`）同桌面并存且零宿主改动。
-- **项目单写者、实时 NTFS ACL 联动与防别名冲突**：通过 Win32 `GetFinalPathNameByHandleW` 规范化真实路径，拦截经目录联接（Junction）/符号链接绕过的写冲突，强制要求先停止原写者空间再交接写权；在实机模式下注册或双向交接写权会自动调用 `NtfsSingleWriterEnforcer.cs` 切换单写者 `Modify` / 只读 `ReadAndExecute` 并同步更新 PSEC 挂载表；只读静态模板同步默认关闭且硬拦截 `.credentials.json`、`.claude.json`、`claude-code-sessions`、`projects` 等身份/会话文件。
-- **纯文本 Handoff 抽屉 & 5 项语言/时区脱敏诊断**：读取项目只读 Git 状态生成脱敏 `HANDOFF.md`；分项展示 5 类语言/时区读数（含 Win32 原生时区边界）并内置宿主机用户名 PII 脱敏自检。
+1. 双击运行 `studio-control-plane\bin\ClaudeStudioControlPlane.exe`（首次构建运行一次 `build.ps1` 即可生成 `bin\` 下全部 4 个独立 `.exe`）。
+2. 软件顶栏自动识别已安装的官方 Claude Desktop（零修改 `WindowsApps`），直接点击：
+   - **「▶ 启动临时实机双空间（免建账号·关窗全清）」**：零痕体验两份真实官方 Claude Desktop，关闭窗口自动 100% 删除临时账户、暂存程序与全部 WFP 规则；或
+   - **「★ 启动长期双空间实机模式（保留资料）」**：在「空间与代理设置」标签页内自定义 Space A/B 账户名、语言、时区与上游代理模式，点击确认即可通过 UAC 启动持久化双空间（独立登录与聊天资料跨重启保留，随时可在软件内一键卸载清理）。
+3. 进入实机控制态后，在卡片上直接点击 **「▶ 启动 / 聚焦真实 Claude」**、**「临时断网」**、**「恢复代理」**、**「一键全部离线 (急停)」**，或在标签页内完成 **项目目录选择与单写者交接**、**OAuth `claude://` 回调定向投递**、**脱敏 `HANDOFF.md` 生成** 及 **脱敏诊断导出**。
 
-## 构建与运行
+## 核心模块
+
+- **纯 C# 独立生命周期引擎（`OfficialClaudeLocator.cs` / `SpaceAccountProvisioner.cs` / `LiveSessionHost.cs`）**：内置 MSIX 注册表定位、按版本缓存的只读 `app\` 暂存、Win32 `NetUserAdd`/`DeleteProfileW`/`NetUserDel` 本地标准用户管理（仅属 `Users` 组）、当前用户 DPAPI 本地密钥库（`vault.dat`）与自提权启动进度窗。
+- **全局顶栏 & 脱敏配置持久化（`StudioConfig.cs`）**：支持「零外网演练」与「转发至真实上游」一键切换，硬保护宿主保留端口 `10810`，`config.json` 绝不保存密码、Token 或私有代理认证。
+- **容器内 `claude://` OAuth 回调定向路由（`OAuthCallbackRouter.cs` + `l2_desktop_host.c`）**：严格校验 `claude://` 协议并经纯 `KERNEL32.dll` 第 2 层守卫原子 IPC 在目标空间精确 PSEC 1.1 容器内拉起回调承接进程，日志自动脱敏为 `[REDACTED]`。
+- **纯 C# 内嵌双空间代理与自动断流看门狗（`EmbeddedProxyRelay.cs`）**：A/B 独立 IPv4 回环入口（禁止子进程继承监听句柄），共享上游故障时实测 **`569.5 ms`** 内并行速杀双方 `ProxyOwner`、撤除动态 WFP 例外并自动切至 `FaultCutoff`。
+- **真实三层 PSEC 1.1 后端（`RealDesktopPsecBackend.cs`）& NTFS 单写者执行器（`NtfsSingleWriterEnforcer.cs`）**：完整支持实机项目单写者 `Modify`/`ReadAndExecute` 切换与 PSEC 挂载表同步。
+
+## 构建与验收
 
 ```powershell
-# 编译原生 x64 WPF 控制面及 3 个原生辅助二进制
+# 编译全部 4 个原生 x64 可执行文件到 .\bin\（零警告）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
-# 启动桌面控制面（安全预览模式，含系统托盘与全局热键）
+# 启动控制台软件（日常直接双击即可）
 .\bin\ClaudeStudioControlPlane.exe
 
-# 启动一键临时双空间实机交互 GUI 演练（UAC；默认零公网测试上游；关闭窗口即 100% 回滚账户与 WFP）
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\launch-ephemeral-real-desktop-gui.ps1
-
-# 运行 Phase 5/9 自动化自测（11/11）
+# 运行 12 项非提权自动化自测（含纯 C# 官方定位与 DPAPI 密钥库校验）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-phase5-control-plane.ps1
 
-# 运行 Phase 6A 实机双空间引擎联调验收（9/9，自动全量回滚）
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-phase6-live-engine.ps1
-
-# 运行 Phase 8 控制面直驱双空间真实官方 Claude Desktop + 内嵌代理看门狗验收（12/12，零账号/零宿主改动/自动全量回滚）
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-phase8-control-plane-real-desktop.ps1
-
-# 运行 Phase 9 容器内 OAuth 回调定向路由 + 实机 NTFS 单写者联动 + 实机 WPF 窗口退出回滚验收（10/10，自动全量回滚）
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-phase9-interactive-product.ps1
+# 运行 Phase 10 纯 C# 独立控制台直驱真实官方 Claude Desktop + 全量回滚实机验收
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-phase10-standalone-app.ps1
 ```
