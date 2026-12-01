@@ -94,6 +94,10 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         public LeaseOperationResult RequestMount(SpaceId space, string candidatePath, ProjectAccessMode mode) {
+            return RequestMount(space, candidatePath, mode, null);
+        }
+
+        internal LeaseOperationResult RequestMount(SpaceId space, string candidatePath, ProjectAccessMode mode, Action<ProjectMountRecord, ProjectMountRecord> apply) {
             if (space != SpaceId.A && space != SpaceId.B) {
                 return new LeaseOperationResult { Ok = false, Code = "INVALID_SPACE", Message = "Space must be A or B" };
             }
@@ -105,14 +109,14 @@ namespace ClaudeStudio.ControlPlane {
 
             lock (gate) {
                 ProjectMountRecord rec;
-                if (!projects.TryGetValue(canon, out rec)) {
+                ProjectMountRecord previous;
+                if (!projects.TryGetValue(canon, out previous)) {
                     rec = new ProjectMountRecord {
                         DisplayName = Path.GetFileName(canon),
                         CanonicalPath = canon,
                         WriterSpace = SpaceId.None
                     };
-                    projects[canon] = rec;
-                }
+                } else { rec = Clone(previous); }
 
                 if (mode == ProjectAccessMode.ReadWrite) {
                     if (rec.WriterSpace != SpaceId.None && rec.WriterSpace != space) {
@@ -128,6 +132,8 @@ namespace ClaudeStudio.ControlPlane {
                     if (space == SpaceId.A) rec.SpaceAReadOnly = false;
                     else rec.SpaceBReadOnly = false;
                     rec.LastUpdatedUtc = DateTime.UtcNow.ToString("o");
+                    var failed = Commit(previous, rec, apply);
+                    if (failed != null) return failed;
                     return new LeaseOperationResult {
                         Ok = true, Code = "OK", Message = "Single-writer R/W lease granted to Space " + space,
                         CanonicalPath = canon, Holder = space
@@ -139,6 +145,8 @@ namespace ClaudeStudio.ControlPlane {
                     if (space == SpaceId.A) rec.SpaceAReadOnly = true;
                     else rec.SpaceBReadOnly = true;
                     rec.LastUpdatedUtc = DateTime.UtcNow.ToString("o");
+                    var failed = Commit(previous, rec, apply);
+                    if (failed != null) return failed;
                     return new LeaseOperationResult {
                         Ok = true, Code = "OK", Message = "Read-only R/O mount granted to Space " + space,
                         CanonicalPath = canon, Holder = rec.WriterSpace
@@ -150,6 +158,8 @@ namespace ClaudeStudio.ControlPlane {
                 if (space == SpaceId.A) rec.SpaceAReadOnly = false;
                 else rec.SpaceBReadOnly = false;
                 rec.LastUpdatedUtc = DateTime.UtcNow.ToString("o");
+                var unmountFailed = Commit(previous, rec, apply);
+                if (unmountFailed != null) return unmountFailed;
                 return new LeaseOperationResult {
                     Ok = true, Code = "OK", Message = "Project unmounted from Space " + space,
                     CanonicalPath = canon, Holder = rec.WriterSpace
@@ -158,6 +168,10 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         public LeaseOperationResult ControlledHandoffWriter(string candidatePath, SpaceId targetSpace, Func<SpaceId, bool> isSpaceStopped) {
+            return ControlledHandoffWriter(candidatePath, targetSpace, isSpaceStopped, null);
+        }
+
+        internal LeaseOperationResult ControlledHandoffWriter(string candidatePath, SpaceId targetSpace, Func<SpaceId, bool> isSpaceStopped, Action<ProjectMountRecord, ProjectMountRecord> apply) {
             if (targetSpace != SpaceId.A && targetSpace != SpaceId.B) {
                 return new LeaseOperationResult { Ok = false, Code = "INVALID_SPACE", Message = "Target space must be A or B" };
             }
@@ -172,6 +186,8 @@ namespace ClaudeStudio.ControlPlane {
                 if (!projects.TryGetValue(canon, out rec)) {
                     return new LeaseOperationResult { Ok = false, Code = "NOT_REGISTERED", Message = "Project not registered", CanonicalPath = canon };
                 }
+                var previous = rec;
+                rec = Clone(previous);
                 SpaceId prev = rec.WriterSpace;
                 if (prev != SpaceId.None && prev != targetSpace) {
                     if (isSpaceStopped != null && !isSpaceStopped(prev)) {
@@ -191,6 +207,8 @@ namespace ClaudeStudio.ControlPlane {
                 if (targetSpace == SpaceId.A) rec.SpaceAReadOnly = false;
                 else rec.SpaceBReadOnly = false;
                 rec.LastUpdatedUtc = DateTime.UtcNow.ToString("o");
+                var failed = Commit(previous, rec, apply);
+                if (failed != null) return failed;
                 return new LeaseOperationResult {
                     Ok = true,
                     Code = "OK",
@@ -199,6 +217,19 @@ namespace ClaudeStudio.ControlPlane {
                     Holder = targetSpace
                 };
             }
+        }
+
+        LeaseOperationResult Commit(ProjectMountRecord previous, ProjectMountRecord proposal, Action<ProjectMountRecord, ProjectMountRecord> apply) {
+            try {
+                if (apply != null) apply(previous == null ? null : Clone(previous), Clone(proposal));
+            } catch (Exception ex) {
+                return new LeaseOperationResult {
+                    Code = "ACL_SYNC_FAILED", Message = ex.Message, CanonicalPath = proposal.CanonicalPath,
+                    Holder = previous == null ? SpaceId.None : previous.WriterSpace
+                };
+            }
+            projects[proposal.CanonicalPath] = proposal;
+            return null;
         }
 
         public static bool IsForbiddenIdentityPath(string path) {

@@ -56,6 +56,9 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         readonly object gate = new object();
+        readonly ProjectAclRecovery projectAcl = new ProjectAclRecovery(new RegistryAclReceipts(), path => new WindowsProjectAclTree(path));
+        EventWaitHandle projectAclLease;
+        bool disposed;
         readonly Dictionary<SpaceId, Slot> slots = new Dictionary<SpaceId, Slot>();
         readonly JavaScriptSerializer json = new JavaScriptSerializer();
         readonly EmbeddedDualProxyRelay relay;
@@ -78,6 +81,10 @@ namespace ClaudeStudio.ControlPlane {
             proxyOwnerExe = Path.Combine(binDir, "StudioProxyOwner.exe");
             foreach (string req in new[] { layer1TemplateExe, layer2TemplateExe, proxyOwnerExe }) {
                 if (!File.Exists(req)) throw new FileNotFoundException("Missing prebuilt helper binary: " + req);
+            }
+
+            if (projectAcl.HasPending) {
+                using (RegistryAclReceipts.Claim()) projectAcl.RestoreAll();
             }
 
             relay = new EmbeddedDualProxyRelay(0, 0);
@@ -183,6 +190,7 @@ namespace ClaudeStudio.ControlPlane {
             lock (gate) {
                 var sl = slots[id];
                 var sp = sl.Spec;
+                if (projectAcl.NeedsRecovery) throw new InvalidOperationException("项目权限待恢复。请先退出控制台恢复权限。");
                 if (sl.Layer1 != null) { note = "Space " + id + " already running"; return true; }
 
                 string aHome = sp.UserHomeDir;
@@ -427,39 +435,53 @@ namespace ClaudeStudio.ControlPlane {
             }
         }
 
-        // Synchronizes NTFS single-writer ACLs and updates PSEC RW/RO directory lists for subsequent restarts.
-        public bool ApplyLiveProjectNtfsAndMounts(List<ProjectMountRecord> allProjects, string targetCanonicalPath, SpaceId writerSpace, out string note) {
-            note = "";
+        // Commit filesystem permissions before replacing the mount specifications.
+        internal string ApplyProjectMount(ProjectMountRecord previous, ProjectMountRecord proposal) {
             lock (gate) {
-                var spA = slots[SpaceId.A].Spec;
-                var spB = slots[SpaceId.B].Spec;
-                if (!string.IsNullOrWhiteSpace(targetCanonicalPath) && Directory.Exists(targetCanonicalPath)) {
-                    string writerSid = writerSpace == SpaceId.A ? spA.AccountSid : (writerSpace == SpaceId.B ? spB.AccountSid : null);
-                    string readerSid = writerSpace == SpaceId.A ? spB.AccountSid : (writerSpace == SpaceId.B ? spA.AccountSid : null);
-                    NtfsSingleWriterEnforcer.ApplySingleWriterAcl(targetCanonicalPath, spA.HostSid, writerSid, readerSid);
-                }
-
-                var rwA = new List<string>();
-                var roA = new List<string>();
-                var rwB = new List<string>();
-                var roB = new List<string>();
-                if (allProjects != null) {
-                    foreach (var p in allProjects) {
-                        if (string.IsNullOrWhiteSpace(p.CanonicalPath) || !Directory.Exists(p.CanonicalPath)) continue;
-                        if (p.WriterSpace == SpaceId.A) rwA.Add(p.CanonicalPath);
-                        else if (p.SpaceAReadOnly) roA.Add(p.CanonicalPath);
-                        if (p.WriterSpace == SpaceId.B) rwB.Add(p.CanonicalPath);
-                        else if (p.SpaceBReadOnly) roB.Add(p.CanonicalPath);
+                if (disposed) throw new ObjectDisposedException(GetType().Name);
+                if (projectAclLease == null) projectAclLease = RegistryAclReceipts.Claim();
+                if (projectAcl.NeedsRecovery) throw new InvalidOperationException("项目权限待恢复。请先退出控制台恢复权限。");
+                if (previous != null) {
+                    foreach (var slot in slots.Values) {
+                        var id = slot.Spec.Space;
+                        bool wasReader = id == SpaceId.A ? previous.SpaceAReadOnly : previous.SpaceBReadOnly;
+                        bool isReader = id == SpaceId.A ? proposal.SpaceAReadOnly : proposal.SpaceBReadOnly;
+                        bool wasWriter = previous.WriterSpace == id;
+                        bool isWriter = proposal.WriterSpace == id;
+                        bool revoking = (wasWriter && !isWriter) || (wasReader && !isReader && !isWriter);
+                        if (revoking && (slot.Layer1 != null || slot.Layer2Pid != 0))
+                            throw new InvalidOperationException("请先停止 Space " + id + "，释放它持有的项目句柄。");
                     }
                 }
-                spA.ExtraReadWriteDirs = rwA.ToArray();
-                spA.ExtraReadOnlyDirs = roA.ToArray();
-                spB.ExtraReadWriteDirs = rwB.ToArray();
-                spB.ExtraReadOnlyDirs = roB.ToArray();
-                note = string.Format("Applied NTFS single-writer ACL (Writer={0}) & synced PSEC mount tables (A:rw={1}/ro={2}, B:rw={3}/ro={4}).",
-                    writerSpace, rwA.Count, roA.Count, rwB.Count, roB.Count);
-                return true;
+
+                var a = slots[SpaceId.A].Spec;
+                var b = slots[SpaceId.B].Spec;
+                string root = proposal.CanonicalPath;
+                if (proposal.WriterSpace == SpaceId.None && !proposal.SpaceAReadOnly && !proposal.SpaceBReadOnly) {
+                    projectAcl.Restore(root);
+                } else {
+                    string writer = proposal.WriterSpace == SpaceId.A ? a.AccountSid :
+                        (proposal.WriterSpace == SpaceId.B ? b.AccountSid : null);
+                    var acl = NtfsSingleWriterEnforcer.CreateProjectAcl(a.HostSid, writer,
+                        proposal.SpaceAReadOnly ? a.AccountSid : null, proposal.SpaceBReadOnly ? b.AccountSid : null);
+                    WindowsProjectAclTree.MarkManaged(acl);
+                    projectAcl.Apply(root, acl.GetSecurityDescriptorSddlForm(AccessControlSections.Access));
+                }
+                UpdateProjectMount(a, root, proposal.WriterSpace == SpaceId.A, proposal.SpaceAReadOnly);
+                UpdateProjectMount(b, root, proposal.WriterSpace == SpaceId.B, proposal.SpaceBReadOnly);
+                return "项目权限已写入并读回，容器挂载权限在对应空间重启时生效。";
             }
+        }
+
+        static void UpdateProjectMount(RealDesktopSpaceSpec spec, string root, bool writer, bool reader) {
+            var writable = new List<string>(spec.ExtraReadWriteDirs ?? new string[0]);
+            var readable = new List<string>(spec.ExtraReadOnlyDirs ?? new string[0]);
+            writable.RemoveAll(path => string.Equals(path, root, StringComparison.OrdinalIgnoreCase));
+            readable.RemoveAll(path => string.Equals(path, root, StringComparison.OrdinalIgnoreCase));
+            if (writer) writable.Add(root);
+            else if (reader) readable.Add(root);
+            spec.ExtraReadWriteDirs = writable.ToArray();
+            spec.ExtraReadOnlyDirs = readable.ToArray();
         }
 
         public bool StopAndRollback(SpaceId id, out string note) {
@@ -470,11 +492,21 @@ namespace ClaudeStudio.ControlPlane {
 
                 if (!string.IsNullOrEmpty(sl.L2StopFile)) { try { File.WriteAllText(sl.L2StopFile, "stop"); } catch { } }
                 if (!string.IsNullOrEmpty(sl.L1StopFile)) { try { File.WriteAllText(sl.L1StopFile, "stop"); } catch { } }
-                if (sl.Layer2Pid > 0) { try { StudioPsecGuardHost.HostTerminatePid(sl.Layer2Pid); } catch { } sl.Layer2Pid = 0; sl.Layer2Tid = 0; }
                 if (sl.Layer1 != null) {
-                    try { StudioPsecGuardHost.HostTerminatePid(sl.Layer1.Pid); } catch { }
-                    try { sl.Layer1.WaitExit(2500); sl.Layer1.Dispose(); } catch { }
+                    sl.Layer1.StopVerified();
+                    sl.Layer1.Dispose();
                     sl.Layer1 = null; sl.Layer1Pid = 0;
+                }
+                if (sl.Layer2Pid > 0) {
+                    try {
+                        using (var child = Process.GetProcessById(sl.Layer2Pid)) {
+                            if (!child.WaitForExit(3000)) {
+                                note = "空间进程仍未退出，保留隔离和项目恢复记录。";
+                                return false;
+                            }
+                        }
+                    } catch (ArgumentException) { } // process already exited
+                    sl.Layer2Pid = 0; sl.Layer2Tid = 0;
                 }
 
                 // Wait briefly for child processes to release locks before removing WFP
@@ -484,7 +516,7 @@ namespace ClaudeStudio.ControlPlane {
                     StudioLabWfp.RemoveStatic(sl.WfpSub, sl.WfpKeys, sl.ContainerSid, (ushort)sl.ProxyPort, sl.WfpWeight);
                     Thread.Sleep(60);
                     residual = StudioLabWfp.CountFiltersReferencingPackage(sl.ContainerSid);
-                    sl.WfpInstalled = false;
+                    if (residual == 0) sl.WfpInstalled = false;
                     if (!retiredContainerSids.Contains(sl.ContainerSid)) retiredContainerSids.Add(sl.ContainerSid);
                 }
                 note = string.Format("PSEC 1.1 stopped & rolled back (residualFilters={0})", residual);
@@ -493,10 +525,29 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         public void Dispose() {
-            string ignored;
-            try { StopAndRollback(SpaceId.A, out ignored); } catch { }
-            try { StopAndRollback(SpaceId.B, out ignored); } catch { }
-            try { relay.Dispose(); } catch { }
+            lock (gate) {
+                if (disposed) return;
+                disposed = true;
+                var failures = new List<Exception>();
+                try {
+                    foreach (var id in new[] { SpaceId.A, SpaceId.B }) {
+                        try {
+                            string note;
+                            if (!StopAndRollback(id, out note)) failures.Add(new IOException(note));
+                        } catch (Exception ex) { failures.Add(ex); }
+                    }
+                    if (projectAclLease != null && failures.Count == 0) {
+                        try { projectAcl.RestoreAll(); }
+                        catch (Exception ex) { failures.Add(ex); }
+                    }
+                } finally {
+                    try { relay.Dispose(); }
+                    finally { if (projectAclLease != null) projectAclLease.Dispose(); }
+                }
+                if (failures.Count != 0)
+                    throw new IOException("清理未完成，待处理的项目权限记录将保留。 " + failures[0].Message, new AggregateException(failures));
+            }
         }
+
     }
 }

@@ -232,44 +232,23 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         public LeaseOperationResult RegisterProjectAndSyncAcl(SpaceId space, string rawPath, ProjectAccessMode mode, out string aclNote) {
-            aclNote = "";
-            var r = leaseManager.RequestMount(space, rawPath, mode);
-            if (r.Ok) {
-                var realBk = liveBackend as RealDesktopPsecBackend;
-                if (realBk != null) {
-                    var all = leaseManager.ListProjects();
-                    SpaceId currentWriter = SpaceId.None;
-                    foreach (var p in all) {
-                        if (string.Equals(p.CanonicalPath, r.CanonicalPath, StringComparison.OrdinalIgnoreCase)) { currentWriter = p.WriterSpace; break; }
-                    }
-                    try {
-                        realBk.ApplyLiveProjectNtfsAndMounts(all, r.CanonicalPath, currentWriter, out aclNote);
-                        AddAudit("NTFS_ACL", space.ToString(), aclNote);
-                    } catch (Exception ex) {
-                        aclNote = "NTFS ACL sync failed: " + ex.Message;
-                        AddAudit("NTFS_ACL_ERR", space.ToString(), aclNote);
-                    }
-                }
-            }
+            var backend = liveBackend as RealDesktopPsecBackend;
+            string note = "";
+            var r = leaseManager.RequestMount(space, rawPath, mode, backend == null ? null :
+                (Action<ProjectMountRecord, ProjectMountRecord>)((old, next) => note = backend.ApplyProjectMount(old, next)));
+            aclNote = note;
+            if (!string.IsNullOrEmpty(note)) AddAudit("NTFS_ACL", space.ToString(), note);
             Notify();
             return r;
         }
 
         public LeaseOperationResult HandoffProjectWriterAndSyncAcl(string rawPath, SpaceId newWriter, out string aclNote) {
-            aclNote = "";
-            var r = leaseManager.ControlledHandoffWriter(rawPath, newWriter, IsSpaceStopped);
-            if (r.Ok) {
-                var realBk = liveBackend as RealDesktopPsecBackend;
-                if (realBk != null) {
-                    try {
-                        realBk.ApplyLiveProjectNtfsAndMounts(leaseManager.ListProjects(), r.CanonicalPath, newWriter, out aclNote);
-                        AddAudit("NTFS_HANDOFF", newWriter.ToString(), aclNote);
-                    } catch (Exception ex) {
-                        aclNote = "NTFS handoff ACL sync failed: " + ex.Message;
-                        AddAudit("NTFS_ACL_ERR", newWriter.ToString(), aclNote);
-                    }
-                }
-            }
+            var backend = liveBackend as RealDesktopPsecBackend;
+            string note = "";
+            var r = leaseManager.ControlledHandoffWriter(rawPath, newWriter, IsSpaceStopped, backend == null ? null :
+                (Action<ProjectMountRecord, ProjectMountRecord>)((old, next) => note = backend.ApplyProjectMount(old, next)));
+            aclNote = note;
+            if (!string.IsNullOrEmpty(note)) AddAudit("NTFS_HANDOFF", newWriter.ToString(), note);
             Notify();
             return r;
         }
@@ -355,6 +334,10 @@ namespace ClaudeStudio.ControlPlane {
             if (cfg.Projects != null) {
                 foreach (var p in cfg.Projects) {
                     if (string.IsNullOrWhiteSpace(p.CanonicalPath) || !Directory.Exists(p.CanonicalPath)) continue;
+                    if (liveBackend is RealDesktopPsecBackend) {
+                        leaseManager.RegisterProject(p.CanonicalPath);
+                        continue;
+                    }
                     SpaceId writer;
                     if (Enum.TryParse<SpaceId>(p.WriterSpace, out writer) && (writer == SpaceId.A || writer == SpaceId.B)) {
                         var r = leaseManager.RequestMount(writer, p.CanonicalPath, ProjectAccessMode.ReadWrite);
@@ -648,7 +631,18 @@ namespace ClaudeStudio.ControlPlane {
         public SpaceRuntimeSnapshot StopSpaceAndRollback(SpaceId id) {
             if (liveBackend != null && !IsSpaceStopped(id)) {
                 string note;
-                liveBackend.StopAndRollback(id, out note);
+                bool stopped;
+                try { stopped = liveBackend.StopAndRollback(id, out note); }
+                catch (Exception ex) { stopped = false; note = ex.Message; }
+                if (!stopped) {
+                    lock (gate) {
+                        states[id].State = SpaceNetworkState.RollingBack;
+                        states[id].LastNote = note;
+                    }
+                    AddAudit("ROLLBACK_PENDING", id.ToString(), note);
+                    Notify();
+                    return GetSnapshot(id);
+                }
                 lock (gate) {
                     configs[id].ProxyPort = 0;
                     states[id] = BuildStoppedSnapshot(id);
@@ -683,7 +677,8 @@ namespace ClaudeStudio.ControlPlane {
             StopSpaceAndRollback(SpaceId.B);
             string detail;
             ProbeHostContinuity(out detail);
-            AddAudit("KILL_SWITCH", "GLOBAL", "Kill-Switch complete: A & B rolled back cleanly; host continuity=" + detail);
+            string status = IsSpaceStopped(SpaceId.A) && IsSpaceStopped(SpaceId.B) ? "A & B stopped" : "rollback pending";
+            AddAudit("KILL_SWITCH", "GLOBAL", "Kill-Switch: " + status + "; host continuity=" + detail);
         }
 
         public bool IsSpaceStopped(SpaceId id) {

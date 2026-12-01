@@ -270,6 +270,10 @@ namespace ClaudeStudio.ControlPlane {
             var pair = new PersistentAccountPair(new WindowsPersistentAccountStore(), cfg.SpaceAAccountName.Trim(), cfg.SpaceBAccountName.Trim());
             var vault = SpaceAccountProvisioner.LoadVault();
             pair.CheckVault(vault);
+            var recovery = new ProjectAclRecovery(new RegistryAclReceipts(), path => new WindowsProjectAclTree(path));
+            if (recovery.HasPending) {
+                using (RegistryAclReceipts.Claim()) recovery.RestoreAll();
+            }
             pair.Uninstall();
             SpaceAccountProvisioner.DeleteVault();
             var notes = new List<string> { "已核对空间归属并清理对应账户和密钥库" };
@@ -288,7 +292,8 @@ namespace ClaudeStudio.ControlPlane {
             disposed = true;
             try { engine.EmergencyKillSwitchAll(); } catch { }
             try { engine.Dispose(); } catch { }
-            try { backend.Dispose(); } catch { }
+            Exception cleanupFailure = null;
+            try { backend.Dispose(); } catch (Exception ex) { cleanupFailure = ex; }
             try { if (embeddedTestUpstream != null) embeddedTestUpstream.Stop(); } catch { }
             Thread.Sleep(300);
             CleanupAccounts(accounts, deleteAccountsOnDispose);
@@ -296,6 +301,7 @@ namespace ClaudeStudio.ControlPlane {
                 try { Directory.Delete(stagedAppDir, true); } catch { }
             }
             if (persistentLease != null) persistentLease.Dispose();
+            if (cleanupFailure != null) throw cleanupFailure;
         }
     }
 }

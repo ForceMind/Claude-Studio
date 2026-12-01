@@ -32,6 +32,8 @@ $sources = @(
     (Join-Path $srcDir 'ClientAdapter.cs'),
     (Join-Path $srcDir 'EmbeddedProxyRelay.cs'),
     (Join-Path $srcDir 'NtfsSingleWriterEnforcer.cs'),
+    (Join-Path $srcDir 'ProjectAclRecovery.cs'),
+    (Join-Path $srcDir 'WindowsProjectAclTree.cs'),
     (Join-Path $srcDir 'LivePsecBackend.cs'),
     (Join-Path $srcDir 'RealDesktopPsecBackend.cs'),
     (Join-Path $srcDir 'StudioEngine.cs'),

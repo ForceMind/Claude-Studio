@@ -18,6 +18,25 @@ namespace ClaudeStudio.ControlPlane {
             if (string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath)) {
                 throw new DirectoryNotFoundException("Project directory not found: " + directoryPath);
             }
+            var acl = CreateProjectAcl(hostSid, writerUserSid, readerUserSid, null);
+            Directory.SetAccessControl(directoryPath, acl);
+            // Legacy fixture entry point. Live project mounts use ProjectAclRecovery.
+            foreach (string child in Directory.GetFileSystemEntries(directoryPath, "*", SearchOption.AllDirectories)) {
+                try {
+                    if (Directory.Exists(child)) {
+                        var dSec = Directory.GetAccessControl(child);
+                        dSec.SetAccessRuleProtection(false, false);
+                        Directory.SetAccessControl(child, dSec);
+                    } else if (File.Exists(child)) {
+                        var fSec = File.GetAccessControl(child);
+                        fSec.SetAccessRuleProtection(false, false);
+                        File.SetAccessControl(child, fSec);
+                    }
+                } catch { }
+            }
+        }
+
+        internal static DirectorySecurity CreateProjectAcl(string hostSid, string writerUserSid, string readerUserSid, string otherReaderSid) {
             var acl = new DirectorySecurity();
             acl.SetAccessRuleProtection(true, false);
             foreach (string adminSid in new[] { hostSid, "S-1-5-18", "S-1-5-32-544" }) {
@@ -32,9 +51,10 @@ namespace ClaudeStudio.ControlPlane {
                     InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
                     PropagationFlags.None, AccessControlType.Allow));
             }
-            if (!string.IsNullOrEmpty(readerUserSid)) {
+            foreach (string reader in new[] { readerUserSid, otherReaderSid }) {
+                if (string.IsNullOrEmpty(reader)) continue;
                 acl.AddAccessRule(new FileSystemAccessRule(
-                    new SecurityIdentifier(readerUserSid), FileSystemRights.ReadAndExecute,
+                    new SecurityIdentifier(reader), FileSystemRights.ReadAndExecute,
                     InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
                     PropagationFlags.None, AccessControlType.Allow));
             }
@@ -43,21 +63,7 @@ namespace ClaudeStudio.ControlPlane {
                 InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
                 PropagationFlags.None, AccessControlType.Allow));
 
-            Directory.SetAccessControl(directoryPath, acl);
-            // Reset inheritance on child entries so swapped writer/reader permissions propagate immediately
-            foreach (string child in Directory.GetFileSystemEntries(directoryPath, "*", SearchOption.AllDirectories)) {
-                try {
-                    if (Directory.Exists(child)) {
-                        var dSec = Directory.GetAccessControl(child);
-                        dSec.SetAccessRuleProtection(false, false);
-                        Directory.SetAccessControl(child, dSec);
-                    } else if (File.Exists(child)) {
-                        var fSec = File.GetAccessControl(child);
-                        fSec.SetAccessRuleProtection(false, false);
-                        File.SetAccessControl(child, fSec);
-                    }
-                } catch { }
-            }
+            return acl;
         }
     }
 }

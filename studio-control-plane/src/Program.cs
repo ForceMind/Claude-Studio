@@ -132,15 +132,17 @@ namespace ClaudeStudio.ControlPlane {
                 return 1;
             }
 
+            Exception cleanupFailure = null;
             try {
                 app.ShutdownMode = ShutdownMode.OnMainWindowClose;
                 var win = new MainWindow(host.Engine);
                 app.Run(win);
             } finally {
-                // Guaranteed 100% pure-C# rollback when the user closes the console window!
-                try { host.Dispose(); } catch { }
+                try { host.Dispose(); } catch (Exception ex) { cleanupFailure = ex; }
             }
-            return 0;
+            if (cleanupFailure == null) return 0;
+            MessageBox.Show(cleanupFailure.Message, "项目权限恢复待处理", MessageBoxButton.OK, MessageBoxImage.Error);
+            return 1;
         }
 
         // Automated E2E verification of the EXACT pure-C# LiveSessionHost(EphemeralLab) path used by the GUI!

@@ -766,6 +766,13 @@ public sealed class StudioPsecGuardHost : IDisposable {
         return new { exitCode = code, timedOut = timedOut, signaled = w == WaitSignaled };
     }
 
+    public void StopVerified() {
+        if (WaitForSingleObject(process, 0) == WaitTimeout)
+            Require(TerminateProcess(process, CleanupExit) || WaitForSingleObject(process, 0) == WaitSignaled, "TerminateProcess");
+        if (WaitForSingleObject(process, 3000) != WaitSignaled)
+            throw new IOException("Space launcher did not exit.");
+    }
+
     public object TerminateNow() {
         if (WaitForSingleObject(process, 0) == WaitTimeout) {
             Require(TerminateProcess(process, CleanupExit), "TerminateProcess");
