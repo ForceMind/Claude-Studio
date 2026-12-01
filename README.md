@@ -1,8 +1,8 @@
 # Claude Browser · Windows
 
-[官网](https://claude-studio-1pm.pages.dev/) · [GitHub Pages 镜像](https://forcemind.github.io/Claude-Studio/) · [下载 Windows x64 安装版 v0.8.1](https://github.com/ForceMind/Claude-Studio/releases/download/v0.8.1/ClaudeBrowser-Setup.exe) · [下载 Windows x64 便携版 v0.8.1](https://github.com/ForceMind/Claude-Studio/releases/download/v0.8.1/ClaudeBrowser.exe)
+[官网](https://claude-studio-1pm.pages.dev/) · [GitHub Pages 镜像](https://forcemind.github.io/Claude-Studio/) · [下载 Windows x64 安装版 v0.8.2](https://github.com/ForceMind/Claude-Studio/releases/download/v0.8.2/ClaudeBrowser-Setup.exe) · [下载 Windows x64 便携版 v0.8.2](https://github.com/ForceMind/Claude-Studio/releases/download/v0.8.2/ClaudeBrowser.exe)
 
-**0.8.1** 提供 Windows x64 安装版和便携版，支持共享邮箱空间，并修复同页 Claude 登录链接覆盖原邮件的问题。两个附件均为未签名的手动下载包。[版本说明和 SHA-256](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.8.1) · [安装验收](ROADMAP.md#windows-081-安装验收)
+**0.8.2** 提供 Windows x64 安装版和便携版。环境卡分别显示账户配置与网页读数，读取失败可在原页重试。A、B 可复用同一个邮箱，邮件里的 Claude 登录链接可选择目标账号。两个附件均为未签名的手动下载包。[版本说明和 SHA-256](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.8.2) · [安装验收](ROADMAP.md#windows-082-运行与升级验收)
 
 ## 选择 Windows 版本
 
@@ -13,9 +13,9 @@
 
 ## 使用
 
-点地址栏右侧的账户名称打开环境卡，在卡内切换账户。点「添加账号」或按 Ctrl+Shift+N，输入名称并保存，应用会切到新账号。0.8.2 候选版的环境卡分别列出账户配置和当前网页实测的语言、时区，并显示运行中的 Electron 和 Chromium 版本。各账号共用本机设备。打开共享邮箱时，卡片标明当前标签属于哪个账号，以及选用的邮箱条目。
+点地址栏右侧的账户名称打开环境卡，在卡内切换账户。点「添加账号」或按 Ctrl+Shift+N，输入名称并保存，应用会切到新账号。0.8.2 的环境卡分别列出账户配置和当前网页实测的语言、时区，并显示运行中的 Electron 和 Chromium 版本。各账号共用本机设备。打开共享邮箱时，卡片标明当前标签属于哪个账号，以及选用的邮箱条目。
 
-在 0.8.1 点「检测出口」，在 0.8.2 候选版点「刷新检测」。代理连通时，应用通过当前账号的会话向 ipify 查询实际出口。0.8.2 同时重读当前账号网页的语言和时区，失败可在原页重试。切换到共享邮箱标签后，可切回账号网页检测其语言和时区。[ipify](https://www.ipify.org/)
+在 0.8.1 点「检测出口」，在 0.8.2 点「刷新检测」。代理连通时，应用通过当前账号的会话向 ipify 查询实际出口。0.8.2 同时重读当前账号网页的语言和时区，失败可在原页重试。切换到共享邮箱标签后，可切回账号网页检测其语言和时区。[ipify](https://www.ipify.org/)
 
 - 第一次使用时，在「账户与代理设置」点「自动识别」，读取 Windows 已开启的单一本机 HTTP 代理端口，也可以手动填写。保存后端口才生效。网页语言、时区和邮箱服务可以下拉选择或自定义。初始配置和新建账户的网页语言默认使用英语（美国），已有账户保留原设置。时区按中文城市和地区显示，附当前 UTC 偏移与 IANA 标识，并按当地时区规则切换夏令时。中文相关的预设放在末尾。未设置邮箱时默认使用 Gmail。
 - 每个账户使用独立的持久会话，登录窗口保留发起页面的账户和 opener。切换账户时会切换标签，并隐藏其他账户的弹窗。
