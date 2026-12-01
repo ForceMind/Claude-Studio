@@ -151,6 +151,9 @@ export async function verifyPackage(exe, { installer = false, verifierHash } = {
     const renderer = extractFile(asar, 'dist-app/renderer.js').toString('utf8');
     assert.match(renderer, /account-environment/);
     assert.match(renderer, /check-exit/);
+    assert.match(renderer, /\.chromium\b/);
+    assert.match(main, /process\.versions\.chrome/);
+    assert.match(main, /command\.tabId !== workspace\(\)\.active/);
     assert.match(renderer, /mail-picker/);
     assert.match(renderer, /claude-link-dialog/);
     assert.match(main, /persist:mailbox-/);

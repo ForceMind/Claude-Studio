@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { defaults, loadSettings } from '../settings.mjs';
+import { maxTabs } from '../shell/model.ts';
 import { loadState } from '../shell/state.ts';
 import { installedMarker, readInstalledChoice, saveInstalledChoice, windowsAppId } from '../shell/windows-edition.ts';
 import { signReleaseManifest, sha256 } from '../update/release-manifest.mjs';
@@ -135,6 +136,7 @@ async function start(t, release, { port = 30202, decisions = [], failClear, fake
         isLoadingMainFrame: () => false, getURL() { return this.url; },
         isAudioMuted() { return this.muted; }, setAudioMuted(value) { this.muted = value; },
         focus() {},
+        async executeJavaScriptInIsolatedWorld() { return { language: 'en-US', zone: 'UTC' }; },
         async loadURL(url) { this.url = url; this.loads++; this.emit('did-navigate', {}, url); this.emit('did-stop-loading'); },
         close() { this.destroyed = true; this.emit('destroyed'); }
       });
@@ -175,6 +177,8 @@ async function start(t, release, { port = 30202, decisions = [], failClear, fake
           'export class AccountNetwork {',
           ' constructor(){this.spaces = new Map();}',
           ' status(){return "online";}',
+          ' exits={read:()=>({state:"unmeasured"})};',
+          ' checkExit(){}',
           ' async connect(id){if (!this.spaces.has(id)) this.spaces.set(id, {session:{id}}); return this.spaces.get(id);}',
           ' canReuse(id,space){return this.spaces.get(id) === space;}',
           ' webPreferences(space){return {session:space.session};}',
@@ -308,6 +312,47 @@ test('撤销关闭重新挂载同一个网页，后台导航进认证页时丢�
 });
 
 
+test('同一网页读取失败后原页重试，旧读数和迟到的刷新不能落到其他标签', windows, async t => {
+  const shell = await start(t, null, { fakePages: true });
+  await shell.send({ type: 'navigate', url: 'https://example.test/thread' });
+  await until(() => shell.pages[0]?.webContents.loads === 1);
+  const contents = shell.pages[0].webContents;
+  const refresh = { type: 'check-exit', id: 'A', tabId: shell.state().active };
+  let calls = 0;
+  let finish;
+  contents.executeJavaScriptInIsolatedWorld = async () => {
+    if (++calls === 1) throw new Error('synthetic read failure');
+    return new Promise(resolve => { finish = resolve; });
+  };
+
+  await shell.send({ type: 'environment', open: true });
+  await until(() => shell.state().environment.page.state === 'failed');
+  assert.ok(shell.state().environment.page.checkedAt > 0);
+  assert.ok(shell.state().environment.configured.language);
+  await shell.send(refresh);
+  assert.equal(shell.state().environment.page.state, 'checking');
+  await shell.send(refresh);
+  assert.equal(calls, 2);
+  finish({ language: 'en-CA', zone: 'America/Toronto' });
+  await until(() => shell.state().environment.page.state === 'checked');
+  assert.equal(shell.state().environment.page.reading.language, 'en-CA');
+  assert.equal(contents.loads, 1);
+
+  await shell.send(refresh);
+  const old = finish;
+  contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+  contents.emit('did-stop-loading');
+  finish({ language: 'fr-CA', zone: 'America/Montreal' });
+  await until(() => shell.state().environment.page.state === 'checked');
+  old({ language: 'ja-JP', zone: 'Asia/Tokyo' });
+  await setTimeout(0);
+  assert.equal(shell.state().environment.page.reading.language, 'fr-CA');
+
+  await shell.send({ type: 'new' });
+  assert.notEqual(shell.state().active, refresh.tabId);
+  assert.match(await shell.send(refresh), /环境卡已切换/);
+});
+
 test('移除当前账号后切到剩余账号，取消与最后一个账号规则均有效', windows, async t => {
   const shell = await start(t, null, { port: null, decisions: [0, 1, 1] });
   await shell.send({ type: 'add-account' });
@@ -413,6 +458,11 @@ test('邮箱 Claude 链接只在明确确认的账号打开一次，取消和切
   const aMail = shell.state().active;
   await until(() => shell.pages[0]?.webContents.url === mailbox.url);
   const mail = shell.pages[0].webContents;
+  await shell.send({ type: 'environment', open: true });
+  assert.equal(shell.state().environment.page.state, 'mailbox');
+  await shell.send({ type: 'check-exit', id: 'A', tabId: aMail });
+  assert.equal(shell.state().environment.page.state, 'mailbox');
+  await shell.send({ type: 'environment', open: false });
   const url = 'https://claude.ai/synthetic-private-path?token=synthetic-private-value#test';
   const open = (link, options = {}) => mail.open({ url: link, disposition: 'foreground-tab', ...options });
   assert.equal(open('https://accounts.google.com/signin', { disposition: 'new-window' }).overrideBrowserWindowOptions.webPreferences.session, mail.session);
@@ -455,4 +505,19 @@ test('邮箱 Claude 链接只在明确确认的账号打开一次，取消和切
   await until(() => shell.pages.some(view => view.webContents.url === url + '-a'));
   assert.equal(shell.state().account, 'A');
   assert.deepEqual(shell.pages.filter(view => view.webContents.url === url + '-a').map(view => view.webContents.session.id), ['A']);
+  // With B full, the unconsumed request can still be cancelled from A.
+  await shell.send({ type: 'account', id: 'B' });
+  for (let count = shell.state().tabs.length; count < maxTabs; count++) await shell.send({ type: 'new' });
+  assert.equal(shell.state().tabs.length, maxTabs);
+  await shell.send({ type: 'account', id: 'A' });
+  await shell.send({ type: 'mailbox-open', owner: 'A', id: mailboxId });
+  mail.requestLink(url + '-full');
+  await until(() => shell.state().claudeLink);
+  const full = shell.state().claudeLink.id;
+  assert.match(await shell.send({ type: 'claude-link', id: full, target: 'B' }), /标签已达上限/);
+  assert.equal(shell.state().claudeLink.id, full);
+  assert.equal(shell.state().account, 'A');
+  await shell.send({ type: 'claude-link', id: full });
+  assert.equal(shell.state().active, aMail);
+  assert.equal(shell.pages.some(view => view.webContents.url === url + '-full'), false);
 });

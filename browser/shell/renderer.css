@@ -200,6 +200,9 @@ svg { flex-shrink: 0; }
 .environment-fields dt { color: var(--muted); }
 .environment-fields dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .environment-fields small { display: block; margin-top: 3px; font-weight: 400; color: var(--muted); }
+.environment-fields .environment-value { display: block; }
+.environment-fields .environment-value + .environment-value { margin-top: 3px; }
+.environment-fields .environment-value small { display: inline; margin: 0 7px 0 0; font-size: 12px; }
 .exit-address { font-family: Consolas, monospace; font-size: 12px; }
 .proxy-status::before {
   content: '';
@@ -214,6 +217,9 @@ svg { flex-shrink: 0; }
 .proxy-status[data-status="offline"]::before { background: #a64031; }
 .proxy-status[data-status="connecting"]::before { background: #917128; }
 .environment-source { color: var(--muted); font-size: 12px; }
+.environment-source[data-state="failed"] { color: #a64031; }
+.environment-source[data-state="checked"] { color: #3d7450; }
+.environment-source[data-state="checking"] { color: #806321; }
 .environment-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 8px; }
 .boot { min-height: 100vh; display: grid; place-items: center; color: var(--muted); }
 .page-state {

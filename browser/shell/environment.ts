@@ -88,7 +88,7 @@ export class ExitChecks {
       const address = await probe(controller.signal);
       current.result = { state: 'checked', address, checkedAt: Date.now() };
     } catch {
-      current.result = { state: 'failed' };
+      current.result = { state: 'failed', checkedAt: Date.now() };
     } finally {
       current.pending = undefined;
       if (this.checks.get(account) === current) this.changed();

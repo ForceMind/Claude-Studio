@@ -22,10 +22,17 @@ export type Page = {
 };
 export type PageEnvironment = { language: string; zone: string };
 export type ExitState =
-  | { state: 'unmeasured' | 'checking' | 'failed' }
+  | { state: 'unmeasured' | 'checking' }
+  | { state: 'failed'; checkedAt: number }
   | { state: 'checked'; address: string; checkedAt: number };
-export type AccountEnvironment = PageEnvironment & {
-  source: 'page' | 'settings';
+export type PageCheck =
+  | { state: 'idle' | 'mailbox' | 'unavailable' | 'checking' }
+  | { state: 'failed'; checkedAt: number }
+  | { state: 'checked'; reading: PageEnvironment; checkedAt: number };
+export type AccountEnvironment = {
+  configured: PageEnvironment;
+  page: PageCheck;
+  versions: { electron: string; chromium: string };
   status: ShellState['status'];
   exit: ExitState;
 };
@@ -43,7 +50,7 @@ export type Command =
   | { type: 'add-account' }
   | { type: 'create-account'; profile: Profile }
   | { type: 'settings' | 'environment'; open: boolean }
-  | { type: 'check-exit'; id: Account }
+  | { type: 'check-exit'; id: Account; tabId: string }
   | { type: 'save'; id: Account; port: number; profile: Profile }
   | { type: 'open'; destination: Destination }
   | { type: 'mail-picker' | 'mailboxes'; open: boolean }

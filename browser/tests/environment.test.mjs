@@ -83,7 +83,8 @@ test('A/B 出口检测独立，断线或改配置后旧检测即使返回也不�
   assert.deepEqual(checks.read('B'), b);
 
   await checks.check('B', async () => { throw new Error('fixture offline'); });
-  assert.deepEqual(checks.read('B'), { state: 'failed' });
+  assert.equal(checks.read('B').state, 'failed');
+  assert.ok(checks.read('B').checkedAt > 0);
   await checks.check('B', async () => '192.0.2.90');
   assert.equal(checks.read('B').address, '192.0.2.90');
 });

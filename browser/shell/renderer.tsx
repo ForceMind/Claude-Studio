@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  languageOptions, timeZoneOptions, mailboxOptions, preferenceGroups,
+  languageOptions, timeZoneOptions, zoneWithCity, mailboxOptions, preferenceGroups,
   chineseLanguage, chineseZone, chineseMailbox, effectiveMailbox
 } from '../preferences.mjs';
 import { environmentWidth, home, profileName, webURL } from './model';
@@ -298,16 +298,30 @@ const statusText: Record<ShellState['status'], string> = {
   unset: '未设置代理', connecting: '正在连接代理', offline: '代理离线', online: '代理端口可连接'
 };
 
-const exitTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' });
-const exitText = { unmeasured: '尚未检测', checking: '正在检测…', failed: '检测失败，可重试' };
+const detectedTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' });
+const exitText = { unmeasured: '尚未检测', checking: '正在检测…', failed: '检测失败，可刷新重试' };
+const pageText: Record<AccountEnvironment['page']['state'], string> = {
+  idle: '尚未读取网页',
+  checking: '正在读取网页…',
+  checked: '已读取当前网页',
+  failed: '读取失败，可在此页刷新重试',
+  mailbox: '切到账号网页后可读取其语言和时区',
+  unavailable: '网页就绪后可读取语言和时区'
+};
 
 function EnvironmentCard({ state, environment, send }: {
   state: ShellState;
   environment: AccountEnvironment;
   send: (command: Command) => Promise<boolean>;
 }) {
-  const { exit } = environment;
-  const checking = exit.state === 'checking';
+  const { configured, exit, page, status, versions } = environment;
+  const profile = state.settings.profiles[state.account];
+  const name = profileName(state.account, profile);
+  const activeTab = state.tabs.find(tab => tab.id === state.active);
+  const mailbox = activeTab?.mailboxId ? state.settings.mailboxes[activeTab.mailboxId] : undefined;
+  const reading = page.state === 'checked' ? page.reading : undefined;
+  const checking = exit.state === 'checking' || page.state === 'checking';
+  const canReadPage = page.state === 'idle' || page.state === 'checked' || page.state === 'failed';
   const accountList = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -321,12 +335,12 @@ function EnvironmentCard({ state, environment, send }: {
       <Tool icon="close" label="关闭环境卡" onClick={() => void send({ type: 'environment', open: false })}/>
     </div>
     <div className="environment-accounts" ref={accountList} role="group" aria-label="切换账户">
-      {Object.entries(state.settings.profiles).map(([id, profile]) => {
-        const name = profileName(id, profile);
+      {Object.entries(state.settings.profiles).map(([id, accountProfile]) => {
+        const accountName = profileName(id, accountProfile);
         return <button key={id} type="button" aria-pressed={state.account === id}
-          onClick={() => void send({ type: 'account', id })} title={name}>
-          <span className="account-mark" data-account={id}>{accountBadge(id, name)}</span>
-          <span className="account-name">{name}</span>
+          onClick={() => void send({ type: 'account', id })} title={accountName}>
+          <span className="account-mark" data-account={id}>{accountBadge(id, accountName)}</span>
+          <span className="account-name">{accountName}</span>
         </button>;
       })}
     </div>
@@ -336,42 +350,77 @@ function EnvironmentCard({ state, environment, send }: {
 
     <dl className="environment-fields">
       <div>
+        <dt>资料归属</dt>
+        <dd>{name}<small>账号网页的会话与站点资料按账号保存</small></dd>
+      </div>
+      <div>
         <dt>代理状态</dt>
         <dd>
-          <span className="proxy-status" data-status={environment.status}>{statusText[environment.status]}</span>
+          <span className="proxy-status" data-status={status}>{statusText[status]}</span>
           {state.settings.port && <small>127.0.0.1:{state.settings.port}</small>}
         </dd>
       </div>
       <div>
         <dt>实际出口</dt>
         <dd aria-live="polite" aria-atomic="true">
-          {exit.state === 'checked' ? <>
-            <code className="exit-address">{exit.address}</code>
-            <small>检测于 {exitTime.format(exit.checkedAt)}（本机时间）</small>
-          </> : exitText[exit.state]}
+          {exit.state === 'checked' ? <code className="exit-address">{exit.address}</code> : exit.state === 'unmeasured' && status !== 'online' ? '代理连通后可测' : exitText[exit.state]}
+          {(exit.state === 'checked' || exit.state === 'failed') &&
+            <small>{exit.state === 'checked' ? '成功于' : '失败于'} {detectedTime.format(exit.checkedAt)}（本机时间）</small>}
         </dd>
       </div>
       <div>
         <dt>网页语言</dt>
-        <dd>{environment.language}</dd>
+        <dd>
+          <span className="environment-value"><small>配置</small>{profile.language === 'system' && '跟随系统 · '}{configured.language}</span>
+          <span className="environment-value"><small>网页读数</small>{reading?.language ?? '—'}</span>
+        </dd>
       </div>
       <div>
-        <dt>时区</dt>
-        <dd>{environment.zone}</dd>
+        <dt>网页时区</dt>
+        <dd>
+          <span className="environment-value"><small>配置</small>{profile.zone === 'system' && '跟随系统 · '}{zoneWithCity(configured.zone)}</span>
+          <span className="environment-value"><small>网页读数</small>{reading ? zoneWithCity(reading.zone) : '—'}</span>
+        </dd>
       </div>
     </dl>
-    <p className="environment-source">
-      {environment.source === 'page' ? '语言和时区来自当前网页读数。' : '网页读数暂不可用，显示账户设置。'}
+    <p className="environment-source" role="status" data-state={page.state}>
+      {pageText[page.state]}
+      {'checkedAt' in page && <span> · {detectedTime.format(page.checkedAt)}（本机时间）</span>}
     </p>
+
+    <dl className="environment-fields">
+      <div>
+        <dt>浏览器内核</dt>
+        <dd>Chromium {versions.chromium}<small>Electron {versions.electron}</small></dd>
+      </div>
+      <div>
+        <dt>设备</dt>
+        <dd>所有账号共用本机设备和浏览器内核</dd>
+      </div>
+      <div>
+        <dt>当前邮箱</dt>
+        <dd>{mailbox ? <>
+          {mailbox.name}
+          <small>标签归属　{name}</small>
+          <small>邮箱资料　共享邮箱空间</small>
+          <small>登记地址　{mailbox.address}</small>
+          <small>登录状态请在邮箱网页查看</small>
+        </> : activeTab?.destination === 'mail' ? <>
+          此账号的旧邮箱
+          <small>归属　{name}</small>
+          <small>登记地址　—</small>
+        </> : '当前标签为账号网页'}</dd>
+      </div>
+    </dl>
     <div className="environment-actions">
-      <button type="button" className="primary" disabled={checking || environment.status !== 'online'}
-        onClick={() => void send({ type: 'check-exit', id: state.account })}>
-        {checking ? '检测中…' : exit.state === 'checked' ? '重新检测' : '检测出口'}
+      <button type="button" className="primary" disabled={checking || (status !== 'online' && !canReadPage)}
+        onClick={() => void send({ type: 'check-exit', id: state.account, tabId: state.active })}>
+        {checking ? '检测中…' : '刷新检测'}
       </button>
       <button type="button" className="secondary"
         onClick={() => void send({ type: 'settings', open: true })}>账户设置</button>
     </div>
-    <p className="environment-source">检测时通过当前账户代理向 ipify 查询出口 IP。</p>
+    <p className="environment-source">代理连通时，刷新会通过当前账号代理向 ipify 查询出口 IP。</p>
   </aside>;
 }
 

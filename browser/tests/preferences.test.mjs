@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   chineseLanguage, chineseMailbox, chineseZone, effectiveMailbox, gmailHome,
-  languageOptions, mailboxOptions, preferenceGroups, timeZoneOptions
+  languageOptions, mailboxOptions, preferenceGroups, timeZoneOptions, zoneWithCity
 } from '../preferences.mjs';
 import { parseProxyPort, proxyPortFromRegistry } from '../shell/proxy-detection.ts';
 
@@ -31,6 +31,8 @@ test('主要城市使用中文名称，UTC 偏移随该城市日期变化', () =
   assert.match(label(winter, 'Asia/Kolkata'), /新德里.*UTC\+05:30/);
   assert.match(label(winter, 'Asia/Shanghai'), /上海.*UTC\+08:00/);
   assert.ok(winter.length >= 35);
+  assert.equal(zoneWithCity('Europe/London'), '伦敦 / Europe/London');
+  assert.equal(zoneWithCity('Etc/GMT+3'), 'Etc/GMT+3');
 });
 
 test('未配置邮箱时默认 Gmail，原有 HTTPS 邮箱主页保持可选', () => {

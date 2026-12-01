@@ -78,6 +78,11 @@ const commonZones = [
   ['Asia/Taipei', '台北']
 ];
 
+export function zoneWithCity(zone) {
+  const city = commonZones.find(([id]) => id === zone)?.[1];
+  return city ? city + ' / ' + zone : zone;
+}
+
 export function timeZoneOptions(date = new Date()) {
   return [
     { value: 'system', label: '跟随系统' },

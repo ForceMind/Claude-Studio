@@ -11,7 +11,7 @@ import { AccountNetwork, securePreferences } from './network';
 import { address, environmentWidth, home, linkedTabMode, maxTabs, profileName, restorableURL, webURL } from './model';
 import { configuredPageEnvironment, decodePageEnvironment } from './environment';
 import { isClaudeSite, mailboxSpaceKey, restorableHandoffURL, transferableClaudeURL } from './mailbox-route';
-import type { Account, Command, Destination, Mailbox, Page, PageEnvironment, Profile, Saved, Settings, SettingsPanelKind, ShellState, Tab } from './model';
+import type { Account, Command, Destination, Mailbox, Page, PageCheck, Profile, Saved, Settings, SettingsPanelKind, ShellState, Tab } from './model';
 import { initialWorkspace, insertLinkedTab, loadState, makeTab, saveState } from './state';
 import { cacheablePageURL, ClosedPages } from './closed-pages';
 import { createProductionUpdates } from './production-updates';
@@ -56,7 +56,7 @@ type LiveTab = {
   page: Page;
   requested?: string;
   startingNativeNavigation?: boolean;
-  environment?: { reading?: PageEnvironment };
+  environment?: PageCheck;
 };
 
 let win: BrowserWindow | undefined;
@@ -106,12 +106,16 @@ function environmentVisible(): boolean {
 function activeEnvironment(): ShellState['environment'] {
   if (!environmentVisible()) return;
   const entry = live.get(workspace().active);
-  const reading = entry && !entry.mailboxId && !entry.page.error ? entry.environment?.reading : undefined;
+  let page: PageCheck = { state: 'idle' };
+  if (selected().mailboxId) page = { state: 'mailbox' };
+  else if (!entry || entry.page.error || failures.has(workspace().active)) page = { state: 'unavailable' };
+  else if (entry.environment) page = entry.environment;
   return {
-    ...(reading ?? configuredPageEnvironment(
+    configured: configuredPageEnvironment(
       settings.profiles[account], app.getPreferredSystemLanguages(), Intl.DateTimeFormat().resolvedOptions().timeZone
-    )),
-    source: reading ? 'page' : 'settings',
+    ),
+    page,
+    versions: { electron: process.versions.electron, chromium: process.versions.chrome },
     status: network.status(account, settings.port),
     exit: network.exits.read(account)
   };
@@ -152,31 +156,37 @@ function layout(): void {
   }
 }
 
-function readActivePageEnvironment(): void {
+function readActivePageEnvironment(refresh = false): void {
   if (!environmentVisible()) return;
   const tabId = workspace().active;
   const entry = live.get(tabId);
-  if (!entry?.requested || entry.mailboxId || entry.startingNativeNavigation || entry.environment || entry.page.loading || entry.page.error) return;
+  if (!entry?.requested || entry.mailboxId || entry.startingNativeNavigation || entry.page.loading || entry.page.error) return;
   const contents = entry.view.webContents;
   if (contents.isDestroyed() || contents.isLoadingMainFrame() || !webURL(contents.getURL())) return;
 
-  const attempt: NonNullable<LiveTab['environment']> = {};
+  if (entry.environment && (!refresh || entry.environment.state === 'checking')) return;
+  const attempt: PageCheck = { state: 'checking' };
   entry.environment = attempt;
+  const finish = (raw?: unknown) => {
+    clearTimeout(timer);
+    if (live.get(tabId) !== entry || entry.environment !== attempt || contents.isDestroyed()) return;
+    const reading = decodePageEnvironment(raw);
+    const checkedAt = Date.now();
+    entry.environment = reading ? { state: 'checked', reading, checkedAt } : { state: 'failed', checkedAt };
+    if (account === entry.account && workspace().active === tabId && environmentVisible()) publish();
+  };
+  const timer = setTimeout(() => finish(), 8000);
   // Read native preferences in a separate world without trusting the remote page's JavaScript.
   void contents.executeJavaScriptInIsolatedWorld(1001, [{
     code: '({ language: navigator.language, zone: Intl.DateTimeFormat().resolvedOptions().timeZone })'
-  }]).then((raw: unknown) => {
-    if (live.get(tabId) !== entry || entry.environment !== attempt || contents.isDestroyed()) return;
-    attempt.reading = decodePageEnvironment(raw);
-    if (attempt.reading && account === entry.account && workspace().active === tabId && environmentVisible()) publish();
-  }).catch(() => {});
+  }]).then(finish, () => finish());
 }
 
 function publish(): void {
   if (!win || win.isDestroyed() || closing) return;
   layout();
-  win.webContents.send('shell:state', snapshot());
   readActivePageEnvironment();
+  win.webContents.send('shell:state', snapshot());
 }
 
 function persist(): void {
@@ -948,8 +958,11 @@ async function dispatch(command: Command): Promise<void> {
       break;
     }
     case 'check-exit':
-      if (!environmentVisible() || command.id !== account) throw new Error('请在当前账户的环境卡检测出口。');
-      network.checkExit(account);
+      if (!environmentVisible() || command.id !== account || command.tabId !== workspace().active)
+        throw new Error('环境卡已切换，请在当前账户重新检测。');
+      readActivePageEnvironment(true);
+      if (network.status(account, settings.port) === 'online') network.checkExit(account);
+      publish();
       break;
     case 'settings':
       if (typeof command.open !== 'boolean') throw new Error('无效的设置操作。');
