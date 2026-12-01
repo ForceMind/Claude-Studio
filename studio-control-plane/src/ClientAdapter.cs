@@ -26,11 +26,11 @@ namespace ClaudeStudio.ControlPlane {
         public static ClientAdapterProfile DiscoverDefaultSyntheticTwin() {
             string asmLoc = typeof(ClientAdapterProfile).Assembly.Location;
             string exeDir = !string.IsNullOrEmpty(asmLoc) ? Path.GetDirectoryName(asmLoc) : Environment.CurrentDirectory;
-            // Search relative to studio-control-plane\bin -> ..\..\studio-twin-clients\bin
+            // Prefer the installed siblings, then support the existing source-tree build layout.
             string[] candidates = {
+                exeDir,
                 Path.GetFullPath(Path.Combine(exeDir, @"..\..\studio-twin-clients\bin")),
-                Path.GetFullPath(Path.Combine(Environment.CurrentDirectory, @"studio-twin-clients\bin")),
-                exeDir
+                Path.GetFullPath(Path.Combine(Environment.CurrentDirectory, @"studio-twin-clients\bin"))
             };
             string foundDir = candidates[0];
             foreach (string c in candidates) {

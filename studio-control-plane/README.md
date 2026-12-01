@@ -32,6 +32,16 @@
 
 ## 构建与验收
 
+### Windows x64 安装候选
+
+`0.1.0-rc.1` 使用 NSIS 3 和完整版 7-Zip。构建机沿用本项目的 .NET Framework 与 Visual Studio C++ Build Tools。初次安装请求管理员权限，程序位于 `%ProgramFiles%\ForceMind Claude Studio Sandbox`，通过开始菜单启动。卸载从 Windows 已安装应用进入，保留本机空间资料和项目权限恢复记录。若要清理长期空间，先使用控制台的长期空间清理功能。
+
+```powershell
+.\build-installer.ps1 -OutDir .\candidate -MakeNsis 'C:\Path\To\makensis.exe' -SevenZip 'C:\Path\To\7z.exe' -RunPreviewTest
+```
+
+构建脚本从已提交的源码和空暂存目录生成 Setup 与 JSON 校验报告。报告包含源码提交、包内各文件 SHA-256、安装器摘要与签名状态。预览自测从解包目录运行。运行真实桌面程序需要本机另外安装官方 Claude Desktop。
+
 ```powershell
 # 编译全部 4 个原生 x64 可执行文件到 .\bin\（零警告）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1

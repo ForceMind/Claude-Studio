@@ -16,7 +16,8 @@ namespace ClaudeStudio.ControlPlane {
         [STAThread]
         public static int Main(string[] args) {
             if (args != null && args.Length >= 2 && string.Equals(args[0], "--self-test", StringComparison.OrdinalIgnoreCase)) {
-                return RunSelfTest(args[1]);
+                bool packagedPreview = args.Length == 3 && args[2] == "--packaged-preview";
+                return RunSelfTest(args[1], packagedPreview);
             }
             if (args != null && args.Length >= 2 && string.Equals(args[0], "--ephemeral-e2e-test", StringComparison.OrdinalIgnoreCase)) {
                 return RunPureCSharpEphemeralE2E(args[1]);
@@ -235,7 +236,7 @@ namespace ClaudeStudio.ControlPlane {
             }
         }
 
-        static int RunSelfTest(string reportOutPath) {
+        static int RunSelfTest(string reportOutPath, bool packagedPreview) {
             string tempRoot = Path.Combine(Path.GetTempPath(), "ClaudeStudioPhase5SelfTest-" + Guid.NewGuid().ToString("N").Substring(0, 12));
             string repoDir = Path.Combine(tempRoot, "demo-repo");
             string aliasDir = Path.Combine(tempRoot, "demo-alias");
@@ -248,6 +249,13 @@ namespace ClaudeStudio.ControlPlane {
             string errorMsg = null;
 
             try {
+                if (packagedPreview) {
+                    var adapter = ClientAdapterProfile.DiscoverDefaultSyntheticTwin();
+                    string bin = AppDomain.CurrentDomain.BaseDirectory;
+                    checks["packagedSyntheticPreviewIsLocal"] = adapter.IsAvailable &&
+                        string.Equals(adapter.DesktopExecutablePath, Path.Combine(bin, "ClaudeDesktopTwin.exe"), StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(adapter.CliExecutablePath, Path.Combine(bin, "ClaudeCliTwin.exe"), StringComparison.OrdinalIgnoreCase);
+                }
                 Directory.CreateDirectory(repoDir);
                 Directory.CreateDirectory(tplSrcDir);
                 RunCmd("git.exe", "-C \"" + repoDir + "\" init -q");
