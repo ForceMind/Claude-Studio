@@ -1,5 +1,27 @@
 # Windows 同桌面双空间路线图
 
+## 沙盒发布前账户归属修复（2026-12-01）
+
+本轮只固定基线、修复账户归属并做合成回归。修复分支 `sandbox-account-ownership` 从 `5531feb540a5ff00d6e64b73ff380da37ee7d831` 创建。原交接目录的四件套 SHA-256 如下，可用作字节级比对；重新编译的文件单独记录。
+
+| 交接产物 | SHA-256 |
+|---|---|
+| ClaudeStudioControlPlane.exe | 0BC33C15BD8B13A203EF7C20807CE21AC3D4A0C07ABAC7308379711B5CC32481 |
+| StudioLayer1Psec.exe | 5C871141E43D844A8D4D29B7AC716BFB1E1C9CE35D264F25FC10CEAB25690A40 |
+| StudioLayer2DesktopHost.exe | 57593045D8502969E93F2947F38C10110676BA4D8452ADE26EC04F88CBEAE041 |
+| StudioProxyOwner.exe | 52AF05D1933DB09440184AED46B93EC19E3D3B301A0A8EF7C1513C291FEC8241 |
+
+基线预览自测 12/12。历史启动时序、真实双窗、代理、回调与退出报告见下方 Phase 0–10。本轮源码与合成回归完成。新增 `studio-control-plane/test-account-ownership.ps1` 验证启动/卸载成对预检、只创建新账户、匹配身份复用、改名、替换 SID、损坏记录、旧版/错配密钥库、部分创建及卸载后的重试。原 12 项预览自测本轮全部通过，报告 SHA-256 为 `5AEC505D8931723CF3FBFFF61D266FA661B4A8C8481A9521A98C06CDC9A36DEB`。
+
+| 本轮临时目录新构建 | SHA-256 |
+|---|---|
+| ClaudeStudioControlPlane.exe | 8CAC14BDDBF6F1CD05D6EBD605BDC9B56910AF635E2098236D9F81C20F85B319 |
+| StudioLayer1Psec.exe | A71715103BC3A1AC21F4AF36B9DABBBD853DFA2EFD61D7E786496A12C1FE5365 |
+| StudioLayer2DesktopHost.exe | E7C519AAE28FBD47E8377DF9A5D9BC605BAD03F1AC5F1E100D2DCBBC5DF8EE81 |
+| StudioProxyOwner.exe | 01279827E2B457AED34CB470023BAE7056217FC4F1F0D323CC748BDEA05A23D4 |
+
+**接手与项目记忆。** 长期归属由 64 位 HKLM 的 `SOFTWARE\ClaudeStudioSandbox\PersistentAccounts\<管理者 SID>` 记录，只有创建客户端有权写入该受管理员保护的位置时才能登记。当前用户的 config.json 和 DPAPI 密钥库不能独立证明归属。旧版账户与凭据默认保留，迁移需另行核实。创建账户后若在取得可信创建回执前进程中断，可能留下待人工核对的账户；后续启动会拒绝自动认领。历史实验入口继续只允许两个固定实验账户名。控制台长期入口校验实际令牌，卸载按域 SID/RID 打开账户句柄，按 SID 删除资料。合成测试使用内存账户存储；新系统调用和真实跨重启复用尚未实测。下一阶段候选为项目 ACL 恢复。系统账户实机、ACL、WFP、正式打包和发布另行确认。
+
 2026-11-27 更新。目标是在一台 Windows 电脑的同一桌面上运行两个独立空间 A、B。每个空间使用自己的标准用户、应用资料、邮箱、语言和时区。两者共用指定上游代理。代理故障时，两个空间的已有外联应中断，新外联应失败，宿主机仍能解析域名、维持已有连接并建立新连接。
 
 **最新里程碑（2026-11-27）：Phase 0–Phase 9 与真实官方 Claude Desktop 双空间同桌面并行隔离、看门狗自动断流、容器内 OAuth 回调定向投递及交互控制面实机验收已全部通过并 100% 回滚。** 涵盖：一次性硬化 `TokenDefaultDacl` 与 6 视角跨账户句柄闸口、PSEC `SchemaVersion 1.1`（含内核态 `fs_enumerate`，零磁盘 ACL 修改）+ 4 条静态 `ALE_PACKAGE_ID` BLOCK WFP 启动前零竞态封网、单端口动态 `ProxyOwner` 与内嵌纯 C# 双代理看门狗故障 `< 3s` 自动断流（实测 `51ms–1392ms`，共享上游实机自动断流 `569.5ms`）、全协议与派生子进程防旁路审计、原生 x64 WPF 控制面（`studio-control-plane/`，含容器内 `claude://` OAuth 回调定向路由、脱敏配置持久化、实机 NTFS 单写者联动、1s 无闪烁遥测刷新与一键临时实机双空间演练入口）、高保真模拟客户端套件（`studio-twin-clients/`）、合成离线签名 MSIX 5 进程承接，以及**两份真实官方 `claude.exe`（`v6.6395.0.0`）同桌面并行运行、冷启动零命中、专属代理路由、容器内 OAuth 定向投递、单空间断流隔离、全量 DNS ETW 零泄露与零宿主改动实测**（报告哈希 `520B06D1AE76`、`067834CE9375`、`EBF1481F4E76`）。[完整实测记录](#启动权限预检结果)

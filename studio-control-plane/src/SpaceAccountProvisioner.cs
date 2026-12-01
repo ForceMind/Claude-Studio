@@ -10,6 +10,7 @@ using System.Web.Script.Serialization;
 namespace ClaudeStudio.ControlPlane {
     public sealed class SpaceVaultPayload {
         public string Schema { get; set; }
+        public int OwnershipVersion { get; set; }
         public string AccountA { get; set; }
         public string PasswordA { get; set; }
         public string AccountB { get; set; }
@@ -40,35 +41,67 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        struct USER_INFO_1003 {
-            public string usri1003_password;
-        }
-
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        struct LOCALGROUP_MEMBERS_INFO_3 {
-            public string lgrmi3_domainandname;
+        struct LOCALGROUP_MEMBERS_INFO_0 {
+            public IntPtr lgrmi0_sid;
         }
 
         [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
         static extern uint NetUserAdd(string servername, uint level, ref USER_INFO_1 buf, out uint parm_err);
 
         [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
-        static extern uint NetUserSetInfo(string servername, string username, uint level, ref USER_INFO_1003 buf, out uint parm_err);
-
-        [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
         static extern uint NetUserGetInfo(string servername, string username, uint level, out IntPtr bufptr);
 
-        [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
-        static extern uint NetUserDel(string servername, string username);
+        [DllImport("samlib.dll")] static extern int SamConnect(IntPtr local, out IntPtr server, uint access, IntPtr attributes);
+        [DllImport("samlib.dll")] static extern int SamOpenDomain(IntPtr server, uint access, byte[] domainSid, out IntPtr domain);
+        [DllImport("samlib.dll")] static extern int SamOpenUser(IntPtr domain, uint access, uint rid, out IntPtr user);
+        [DllImport("samlib.dll")] static extern int SamDeleteUser(IntPtr user);
+        [DllImport("samlib.dll")] static extern int SamCloseHandle(IntPtr handle);
+        [DllImport("ntdll.dll")] static extern uint RtlNtStatusToDosError(int status);
+
+        static void RequireSam(int status, string action) {
+            if (status != 0) throw new System.ComponentModel.Win32Exception((int)RtlNtStatusToDosError(status), action);
+        }
 
         [DllImport("netapi32.dll")]
         static extern uint NetApiBufferFree(IntPtr buffer);
 
         [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
-        static extern uint NetLocalGroupAddMembers(string servername, string groupname, uint level, ref LOCALGROUP_MEMBERS_INFO_3 buf, uint totalentries);
+        static extern uint NetLocalGroupAddMembers(string servername, string groupname, uint level, ref LOCALGROUP_MEMBERS_INFO_0 buf, uint totalentries);
 
         [DllImport("userenv.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern bool DeleteProfileW(string lpSidString, string lpProfilePath, string lpComputerName);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct USER_INFO_23 {
+            public string name, fullName, comment;
+            public uint flags;
+            public IntPtr sid;
+        }
+
+        static string ReadCreatedSid(string username, string receipt) {
+            IntPtr buffer;
+            uint status = NetUserGetInfo(null, username, 23, out buffer);
+            if (status != 0) throw new InvalidOperationException("Cannot verify newly created account: " + status);
+            try {
+                var info = (USER_INFO_23)Marshal.PtrToStructure(buffer, typeof(USER_INFO_23));
+                if (info.comment != receipt || info.sid == IntPtr.Zero)
+                    throw new InvalidOperationException("New account creation receipt changed.");
+                return new SecurityIdentifier(info.sid).Value;
+            } finally { NetApiBufferFree(buffer); }
+        }
+
+        [DllImport("userenv.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool GetUserProfileDirectoryW(IntPtr token, StringBuilder directory, ref uint length);
+
+        internal static string ProfileDirectory(IntPtr token) {
+            uint length = 0;
+            GetUserProfileDirectoryW(token, null, ref length);
+            if (length == 0 || length > 32768) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            var directory = new StringBuilder((int)length);
+            if (!GetUserProfileDirectoryW(token, directory, ref length))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            return directory.ToString();
+        }
 
         public static bool IsCurrentProcessElevated() {
             using (var id = WindowsIdentity.GetCurrent()) {
@@ -90,7 +123,8 @@ namespace ClaudeStudio.ControlPlane {
                 if (buf != IntPtr.Zero) NetApiBufferFree(buf);
                 return true;
             }
-            return false;
+            if (res == 2221) return false;
+            throw new InvalidOperationException("NetUserGetInfo failed: " + res);
         }
 
         public static string ResolveUserSid(string username) {
@@ -140,60 +174,65 @@ namespace ClaudeStudio.ControlPlane {
             return sec;
         }
 
-        public static void EnsureStandardSpaceAccount(string username, string password, string comment, bool syncPasswordIfExists, out string userSid, out bool createdNew) {
-            string valErr;
-            if (!ValidateSafeAccountName(username, out valErr)) throw new ArgumentException(valErr);
-            createdNew = false;
-
-            if (!UserExists(username)) {
-                var info = new USER_INFO_1 {
-                    usri1_name = username,
-                    usri1_password = password,
-                    usri1_priv = USER_PRIV_USER,
-                    usri1_home_dir = null,
-                    usri1_comment = comment ?? "Claude Studio Isolated Standard Space",
-                    usri1_flags = UF_SCRIPT | UF_PASSWD_CANT_CHANGE | UF_DONT_EXPIRE_PASSWD,
-                    usri1_script_path = null
-                };
-                uint parmErr;
-                uint res = NetUserAdd(null, 1, ref info, out parmErr);
-                if (res != 0) throw new InvalidOperationException(string.Format("NetUserAdd({0}) failed with Win32/NetApi error {1} (parm={2}).", username, res, parmErr));
-                createdNew = true;
-            } else if (syncPasswordIfExists) {
-                var pwInfo = new USER_INFO_1003 { usri1003_password = password };
-                uint parmErr;
-                uint res = NetUserSetInfo(null, username, 1003, ref pwInfo, out parmErr);
-                if (res != 0) throw new InvalidOperationException(string.Format("NetUserSetInfo({0}) failed with error {1}.", username, res));
+        public static string CreateStandardSpaceAccount(string username, string password, string comment) {
+            string error;
+            if (!ValidateSafeAccountName(username, out error)) throw new ArgumentException(error);
+            string receipt = comment + " " + Guid.NewGuid().ToString("N");
+            var info = new USER_INFO_1 {
+                usri1_name = username, usri1_password = password, usri1_priv = USER_PRIV_USER,
+                usri1_comment = receipt, usri1_flags = UF_SCRIPT | UF_PASSWD_CANT_CHANGE | UF_DONT_EXPIRE_PASSWD
+            };
+            uint parmErr;
+            uint result = NetUserAdd(null, 1, ref info, out parmErr);
+            if (result != 0) throw new InvalidOperationException("NetUserAdd failed: " + result);
+            // Read the one-time creation receipt and SID from the same local SAM record.
+            // The comment alone never authorizes adoption, reuse, or uninstall.
+            string sid = ReadCreatedSid(username, receipt);
+            var identitySid = new SecurityIdentifier(sid);
+            try {
+                byte[] bytes = new byte[identitySid.BinaryLength];
+                identitySid.GetBinaryForm(bytes, 0);
+                var pinned = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+                try {
+                    var member = new LOCALGROUP_MEMBERS_INFO_0 { lgrmi0_sid = pinned.AddrOfPinnedObject() };
+                    uint added = NetLocalGroupAddMembers(null, GetLocalizedUsersGroupName(), 0, ref member, 1);
+                    if (added != 0 && added != 1378) throw new InvalidOperationException("NetLocalGroupAddMembers failed: " + added);
+                } finally { pinned.Free(); }
+                return sid;
+            } catch {
+                DeleteStandardSpaceAccountAndProfile(username, sid);
+                throw;
             }
-
-            string usersGroup = GetLocalizedUsersGroupName();
-            var member = new LOCALGROUP_MEMBERS_INFO_3 { lgrmi3_domainandname = username };
-            uint grpRes = NetLocalGroupAddMembers(null, usersGroup, 3, ref member, 1);
-            // 0 = OK, 1378 (ERROR_MEMBER_IN_ALIAS) = already member
-            if (grpRes != 0 && grpRes != 1378) {
-                throw new InvalidOperationException(string.Format("NetLocalGroupAddMembers({0}, {1}) failed with error {2}.", usersGroup, username, grpRes));
-            }
-            userSid = ResolveUserSid(username);
         }
 
-        public static void DeleteStandardSpaceAccountAndProfile(string username, string knownSid = null) {
-            if (string.IsNullOrWhiteSpace(username)) return;
-            string sid = knownSid;
-            if (string.IsNullOrEmpty(sid)) {
-                try { sid = ResolveUserSid(username); } catch { }
-            }
-            if (!string.IsNullOrEmpty(sid)) {
-                try { DeleteProfileW(sid, null, null); } catch { }
-            }
-            string profDir = Path.Combine(@"C:\Users", username);
-            if (Directory.Exists(profDir)) {
-                try { Directory.Delete(profDir, true); } catch { }
-            }
-            if (UserExists(username)) {
-                uint delRes = NetUserDel(null, username);
-                if (delRes != 0 && delRes != 2221 /* NERR_UserNotFound */) {
-                    throw new InvalidOperationException(string.Format("NetUserDel({0}) failed with error {1}.", username, delRes));
+        public static void DeleteStandardSpaceAccountAndProfile(string username, string knownSid) {
+            string error;
+            if (!ValidateSafeAccountName(username, out error)) throw new InvalidOperationException(error);
+            if (string.IsNullOrEmpty(knownSid) || ResolveUserSid(username) != knownSid)
+                throw new InvalidOperationException("Account ownership changed before profile removal.");
+            var sid = new SecurityIdentifier(knownSid);
+            var domainSid = sid.AccountDomainSid;
+            if (domainSid == null) throw new InvalidOperationException("Expected a local SAM account.");
+            var domainBytes = new byte[domainSid.BinaryLength];
+            domainSid.GetBinaryForm(domainBytes, 0);
+            uint rid = uint.Parse(knownSid.Substring(knownSid.LastIndexOf('-') + 1), System.Globalization.CultureInfo.InvariantCulture);
+            IntPtr server = IntPtr.Zero, domain = IntPtr.Zero, user = IntPtr.Zero;
+            try {
+                RequireSam(SamConnect(IntPtr.Zero, out server, 0x21 /* connect, lookup domain */, IntPtr.Zero), "SamConnect");
+                RequireSam(SamOpenDomain(server, 0x200 /* lookup */, domainBytes, out domain), "SamOpenDomain");
+                RequireSam(SamOpenUser(domain, 0x10000 /* DELETE */, rid, out user), "SamOpenUser");
+                if (ResolveUserSid(username) != knownSid) throw new InvalidOperationException("Space account identity changed.");
+                if (!DeleteProfileW(knownSid, null, null)) {
+                    int code = Marshal.GetLastWin32Error();
+                    if (code != 2 && code != 3) throw new System.ComponentModel.Win32Exception(code, "DeleteProfileW failed");
                 }
+                // Keep the handle bound to the original RID, even if the name is concurrently reused.
+                RequireSam(SamDeleteUser(user), "SamDeleteUser");
+                user = IntPtr.Zero; // successful deletion consumes the SAM handle
+            } finally {
+                if (user != IntPtr.Zero) SamCloseHandle(user);
+                if (domain != IntPtr.Zero) SamCloseHandle(domain);
+                if (server != IntPtr.Zero) SamCloseHandle(server);
             }
         }
 
@@ -216,7 +255,12 @@ namespace ClaudeStudio.ControlPlane {
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
             byte[] plain = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(payload));
             byte[] enc = ProtectedData.Protect(plain, VaultEntropy, DataProtectionScope.CurrentUser);
-            File.WriteAllBytes(path, enc);
+            string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try {
+                File.WriteAllBytes(tmp, enc);
+                if (File.Exists(path)) File.Replace(tmp, path, null);
+                else File.Move(tmp, path);
+            } finally { if (File.Exists(tmp)) File.Delete(tmp); }
         }
 
         public static SpaceVaultPayload LoadVault(string customPath = null) {
@@ -225,15 +269,17 @@ namespace ClaudeStudio.ControlPlane {
             try {
                 byte[] enc = File.ReadAllBytes(path);
                 byte[] plain = ProtectedData.Unprotect(enc, VaultEntropy, DataProtectionScope.CurrentUser);
-                return new JavaScriptSerializer().Deserialize<SpaceVaultPayload>(Encoding.UTF8.GetString(plain));
-            } catch {
-                return null;
+                var vault = new JavaScriptSerializer().Deserialize<SpaceVaultPayload>(Encoding.UTF8.GetString(plain));
+                if (vault == null || vault.Schema != "claude-studio-dpapi-vault-v1") throw new InvalidDataException("Unknown vault format.");
+                return vault;
+            } catch (Exception ex) {
+                throw new InvalidDataException("Existing credential vault could not be read.", ex);
             }
         }
 
         public static void DeleteVault(string customPath = null) {
             string path = string.IsNullOrWhiteSpace(customPath) ? DefaultVaultPath : customPath;
-            if (File.Exists(path)) { try { File.Delete(path); } catch { } }
+            if (File.Exists(path)) File.Delete(path);
         }
     }
 }

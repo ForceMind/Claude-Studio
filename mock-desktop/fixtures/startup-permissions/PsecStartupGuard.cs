@@ -480,6 +480,39 @@ public sealed class StudioPsecGuardHost : IDisposable {
 
     public static IntPtr AcquireSeclogonSeedToken(string user, string domain, SecureString password) {
         ValidateLabUser(user);
+        return AcquireSeedTokenCore(user, domain, password);
+    }
+
+    internal static IntPtr AcquireOwnedSeedToken(string user, SecureString password, string expectedSid) {
+        string localSid = ((SecurityIdentifier)new NTAccount(Environment.MachineName, user).Translate(typeof(SecurityIdentifier))).Value;
+        if (localSid != expectedSid) throw new InvalidOperationException("Space account SID changed.");
+        IntPtr token = AcquireSeedTokenCore(user, Environment.MachineName, password);
+        try {
+            RequireOwnedStandardToken(token, expectedSid);
+            return token;
+        } catch {
+            CloseHandle(token);
+            throw;
+        }
+    }
+
+    static void RequireOwnedStandardToken(IntPtr token, string expectedSid) {
+        using (var identity = new WindowsIdentity(token)) {
+            if (identity.User.Value != expectedSid) throw new InvalidOperationException("Unexpected space token SID.");
+            var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            IntPtr elevation = Marshal.AllocHGlobal(sizeof(int));
+            bool splitAdmin;
+            try {
+                int written;
+                Require(GetTokenInformation(token, 18 /* TokenElevationType */, elevation, sizeof(int), out written), "TokenElevationType");
+                splitAdmin = Marshal.ReadInt32(elevation) == 3; // TokenElevationTypeLimited
+            } finally { Marshal.FreeHGlobal(elevation); }
+            if (splitAdmin || new WindowsPrincipal(identity).IsInRole(admins) || identity.Groups.Contains(admins))
+                throw new InvalidOperationException("Space requires a standard account.");
+        }
+    }
+
+    static IntPtr AcquireSeedTokenCore(string user, string domain, SecureString password) {
         // Acquire a standard seclogon primary token for ClaudeStudioLabA/B carrying the active interactive
         // session Logon SID without modifying WinSta0 or WinSta0\Default DACLs. The seed process is created
         // CREATE_SUSPENDED, never resumed (0 instructions / 0 CPU time), and immediately terminated.
@@ -627,6 +660,15 @@ public sealed class StudioPsecGuardHost : IDisposable {
 
     public static IntPtr LoadLabProfile(IntPtr token, string userName) {
         ValidateLabUser(userName);
+        return LoadProfileCore(token, userName);
+    }
+
+    internal static IntPtr LoadOwnedProfile(IntPtr token, string userName, string expectedSid) {
+        RequireOwnedStandardToken(token, expectedSid);
+        return LoadProfileCore(token, userName);
+    }
+
+    static IntPtr LoadProfileCore(IntPtr token, string userName) {
         var pi = new ProfileInfo { Size = Marshal.SizeOf(typeof(ProfileInfo)), Flags = 1, UserName = userName };
         Require(LoadUserProfileW(token, ref pi), "LoadUserProfileW");
         return pi.Profile;

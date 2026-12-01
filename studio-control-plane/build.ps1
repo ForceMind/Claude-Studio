@@ -27,6 +27,7 @@ $sources = @(
     (Join-Path $srcDir 'StudioConfig.cs'),
     (Join-Path $srcDir 'OfficialClaudeLocator.cs'),
     (Join-Path $srcDir 'SpaceAccountProvisioner.cs'),
+    (Join-Path $srcDir 'PersistentAccountPair.cs'),
     (Join-Path $srcDir 'LiveSessionHost.cs'),
     (Join-Path $srcDir 'ClientAdapter.cs'),
     (Join-Path $srcDir 'EmbeddedProxyRelay.cs'),

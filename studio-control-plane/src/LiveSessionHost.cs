@@ -43,6 +43,16 @@ namespace ClaudeStudio.ControlPlane {
         readonly StudioEngine engine;
         readonly OfficialClaudeInstallInfo claudeInfo;
         bool disposed;
+        EventWaitHandle persistentLease;
+
+        static EventWaitHandle ClaimPersistentSession() {
+            bool created;
+            var lease = new EventWaitHandle(false, EventResetMode.ManualReset,
+                @"Global\ClaudeStudioSandbox-PersistentAccounts-v1", out created);
+            if (created) return lease;
+            lease.Dispose();
+            throw new InvalidOperationException("长期空间正在使用，请先关闭对应控制台。");
+        }
 
         public LiveSessionMode Mode { get { return mode; } }
         public StudioEngine Engine { get { return engine; } }
@@ -68,6 +78,18 @@ namespace ClaudeStudio.ControlPlane {
             if (!SpaceAccountProvisioner.IsCurrentProcessElevated()) {
                 throw new UnauthorizedAccessException("实机模式需要管理员权限（UAC）以创建受隔离的标准账户令牌与 PSEC/WFP 规则。");
             }
+            EventWaitHandle lease = sessionMode == LiveSessionMode.PersistentDaily ? ClaimPersistentSession() : null;
+            try {
+                var host = StartCore(sessionMode, cfg, progress, forceRebuildAppStage);
+                host.persistentLease = lease;
+                return host;
+            } catch {
+                if (lease != null) lease.Dispose();
+                throw;
+            }
+        }
+
+        static LiveSessionHost StartCore(LiveSessionMode sessionMode, StudioUserConfig cfg, Action<string> progress, bool forceRebuildAppStage) {
             if (cfg == null) cfg = new StudioUserConfig();
             Action<string> report = s => { if (progress != null) progress(s); };
 
@@ -92,26 +114,30 @@ namespace ClaudeStudio.ControlPlane {
                 throw new InvalidOperationException("检测到已存在的临时账户 ClaudeStudioLabA/B，请先清理后再启动临时演练。");
             }
 
-            string passA, passB;
+            string[] passwords = null;
+            string[] ownedSids = null;
             if (isEphemeral) {
-                passA = SpaceAccountProvisioner.GenerateRandomStrongPassword();
-                passB = SpaceAccountProvisioner.GenerateRandomStrongPassword();
+                passwords = new[] { SpaceAccountProvisioner.GenerateRandomStrongPassword(), SpaceAccountProvisioner.GenerateRandomStrongPassword() };
             } else {
-                var vault = SpaceAccountProvisioner.LoadVault();
-                bool vaultMatches = vault != null &&
-                    string.Equals(vault.AccountA, nameA, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(vault.AccountB, nameB, StringComparison.OrdinalIgnoreCase) &&
-                    !string.IsNullOrEmpty(vault.PasswordA) && !string.IsNullOrEmpty(vault.PasswordB);
-                if (vaultMatches) {
-                    passA = vault.PasswordA;
-                    passB = vault.PasswordB;
-                } else {
-                    passA = SpaceAccountProvisioner.GenerateRandomStrongPassword();
-                    passB = SpaceAccountProvisioner.GenerateRandomStrongPassword();
-                    SpaceAccountProvisioner.SaveVault(new SpaceVaultPayload {
-                        AccountA = nameA, PasswordA = passA, AccountB = nameB, PasswordB = passB
-                    });
-                }
+                var store = new WindowsPersistentAccountStore();
+                var pair = new PersistentAccountPair(store, nameA, nameB);
+                ownedSids = pair.Start(delegate {
+                    var vault = SpaceAccountProvisioner.LoadVault();
+                    if (vault == null) {
+                        if (store.Record(0) != null || store.Record(1) != null)
+                            throw new InvalidOperationException("已登记空间缺少密钥库，请恢复原密钥库。");
+                        vault = new SpaceVaultPayload {
+                            OwnershipVersion = 1, AccountA = nameA, PasswordA = SpaceAccountProvisioner.GenerateRandomStrongPassword(),
+                            AccountB = nameB, PasswordB = SpaceAccountProvisioner.GenerateRandomStrongPassword()
+                        };
+                        SpaceAccountProvisioner.SaveVault(vault);
+                    }
+                    pair.CheckVault(vault);
+                    if (string.IsNullOrEmpty(vault.PasswordA) || string.IsNullOrEmpty(vault.PasswordB))
+                        throw new InvalidOperationException("密钥库与所选空间不匹配，原记录已保留。");
+                    passwords = new[] { vault.PasswordA, vault.PasswordB };
+                    return passwords;
+                });
             }
 
             var acctHandles = new Dictionary<SpaceId, AccountHandle>();
@@ -124,19 +150,17 @@ namespace ClaudeStudio.ControlPlane {
 
             try {
                 report(isEphemeral ? "正在创建临时隔离标准账户 (Space A / Space B)..." : "正在初始化持久化标准账户 (Space A / Space B)...");
-                foreach (var item in new[] { new { Id = SpaceId.A, Name = nameA, Pass = passA }, new { Id = SpaceId.B, Name = nameB, Pass = passB } }) {
-                    string sid; bool created;
-                    SpaceAccountProvisioner.EnsureStandardSpaceAccount(item.Name, item.Pass,
-                        isEphemeral ? ("Ephemeral Lab " + item.Id) : ("Claude Studio Persistent " + item.Id),
-                        !isEphemeral, out sid, out created);
-
-                    var secPw = SpaceAccountProvisioner.ToSecureString(item.Pass);
-                    IntPtr orig = StudioPsecGuardHost.AcquireSeclogonSeedToken(item.Name, Environment.MachineName, secPw);
-                    IntPtr prof = StudioPsecGuardHost.LoadLabProfile(orig, item.Name);
-                    IntPtr copy = StudioPsecGuardHost.DuplicateHardened(orig, hostSid);
-                    acctHandles[item.Id] = new AccountHandle {
-                        Name = item.Name, Sid = sid, OrigToken = orig, CopyToken = copy, ProfileHandle = prof
-                    };
+                for (int i = 0; i < 2; i++) {
+                    var id = i == 0 ? SpaceId.A : SpaceId.B;
+                    string name = i == 0 ? nameA : nameB;
+                    string sid = isEphemeral ? SpaceAccountProvisioner.CreateStandardSpaceAccount(name, passwords[i], "Ephemeral Lab " + id) : ownedSids[i];
+                    var h = new AccountHandle { Name = name, Sid = sid };
+                    acctHandles[id] = h;
+                    using (var password = SpaceAccountProvisioner.ToSecureString(passwords[i])) {
+                        h.OrigToken = StudioPsecGuardHost.AcquireOwnedSeedToken(name, password, sid);
+                    }
+                    h.ProfileHandle = StudioPsecGuardHost.LoadOwnedProfile(h.OrigToken, name, sid);
+                    h.CopyToken = StudioPsecGuardHost.DuplicateHardened(h.OrigToken, hostSid);
                 }
 
                 report("正在准备官方 Claude Desktop 只读暂存副本（零修改 WindowsApps）...");
@@ -189,7 +213,7 @@ namespace ClaudeStudio.ControlPlane {
 
         static RealDesktopSpaceSpec BuildSpaceSpec(SpaceId id, AccountHandle h, string hostSid, string stagedExe, string stageDir,
             string workSub, string uiLang, string childLang, string tz) {
-            string home = Path.Combine(@"C:\Users", h.Name);
+            string home = SpaceAccountProvisioner.ProfileDirectory(h.OrigToken);
             return new RealDesktopSpaceSpec {
                 Space = id,
                 AccountName = h.Name,
@@ -236,9 +260,19 @@ namespace ClaudeStudio.ControlPlane {
             if (!SpaceAccountProvisioner.IsCurrentProcessElevated()) {
                 throw new UnauthorizedAccessException("卸载长期空间资源需要管理员权限 (UAC)。");
             }
-            var notes = new List<string>();
+            using (ClaimPersistentSession()) {
+                return UninstallCore(cfg, removeWindowsAccounts);
+            }
+        }
+
+        static string UninstallCore(StudioUserConfig cfg, bool removeWindowsAccounts) {
+            if (!removeWindowsAccounts || cfg == null) throw new InvalidOperationException("需要明确要卸载的长期空间。");
+            var pair = new PersistentAccountPair(new WindowsPersistentAccountStore(), cfg.SpaceAAccountName.Trim(), cfg.SpaceBAccountName.Trim());
+            var vault = SpaceAccountProvisioner.LoadVault();
+            pair.CheckVault(vault);
+            pair.Uninstall();
             SpaceAccountProvisioner.DeleteVault();
-            notes.Add("已删除 DPAPI 本地密钥库");
+            var notes = new List<string> { "已核对空间归属并清理对应账户和密钥库" };
 
             string cacheRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ClaudeStudioAppCache");
             if (Directory.Exists(cacheRoot)) {
@@ -246,17 +280,6 @@ namespace ClaudeStudio.ControlPlane {
                 catch (Exception ex) { notes.Add("缓存清理部分受阻: " + ex.Message); }
             }
 
-            if (removeWindowsAccounts && cfg != null) {
-                foreach (string acct in new[] { cfg.SpaceAAccountName, cfg.SpaceBAccountName }) {
-                    if (string.IsNullOrWhiteSpace(acct)) continue;
-                    string err;
-                    if (!SpaceAccountProvisioner.ValidateSafeAccountName(acct, out err)) continue;
-                    if (SpaceAccountProvisioner.UserExists(acct)) {
-                        SpaceAccountProvisioner.DeleteStandardSpaceAccountAndProfile(acct);
-                        notes.Add("已删除标准账户及隔离资料: " + acct);
-                    }
-                }
-            }
             return string.Join("；", notes.ToArray());
         }
 
@@ -272,6 +295,7 @@ namespace ClaudeStudio.ControlPlane {
             if (deleteStageOnDispose && !string.IsNullOrEmpty(stagedAppDir) && Directory.Exists(stagedAppDir)) {
                 try { Directory.Delete(stagedAppDir, true); } catch { }
             }
+            if (persistentLease != null) persistentLease.Dispose();
         }
     }
 }
