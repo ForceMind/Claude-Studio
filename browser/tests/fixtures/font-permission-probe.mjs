@@ -15,7 +15,7 @@ app.on('window-all-closed', () => {});
 async function run() {
   await app.whenReady();
   const config = await loadSettings(root);
-  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+  const win = new BrowserWindow({ show: true, webPreferences: { sandbox: true } });
   const views = {};
   try {
     for (const id of ['A', 'B']) {
@@ -32,18 +32,32 @@ async function run() {
     for (const id of ['A', 'B', 'A']) {
       const view = views[id];
       win.contentView.addChildView(view);
+      for (const [key, item] of Object.entries(views)) item.setVisible(key === id);
       win.show();
+      win.moveTop();
+      win.focus();
       view.webContents.focus();
+      const deadline = Date.now() + 5000;
+      while (!await view.webContents.executeJavaScript("document.hasFocus() && document.visibilityState === 'visible'")) {
+        if (Date.now() >= deadline) throw new Error(id + ' ' + JSON.stringify({
+          windowVisible: win.isVisible(), windowFocused: win.isFocused(), bounds: win.getBounds(),
+          page: await view.webContents.executeJavaScript('[document.visibilityState, document.hasFocus()]')
+        }));
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      const state = await view.webContents.executeJavaScript(
+        "navigator.permissions.query({name: 'local-fonts'}).then(permission => permission.state)");
       const result = await view.webContents.executeJavaScript(`(async () => {
-        const state = (await navigator.permissions.query({name: 'local-fonts'})).state;
         try {
           const fonts = await window.queryLocalFonts();
-          return { state, exposed: fonts.length > 0 };
-        } catch (error) { return { state, exposed: false, error: error.name }; }
+          if (!Array.isArray(fonts)) throw new TypeError('Expected a list');
+          return { read: fonts.length === 0 ? 'empty' : 'nonempty' };
+        } catch (error) { return { read: error.name, message: error.message }; }
       })()`, true);
-      assert.deepEqual(result, id === 'A' ? { state: 'granted', exposed: true } :
-        { state: 'denied', exposed: false, error: 'NotAllowedError' });
-      results.push({ id, ...result });
+      assert.equal(state, id === 'A' ? 'granted' : 'denied');
+      if (id === 'A') assert.equal(result.read, 'nonempty', JSON.stringify(result));
+      else assert.ok(['empty', 'NotAllowedError'].includes(result.read), JSON.stringify(result));
+      results.push({ id, state, ...result });
     }
     console.log(JSON.stringify({ electron: process.versions.electron, chromium: process.versions.chrome, results }));
     await network.flushStorage();

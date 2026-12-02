@@ -46,7 +46,7 @@ try {
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
     const child = spawn(electron, ['--user-data-dir=' + data, entry, data, path.join(root, 'browser/shell')],
-      { env, stdio: 'inherit', cwd: root, windowsHide: true, timeout: 45000 });
+      { env, stdio: 'inherit', cwd: root, windowsHide: false, timeout: 45000 });
     const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
     assert.equal(code, 0, 'Electron launch ' + launch);
     assert.equal(hits.size, 2, 'Both pages must reach the same loopback proxy on each launch');
