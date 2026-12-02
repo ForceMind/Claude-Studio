@@ -29,8 +29,8 @@ function makeNetwork() {
           setUserAgent() {},
           flushStorageData() { state.storageFlushed = true; },
           cookies: { async flushStore() { state.cookiesFlushed = true; } },
-          setPermissionCheckHandler() {},
-          setPermissionRequestHandler() {},
+          setPermissionCheckHandler(callback) { state.checkPermission = callback; },
+          setPermissionRequestHandler(callback) { state.requestPermission = callback; },
           setDisplayMediaRequestHandler() {},
           setDevicePermissionHandler() {},
           on() {},
@@ -65,6 +65,41 @@ function makeContents(id, session, sendCommand) {
     debugger: { attach() {}, sendCommand }
   });
 }
+
+test('同代理会话分别处理字体访问，只授予目标主框架并在断开后失效', async () => {
+  const { network } = makeNetwork();
+  const origin = 'https://fonts.example.test';
+  const allowed = { ...profile, fingerprint: { version: 1, localFontsOrigin: origin } };
+  const a = await network.connect('A', 42873, allowed);
+  const b = await network.connect('B', 42873, profile);
+  const mailbox = await network.connect('mailbox:synthetic', 42873, allowed);
+  function verify(session, contents, expected, url = origin, main = true, permission = 'local-fonts') {
+    const details = { isMainFrame: main, requestingUrl: url + '/document' };
+    assert.equal(session.checkPermission(contents, permission, url, details), expected);
+    let requested;
+    session.requestPermission(contents, permission, result => { requested = result; }, details);
+    assert.equal(requested, expected);
+  }
+  const pages = [];
+  for (const [id, space] of [a, b, mailbox].entries()) {
+    const contents = makeContents(id + 1, space.session, async () => {});
+    await network.preparePopup(contents, space);
+    pages.push(contents);
+  }
+  verify(a.session, pages[0], true);
+  verify(a.session, pages[0], false, 'https://another.example.test');
+  verify(a.session, pages[0], false, origin, false);
+  verify(a.session, pages[0], false, origin, true, 'media');
+  verify(a.session, pages[1], false);
+  verify(b.session, pages[1], false);
+  verify(mailbox.session, pages[2], false);
+  await network.disconnect('A');
+  verify(a.session, pages[0], false);
+  const next = await network.connect('A', 42873, profile);
+  const current = makeContents(42, next.session, async () => {});
+  await network.preparePopup(current, next);
+  verify(next.session, current, false);
+});
 
 function navigation(session, details) {
   return new Promise(resolve => session.request({resourceType: 'mainFrame', ...details}, resolve));

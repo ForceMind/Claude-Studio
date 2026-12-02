@@ -794,10 +794,11 @@ async function resetAccount(id: Account, remove: boolean): Promise<void> {
 async function updateSettings(id: Account, port: number, draft: Profile): Promise<void> {
   knownAccount(id);
   checkPort(port);
-  const profile = checkProfile(draft);
+  const profile: Profile = checkProfile({ fingerprint: settings.profiles[id].fingerprint, ...draft });
   const portChanged = settings.port !== port;
   const previous = settings.profiles[id];
-  const preferencesChanged = previous.language !== profile.language || previous.zone !== profile.zone;
+  const preferencesChanged = previous.language !== profile.language || previous.zone !== profile.zone ||
+    previous.fingerprint?.localFontsOrigin !== profile.fingerprint?.localFontsOrigin;
   const affected = new Set(portChanged ? [...Object.keys(settings.profiles), ...Object.keys(settings.mailboxes).map(mailboxSpaceKey)] :
     preferencesChanged ? [id] : []);
   const next = { ...settings, port, profiles: { ...settings.profiles, [id]: profile } };

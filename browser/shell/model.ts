@@ -1,6 +1,12 @@
 export const starterAccounts = ['A', 'B'] as const;
 export type Account = string;
-export type Profile = { language: string; zone: string; mail: string; name?: string };
+export type Profile = {
+  language: string;
+  zone: string;
+  mail: string;
+  name?: string;
+  fingerprint?: { version: 1; localFontsOrigin: string | null };
+};
 export type SettingsPanelKind = 'settings' | 'add-account' | 'mailboxes' | null;
 export type Mailbox = { name: string; address: string; url: string };
 export type ClaudeLinkChoice = { id: string; source: Account };

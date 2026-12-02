@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { addProfile, loadSettings, maxProfiles, moveProfile, saveSettings } from '../settings.mjs';
+import { addProfile, checkProfile, loadSettings, maxProfiles, moveProfile, saveSettings } from '../settings.mjs';
 import { loadState, makeTab, saveState } from '../shell/state.ts';
 
 test('首次使用默认美国英语，升级保留 A/B 偏好并为新增账号恢复独立标签', async () => {
@@ -51,6 +51,25 @@ test('首次使用默认美国英语，升级保留 A/B 偏好并为新增账号
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('同代理账号的字体权限分别存储，重读、排序和改名保留原绑定', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'claude-font-settings-'));
+  try {
+    const settings = await loadSettings(root);
+    settings.port = 42873;
+    for (const [id, localFontsOrigin] of Object.entries({ A: 'https://fonts.example.test', B: null })) {
+      settings.profiles[id] = checkProfile({ ...settings.profiles[id], fingerprint: { version: 1, localFontsOrigin } });
+    }
+    const next = moveProfile(settings, 'B', -1);
+    next.profiles.A = checkProfile({ ...next.profiles.A, name: '改名' });
+    await saveSettings(root, next);
+    assert.deepEqual(await loadSettings(root), next);
+    for (const origin of ['http://untrusted.test', 'https://x.test/path', 'https://x.test?private', '*', 42]) {
+      assert.throws(() => checkProfile({ ...next.profiles.B, fingerprint: { version: 1, localFontsOrigin: origin } }));
+    }
+    assert.throws(() => checkProfile({ ...next.profiles.A, fingerprint: { version: 2, localFontsOrigin: null } }));
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test('拒绝无效账号名称与账号标识，限制配置数量', async () => {

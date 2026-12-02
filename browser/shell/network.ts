@@ -79,9 +79,19 @@ export class AccountNetwork {
         callback({ requestHeaders });
       });
       if (!configured) {
-        accountSession.setPermissionCheckHandler((_contents, permission) => permission === 'clipboard-sanitized-write');
-        accountSession.setPermissionRequestHandler((_contents, permission, callback) => {
-          callback(permission === 'clipboard-sanitized-write');
+        const allowsFonts = (contents: WebContents | null, isMainFrame: boolean, url: string) => {
+          if (!contents || contents.isDestroyed() || !isMainFrame || isMailboxSpace(id)) return false;
+          const active = this.entries.get(id)?.space;
+          const origin = active?.profile.fingerprint?.localFontsOrigin;
+          if (!origin || !active?.relay.online || this.mainFrames.get(contents.id)?.space !== active) return false;
+          return URL.canParse(url) && new URL(url).origin === origin;
+        };
+        accountSession.setPermissionCheckHandler((contents, permission, origin, details) =>
+          permission === 'clipboard-sanitized-write' ||
+          (permission === 'local-fonts' && allowsFonts(contents, details.isMainFrame, origin)));
+        accountSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+          callback(permission === 'clipboard-sanitized-write' ||
+            (permission === 'local-fonts' && allowsFonts(contents, details.isMainFrame, details.requestingUrl)));
         });
         accountSession.setDisplayMediaRequestHandler((_request, callback) => callback({}));
         accountSession.setDevicePermissionHandler(() => false);

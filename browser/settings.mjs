@@ -47,7 +47,20 @@ export function checkProfile(profile) {
   if (name !== undefined && (typeof name !== 'string' || !name.trim() || name.length > 40 || /[\u0000-\u001f\u007f]/.test(name))) {
     throw new Error('请输入 1–40 个字符的账号名称。');
   }
-  return { language, zone, mail, ...(name !== undefined ? { name: name.trim() } : {}) };
+  const fingerprint = profile.fingerprint;
+  const checked = { language, zone, mail, ...(name !== undefined ? { name: name.trim() } : {}) };
+  if (fingerprint === undefined) return checked;
+  if (fingerprint?.version !== 1) throw new Error('指纹隐私配置版本无效。');
+  const origin = fingerprint.localFontsOrigin;
+  if (origin !== null) {
+    let url;
+    try { url = new URL(origin); } catch { throw new Error('字体访问需要有效的网站来源。'); }
+    if (url.origin !== origin || (url.protocol !== 'https:' &&
+      !(url.protocol === 'http:' && url.hostname === 'localhost'))) {
+      throw new Error('字体访问仅支持明确的 HTTPS 网站来源或本机 localhost。');
+    }
+  }
+  return { ...checked, fingerprint: { version: /** @type {const} */ (1), localFontsOrigin: origin } };
 }
 
 export const validMailboxId = id => typeof id === 'string' && !accounts.includes(id) && validAccountId(id);
