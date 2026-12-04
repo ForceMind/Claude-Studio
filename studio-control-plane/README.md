@@ -34,7 +34,7 @@
 
 ### Windows x64 安装候选
 
-`0.1.0-rc.1` 使用 NSIS 3 和完整版 7-Zip。构建机沿用本项目的 .NET Framework 与 Visual Studio C++ Build Tools。初次安装请求管理员权限，程序位于 `%ProgramFiles%\ForceMind Claude Studio Sandbox`，通过开始菜单启动。卸载从 Windows 已安装应用进入，保留本机空间资料和项目权限恢复记录。若要清理长期空间，先使用控制台的长期空间清理功能。
+后续安装包使用日期版本号。打包机本地日期默认为发布日期，也可用 `-ReleaseDate 2026-12-04` 指定。当天首包为 `2026.12.04`，同日第二个交付包加 `-Revision 2`，得到 `2026.12.04.2`。PE 四段数值版本对应 `2026.12.4.1` 和 `2026.12.4.2`。重建历史交付批次时显式传入原日期与序号。已有候选包保留 `0.1.0-rc.1` 及其原始校验值。安装包构建使用 NSIS 3 和完整版 7-Zip。构建机沿用本项目的 .NET Framework 与 Visual Studio C++ Build Tools。初次安装请求管理员权限，程序位于 `%ProgramFiles%\ForceMind Claude Studio Sandbox`，通过开始菜单启动。卸载从 Windows 已安装应用进入，保留本机空间资料和项目权限恢复记录。若要清理长期空间，先使用控制台的长期空间清理功能。
 
 ```powershell
 .\build-installer.ps1 -OutDir .\candidate -MakeNsis 'C:\Path\To\makensis.exe' -SevenZip 'C:\Path\To\7z.exe' -RunPreviewTest

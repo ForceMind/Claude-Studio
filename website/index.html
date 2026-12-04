@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="双空间沙盒在同一台 Windows 电脑上分别保存两个账户的资料，并通过独立入口连接指定上游代理。">
+  <title>双空间沙盒 · Claude Studio Sandbox</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">跳到正文</a>
+  <header class="masthead wrap">
+    <a class="brand" href="#top"><span aria-hidden="true" class="mark"></span>双空间沙盒</a>
+    <button type="button" id="menu" aria-expanded="false" aria-controls="navigation" hidden>菜单</button>
+    <nav id="navigation" aria-label="主导航">
+      <a href="#principle">工作原理</a>
+      <a href="#requirements">系统要求</a>
+      <a class="button" href="#windows">查看版本</a>
+    </nav>
+  </header>
+  <main id="main" tabindex="-1" class="wrap">
+    <section class="hero" aria-labelledby="title">
+      <p class="product" lang="en">Claude Studio Sandbox</p>
+      <h1 id="title">一个桌面，<wbr>两个空间</h1>
+      <p class="lead">在同一台 Windows 电脑上并行使用两个账户。</p>
+      <p class="secondary">各自保存应用资料，经各自的入口连接同一个上游代理。</p>
+      <a class="button primary" href="#windows">查看 Windows 版本 <span aria-hidden="true">→</span></a>
+      <p class="meta">Windows 11 x64 <i>/</i> 0.1.0-rc.1 <i>/</i> 候选版待发布</p>
+    </section>
+    <section class="principle" aria-labelledby="principle">
+      <div>
+        <h2 id="principle" tabindex="-1">双空间如何联网</h2>
+        <p>每个空间都有独立的 Windows 用户、<br class="wide">资料目录和本机代理入口。</p>
+        <p class="host">宿主继续使用自己的网络路径。</p>
+      </div>
+      <img src="spaces.png" width="538" height="264" alt="空间 A 和空间 B 的资料分别保存，两个空间的代理入口汇入同一个指定上游代理。">
+    </section>
+    <section class="requirements" aria-labelledby="requirements">
+      <h2 id="requirements" tabindex="-1">安装前须知</h2>
+      <div><h3>系统要求</h3><p>Windows 11 x64，安装需管理员权限。使用真实空间需预装官方桌面客户端。</p></div>
+      <div><h3>候选版本</h3><p>安装包已解包核验。安装与卸载待实机验证。</p></div>
+    </section>
+    <section class="release" aria-labelledby="windows">
+      <div>
+        <h2 id="windows" tabindex="-1">Windows 版本</h2>
+        <p class="edition">0.1.0-rc.1 <i>/</i> Windows 11 x64</p>
+        <p class="status">候选版待发布</p>
+        <p>安装包尚未签名。</p>
+      </div>
+      <details>
+        <summary>文件校验值</summary>
+        <p class="filename">ClaudeStudioSandbox-0.1.0-rc.1-windows-x64-Setup.exe</p>
+        <p class="hash-label">SHA-256</p>
+        <code id="checksum">C4B0B2A041C07FBC609A5E0B53E88A224469EE18C5A85D9D4795C28F40A52030</code>
+        <div class="copy-row"><button class="button" type="button" id="copy" hidden>复制校验值</button><span id="feedback" role="status"></span></div>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

@@ -3,12 +3,15 @@ param(
     [Parameter(Mandatory)][string]$OutDir,
     [Parameter(Mandatory)][string]$MakeNsis,
     [Parameter(Mandatory)][string]$SevenZip,
-    [switch]$RunPreviewTest
+    [switch]$RunPreviewTest,
+    [datetime]$ReleaseDate = (Get-Date),
+    [ValidateRange(1, 65535)][int]$Revision = 1
 )
 $ErrorActionPreference = 'Stop'
 
-$releaseVersion = '0.1.0-rc.1'
-$peVersion = '0.1.0.1'
+$releaseVersion = $ReleaseDate.ToString('yyyy.MM.dd', [Globalization.CultureInfo]::InvariantCulture)
+if ($Revision -gt 1) { $releaseVersion += ".$Revision" }
+$peVersion = '{0}.{1}.{2}.{3}' -f $ReleaseDate.Year, $ReleaseDate.Month, $ReleaseDate.Day, $Revision
 $outputName = "ClaudeStudioSandbox-$releaseVersion-windows-x64-Setup.exe"
 $reportName = "$outputName.json"
 
