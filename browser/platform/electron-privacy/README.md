@@ -8,7 +8,7 @@
 
 Electron 在可信主进程创建每个持久账号 Session 时，将策略写入对应的 Chromium `BrowserContext`。浏览器启动渲染进程时提供初始策略。Chromium 选用已有渲染进程时会排除属于其他 `BrowserContext` 的进程。策略在 Blink 的原生值读取入口生效，涵盖同一进程中的文档和 Worker，保留基本提示及站点现有 Permissions Policy。原型只支持 Chromium 的多进程模式。
 
-切换设置时更新浏览器进程持有的策略，然后仅向同一个 `BrowserContext` 的现存进程发送更新。已启动的进程确认收到策略，后来启动的进程继承新策略。后续读取和配置确认之间的关系由合成测试验证。已交给脚本的值无法撤回。补丁关注脚本读取。HTTP 仍使用 0.8.5 的独立出口过滤，HTTP 自然协商的正对照仍单列。
+切换设置时更新浏览器进程持有的策略，然后仅向同一个 `BrowserContext` 的现存进程发送更新。已启动的进程确认收到策略，后来启动的进程继承新策略。后续读取和配置确认之间的关系由合成测试验证。已交给脚本的值无法撤回。原型补丁影响脚本读取，HTTP 继续使用应用现有的出口过滤。固定 Electron 的 GetClientHintsControllerDelegate() 返回 nullptr，固定 Chromium 的导航代码只在 delegate 存在时解析并保存 Accept-CH。这与官方内核合成对照的结果一致，两种模式均未自然发出三项高熵请求头。已用显式注入的三项请求头建立 HTTP 过滤正对照。 [Electron 固定源码](https://github.com/electron/electron/blob/deaded07eebdfe9a3737884933b1acbe65971f64/shell/browser/electron_browser_context.cc#L699-L702) · [Chromium 固定导航源码](https://chromium.googlesource.com/chromium/src/+/46876a0c2df3492ed67a8846950ba6d37170b58c/content/browser/renderer_host/navigation_request.cc)
 
 ## 构建和测试
 
