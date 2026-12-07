@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -59,6 +59,7 @@ const readScript = [
   '  if (!echo.ok) throw new Error("The local evidence endpoint failed");',
   '  return { secure: isSecureContext, ...current, initial,',
   '    language: navigator.language, zone: Intl.DateTimeFormat().resolvedOptions().timeZone,',
+  '    geolocationAllowed: globalThis.document?.featurePolicy?.allowsFeature("geolocation") ?? null,',
   '    accepted: echo.headers.get("accept-ch") === ' + JSON.stringify(acceptCH) + ',',
   '    http: await echo.json() };',
   '};'
@@ -69,7 +70,8 @@ function serve(req, res) {
   const path = target.pathname;
   const headers = {
     'Cache-Control': 'no-store',
-    'Accept-CH': acceptCH
+    'Accept-CH': acceptCH,
+    'Permissions-Policy': 'geolocation=(), ch-ua-high-entropy-values=*'
   };
   const evidence = () => JSON.stringify(requestEvidence(req.headers));
   if (req.method !== 'GET') {
@@ -162,8 +164,8 @@ try {
   const settings = await loadSettings(data);
   settings.port = proxyPort;
   for (const id of ['A', 'B']) settings.profiles[id] = { language: 'en-US', zone: 'UTC', mail: '' };
+  settings.profiles.B.fingerprint = { version: 1, localFontsOrigin: null, limitClientHints: true };
   await saveSettings(data, settings);
-  await writeFile(path.join(data, 'lab-policy.json'), JSON.stringify({ A: 'standard', B: 'restricted' }), { flag: 'wx' });
   const rounds = process.argv.includes('--once') ? 1 : 3;
   for (let round = 1; round <= rounds; round++) {
     const before = proxyCount;

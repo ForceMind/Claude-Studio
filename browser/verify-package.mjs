@@ -163,6 +163,8 @@ export async function verifyPackage(exe, { installer = false, verifierHash } = {
     assert.ok(main.includes("navigator.permissions.query({ name: 'local-fonts' })"));
     assert.match(renderer, /font-access-settings/);
     assert.match(renderer, /environment-font-access/);
+    assert.match(renderer, /environment-client-hints-title/);
+    assert.match(main, /ch-ua-high-entropy-values/);
     assert.match(main, /api64\.ipify\.org/);
     assert.match(main, /shell:detect-proxy/);
     assert.match(main, /mail\.google\.com/);

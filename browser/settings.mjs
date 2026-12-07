@@ -53,9 +53,16 @@ export function checkProfile(profile) {
   if (fingerprint === undefined) return checked;
   if (fingerprint?.version !== 1) throw new Error('指纹隐私配置版本无效。');
   const origin = fingerprint.localFontsOrigin;
+  const limitClientHints = fingerprint.limitClientHints;
+  if (limitClientHints !== undefined && typeof limitClientHints !== 'boolean') {
+    throw new Error('详细浏览器信息设置格式无效。');
+  }
   return {
     ...checked,
-    fingerprint: { version: /** @type {const} */ (1), localFontsOrigin: origin === null ? null : checkLocalFontsOrigin(origin) }
+    fingerprint: {
+      version: /** @type {const} */ (1), localFontsOrigin: origin === null ? null : checkLocalFontsOrigin(origin),
+      ...(limitClientHints === undefined ? {} : { limitClientHints })
+    }
   };
 }
 

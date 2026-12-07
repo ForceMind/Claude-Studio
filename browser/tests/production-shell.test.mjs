@@ -378,7 +378,7 @@ test('A 的字体访问可单独保存，写入失败可重试且 B 的配置和
   assert.equal(viewFor(backgroundUrl), aBackgroundView);
 
   failSave = true;
-  const profile = { ...profiles.A, fingerprint: { version: 1, localFontsOrigin: origin } };
+  const profile = { ...profiles.A, fingerprint: { version: 1, localFontsOrigin: origin, limitClientHints: true } };
   const allow = { ...save, profile };
   await shell.send({ type: 'settings', open: true });
   assert.match(await shell.send(allow), /无法保存账户设置.*重试/);

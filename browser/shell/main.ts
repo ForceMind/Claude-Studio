@@ -172,18 +172,28 @@ function layout(): void {
 
 const pageEnvironmentScript = `(async () => {
   const reading = { language: navigator.language, zone: Intl.DateTimeFormat().resolvedOptions().timeZone, localFonts: 'unavailable' };
-  if (!window.isSecureContext || typeof window.queryLocalFonts !== 'function') return reading;
-  let timer;
-  try {
-    reading.localFonts = await Promise.race([
-      navigator.permissions.query({ name: 'local-fonts' }).then(permission => permission.state),
-      new Promise(resolve => { timer = setTimeout(() => resolve('unavailable'), 2500); })
-    ]);
-  } catch {
-    // Language and time zone are still usable if the font permission query fails.
-  } finally {
-    clearTimeout(timer);
+  reading.clientHints = 'unavailable';
+  if (!window.isSecureContext) return reading;
+  async function measure(read) {
+    let timer;
+    try {
+      return await Promise.race([read(), new Promise(resolve => { timer = setTimeout(() => resolve('unavailable'), 2500); })]);
+    } catch {
+      return 'unavailable';
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  [reading.localFonts, reading.clientHints] = await Promise.all([
+    measure(async () => typeof window.queryLocalFonts === 'function'
+      ? (await navigator.permissions.query({ name: 'local-fonts' })).state : 'unavailable'),
+    measure(async () => {
+      if (!navigator.userAgentData) return 'unavailable';
+      const keys = ['architecture', 'bitness', 'platformVersion'];
+      const details = await navigator.userAgentData.getHighEntropyValues(keys);
+      return keys.some(key => typeof details[key] === 'string' && details[key]) ? 'available' : 'limited';
+    })
+  ]);
   return reading;
 })()`;
 
@@ -848,7 +858,8 @@ async function updateSettings(id: Account, port: number, draft: Profile): Promis
   const portChanged = settings.port !== port;
   const previous = settings.profiles[id];
   const preferencesChanged = previous.language !== profile.language || previous.zone !== profile.zone ||
-    (previous.fingerprint?.localFontsOrigin ?? null) !== (profile.fingerprint?.localFontsOrigin ?? null);
+    (previous.fingerprint?.localFontsOrigin ?? null) !== (profile.fingerprint?.localFontsOrigin ?? null) ||
+    Boolean(previous.fingerprint?.limitClientHints) !== Boolean(profile.fingerprint?.limitClientHints);
   const affected = new Set(portChanged ? [...Object.keys(settings.profiles), ...Object.keys(settings.mailboxes).map(mailboxSpaceKey)] :
     preferencesChanged ? [id] : []);
   const next = { ...settings, port, profiles: { ...settings.profiles, [id]: profile } };

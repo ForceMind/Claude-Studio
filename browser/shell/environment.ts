@@ -111,7 +111,7 @@ export function configuredPageEnvironment(profile: Profile, systemLanguages: str
 
 export function decodePageEnvironment(raw: unknown): PageReading | undefined {
   if (typeof raw !== 'object' || !raw) return;
-  const { language, zone, localFonts } = raw as Partial<PageReading>;
+  const { language, zone, localFonts, clientHints } = raw as Partial<PageReading>;
   if (typeof language !== 'string' || language.length > 100 ||
       typeof zone !== 'string' || zone.length > 100 || !/^[A-Za-z0-9_+/-]+$/.test(zone)) return;
   try {
@@ -120,6 +120,7 @@ export function decodePageEnvironment(raw: unknown): PageReading | undefined {
     new Intl.DateTimeFormat('en', { timeZone: zone });
     return {
       language: canonical, zone,
+      ...(clientHints === 'available' || clientHints === 'limited' || clientHints === 'unavailable' ? { clientHints } : {}),
       localFonts: localFonts === 'granted' || localFonts === 'denied' || localFonts === 'prompt' ? localFonts : 'unavailable'
     };
   } catch {

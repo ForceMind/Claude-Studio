@@ -23,6 +23,7 @@ function makeNetwork() {
         const state = {
           webRequest: {
             onBeforeSendHeaders(_filter, callback) { state.headers = callback; },
+            onHeadersReceived(_filter, callback) { state.responseHeaders = callback; },
             onBeforeRequest(_filter, callback) { state.request = callback; }
           },
           getUserAgent() { return 'Chromium test'; },

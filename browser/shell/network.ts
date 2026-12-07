@@ -3,6 +3,7 @@ import { app, session } from 'electron';
 import type { Session, WebContents, WebPreferences } from 'electron';
 import { startRelay } from '../relay.mjs';
 import { acceptLanguage, languagesFor } from './model';
+import { restrictDetailedClientHints } from './permissions-policy';
 import { ExitChecks, probeExit } from './environment';
 import { isClaudeSite, isMailboxSpace, partitionForSpace, transferableClaudeURL } from './mailbox-route';
 import type { Account, Profile, ShellState } from './model';
@@ -134,6 +135,13 @@ export class AccountNetwork {
             !activeSpace.relay.online || this.mainFrames.get(contentsId!) !== frame }));
         });
         this.sessions.set(id, accountSession);
+      }
+      if (profile.fingerprint?.limitClientHints && !isMailboxSpace(id)) {
+        accountSession.webRequest.onHeadersReceived({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+          callback({ responseHeaders: restrictDetailedClientHints(details.responseHeaders ?? {}) });
+        });
+      } else {
+        accountSession.webRequest.onHeadersReceived(null);
       }
       await accountSession.setProxy({
         mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:' + relay.port, proxyBypassRules: '<-loopback>'

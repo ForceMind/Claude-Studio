@@ -1,17 +1,14 @@
 import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
-import { readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { app, BrowserWindow, WebContentsView } from 'electron';
-import { loadSettings } from '../../settings.mjs';
+import { app, BrowserWindow, session, WebContentsView } from 'electron';
+import { loadSettings, saveSettings } from '../../settings.mjs';
 import { AccountNetwork } from '../../shell/network';
 
 const [root, shellRoot, input] = process.argv.slice(-3);
 const { origin, certificatePin, round } = JSON.parse(input);
-const restrictedFeatures = ['ch-ua-high-entropy-values', 'ch-ua-arch', 'ch-ua-bitness', 'ch-ua-platform-version'];
 const hostname = new URL(origin).hostname;
 const network = new AccountNetwork(() => {});
-const modeFile = path.join(root, 'lab-policy.json');
 app.commandLine.appendSwitch('disable-background-networking');
 app.commandLine.appendSwitch('disable-quic');
 app.commandLine.appendSwitch('no-pings');
@@ -20,8 +17,7 @@ app.enableSandbox();
 app.setPath('userData', root);
 app.on('window-all-closed', () => {});
 
-function installFixturePolicy(space, restricted) {
-  const filter = { urls: [origin + '/*'] };
+function trustFixtureCertificate(space) {
   space.session.setCertificateVerifyProc((request, callback) => {
     if (request.hostname !== hostname) {
       callback(-3);
@@ -33,15 +29,6 @@ function installFixturePolicy(space, restricted) {
     } catch {
       callback(-2);
     }
-  });
-  space.session.webRequest.onHeadersReceived(filter, (details, callback) => {
-    if (!restricted()) {
-      callback({});
-      return;
-    }
-    // This lab origin has no preexisting Permissions-Policy; the approach is tested only here.
-    const header = restrictedFeatures.map(name => name + '=()').join(', ');
-    callback({ responseHeaders: { ...details.responseHeaders, 'Permissions-Policy': [header] } });
   });
 }
 
@@ -109,12 +96,6 @@ async function readPopup(contents, space) {
   }
 }
 
-async function persistLabModes(modes) {
-  const pending = modeFile + '.tmp';
-  await writeFile(pending, JSON.stringify(modes), { flush: true, flag: 'wx' });
-  await rename(pending, modeFile);
-}
-
 function verifyScriptScope(results) {
   const detailed = ['architecture', 'bitness', 'platformVersion'];
   const basic = ['brands', 'mobile', 'platform'];
@@ -130,6 +111,7 @@ function verifyScriptScope(results) {
       const { result } = evidence;
       assert.ok(result.secure && result.api && result.initial.api, label);
       assert.ok(result.accepted && result.http.hasUserAgent, label);
+      if (scope !== 'worker') assert.equal(result.geolocationAllowed, false, label + ' site geolocation policy');
       assert.deepEqual(result.initial.jsPresent, expected, label + ' initial keys');
       assert.deepEqual(result.initial.js, expected, label + ' initial values');
       assert.deepEqual(result.jsPresent, expected, label + ' current keys');
@@ -143,14 +125,26 @@ function verifyScriptScope(results) {
 async function run() {
   await app.whenReady();
   const config = await loadSettings(root);
-  const modes = JSON.parse(await readFile(modeFile, 'utf8'));
-  assert.deepEqual(modes, { A: 'standard', B: 'restricted' });
+  // The production partition names are shared with older Windows builds.
+  for (const partition of ['persist:account-A', 'persist:account-B', 'persist:mailbox-1c3177a4-19fa-4cd4-80b8-24cd55556502']) {
+    const { cookies } = session.fromPartition(partition);
+    if (round === 1) {
+      await cookies.set({ url: origin, name: 'migration-fixture', value: partition, secure: true,
+        expirationDate: Math.floor(Date.now() / 1000) + 3600 });
+      await cookies.flushStore();
+    } else {
+      assert.deepEqual((await cookies.get({ url: origin, name: 'migration-fixture' })).map(cookie => cookie.value), [partition]);
+    }
+  }
+  const mode = id => config.profiles[id].fingerprint?.limitClientHints ? 'restricted' : 'standard';
+  assert.equal(mode('A'), 'standard');
+  assert.equal(mode('B'), 'restricted');
   const win = new BrowserWindow({ width: 800, height: 600, show: true, webPreferences: { sandbox: true } });
   const tabs = new Map();
   try {
-    for (const id of ['A', 'B']) {
+    async function mount(id) {
       const space = await network.connect(id, config.port, config.profiles[id]);
-      installFixturePolicy(space, () => modes[id] === 'restricted');
+      trustFixtureCertificate(space);
       const view = new WebContentsView({ webPreferences: network.webPreferences(space) });
       win.contentView.addChildView(view);
       view.setBounds({ x: 0, y: 0, width: 750, height: 500 });
@@ -158,6 +152,8 @@ async function run() {
       await view.webContents.loadURL(origin + '/page');
       tabs.set(id, { view, space });
     }
+    await mount('A');
+    await mount('B');
     assert.notEqual(tabs.get('A').space.session, tabs.get('B').space.session);
     const results = [];
     async function capture(id, extra = false) {
@@ -167,7 +163,13 @@ async function run() {
       const contents = view.webContents;
       const page = await contents.executeJavaScript(readers.page);
       assert.equal(page.result.secure, true, 'the synthetic document must be a secure context');
-      const row = { id, mode: modes[id], page };
+      const isolated = await contents.executeJavaScriptInIsolatedWorld(1001, [{
+        code: "(async () => { const keys = ['architecture', 'bitness', 'platformVersion']; " +
+          "const values = await navigator.userAgentData.getHighEntropyValues(keys); " +
+          "return keys.filter(key => typeof values[key] === 'string' && values[key]); })()"
+      }]);
+      assert.deepEqual(isolated, page.result.js, 'environment card must see the current document policy');
+      const row = { id, mode: mode(id), page };
       if (extra) {
         row.frame = await contents.executeJavaScript(readers.frame);
         row.worker = await contents.executeJavaScript(readers.worker);
@@ -179,10 +181,17 @@ async function run() {
     await capture('B', true);
     await capture('A');
     if (round === 1) {
-      for (const mode of ['restricted', 'standard']) {
-        modes.A = mode;
-        await persistLabModes(modes);
-        await tabs.get('A').view.webContents.loadURL(origin + '/page');
+      const b = tabs.get('B').view.webContents.id;
+      for (const limitClientHints of [true, false]) {
+        const original = tabs.get('A').view;
+        win.contentView.removeChildView(original);
+        original.webContents.close();
+        tabs.delete('A');
+        await network.disconnect('A');
+        config.profiles.A.fingerprint = { version: 1, localFontsOrigin: null, limitClientHints };
+        await saveSettings(root, config);
+        await mount('A');
+        assert.equal(tabs.get('B').view.webContents.id, b);
         await capture('A');
         await capture('B');
       }

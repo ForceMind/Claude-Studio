@@ -4,7 +4,21 @@ import {
   checkLocalFontsOrigin, chineseLanguage, chineseMailbox, chineseZone, effectiveMailbox, gmailHome,
   languageOptions, mailboxOptions, preferenceGroups, timeZoneOptions, zoneWithCity
 } from '../preferences.mjs';
+import { restrictDetailedClientHints } from '../shell/permissions-policy.ts';
 import { parseProxyPort, proxyPortFromRegistry } from '../shell/proxy-detection.ts';
+
+test('脚本提示限制替换原规则并保留网站其他权限和响应头', () => {
+  const headers = {
+    'permissions-policy': ['geolocation=(), ch-ua-high-entropy-values=*'],
+    'Permissions-Policy': ['camera=();report-to="report,one"'],
+    'Content-Type': ['text/html']
+  };
+  assert.deepEqual(restrictDetailedClientHints(headers), {
+    'Content-Type': ['text/html'],
+    'Permissions-Policy': ['geolocation=()', 'camera=();report-to="report,one"', 'ch-ua-high-entropy-values=()']
+  });
+  assert.equal(headers['permissions-policy'][0], 'geolocation=(), ch-ua-high-entropy-values=*');
+});
 
 test('字体权限只保存精确网站来源，拒绝路径、凭据、通配和公网 HTTP', () => {
   assert.equal(checkLocalFontsOrigin('https://Docs.Example.test:443/'), 'https://docs.example.test');

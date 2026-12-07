@@ -94,7 +94,8 @@ function accountSettingsForm(profile: Profile | undefined, id: Account) {
     zone: profile?.zone ?? 'system',
     mail: effectiveMailbox(profile?.mail ?? ''),
     fontAccess: localFontsOrigin ? 'site' : 'blocked',
-    localFontsOrigin
+    localFontsOrigin,
+    limitClientHints: profile?.fingerprint?.limitClientHints ?? false
   };
 }
 
@@ -118,7 +119,7 @@ function SettingsPanel({ state, send }: {
   const busy = saving || managing || detecting;
   const dirty = port !== (state.settings.port?.toString() ?? '') ||
     form.name !== stored.name || form.language !== stored.language || form.zone !== stored.zone ||
-    form.mail !== stored.mail || form.fontAccess !== stored.fontAccess ||
+    form.mail !== stored.mail || form.fontAccess !== stored.fontAccess || form.limitClientHints !== stored.limitClientHints ||
     (form.fontAccess === 'site' && form.localFontsOrigin !== stored.localFontsOrigin);
   const profileIds = Object.keys(state.settings.profiles);
   const position = profileIds.indexOf(id);
@@ -180,7 +181,7 @@ function SettingsPanel({ state, send }: {
     }
     const profile: Profile = {
       name: form.name.trim(), language: form.language.trim(), zone: form.zone.trim(), mail: form.mail.trim(),
-      fingerprint: { version: 1, localFontsOrigin }
+      fingerprint: { version: 1, localFontsOrigin, limitClientHints: form.limitClientHints }
     };
     setSaving(true);
     try {
@@ -274,10 +275,23 @@ function SettingsPanel({ state, send }: {
       </div>
       <p id="font-access-hint" className="hint">仅应用于该网站的顶层页面。新账号默认阻止。</p>
     </fieldset>
+    <fieldset className="font-access-settings" disabled={busy}>
+      <legend>详细浏览器信息</legend>
+      <div className="font-access-fields">
+        <label>网页脚本读取
+          <select value={form.limitClientHints ? 'limited' : 'standard'}
+            onChange={event => setForm({ ...form, limitClientHints: event.target.value === 'limited' })}>
+            <option value="standard">标准</option>
+            <option value="limited">限制</option>
+          </select>
+        </label>
+      </div>
+      <p className="hint">限制网页脚本读取架构、位数和平台详细版本等提示。基本浏览器标识仍可读取。</p>
+    </fieldset>
     <PreferenceField key={id + '-mail'} label="此账号的旧邮箱" presets={mailboxOptions} discouraged={chineseMailbox}
       value={form.mail} change={mail => setForm({ ...form, mail })} customLabel="自定义 HTTPS 邮箱主页"
       placeholder="https://" inputType="url" disabled={busy}/>
-    {!adding && <p className="hint">更改语言、时区或字体权限会重新打开此账号的网页，并关闭它的弹窗。更改代理端口会重新连接所有账号。</p>}
+    {!adding && <p className="hint">更改语言、时区或隐私设置会重新打开此账号的网页，并关闭它的弹窗。更改代理端口会重新连接所有账号。</p>}
     {saveError && <p className="settings-error" role="alert">{saveError}</p>}
     <div className="form-actions">
       <button type="button" className="secondary" disabled={busy}
@@ -409,6 +423,10 @@ function EnvironmentCard({ state, environment, send }: {
   const mailbox = activeTab?.mailboxId ? state.settings.mailboxes[activeTab.mailboxId] : undefined;
   const reading = page.state === 'checked' ? page.reading : undefined;
   const fontOrigin = profile.fingerprint?.localFontsOrigin;
+  const hintsStatus = page.state === 'checked' ? {
+    available: '可读取详细提示', limited: '未读到详细提示', unavailable: '无法读取'
+  }[page.reading.clientHints ?? 'unavailable'] : page.state === 'mailbox' ? '不适用' :
+    page.state === 'checking' ? '检测中…' : page.state === 'failed' ? '读取失败，可刷新重试' : '待检测';
   const fontStatus = page.state === 'checked' ? page.reading.localFonts : page.state === 'unavailable' ? 'idle' : page.state;
   const checking = exit.state === 'checking' || page.state === 'checking';
   const canReadPage = page.state === 'idle' || page.state === 'checked' || page.state === 'failed';
@@ -493,6 +511,14 @@ function EnvironmentCard({ state, environment, send }: {
           <dt>网页权限</dt>
           <dd aria-live="polite"><span className="font-permission" data-state={fontStatus}>{fontPermissionText[fontStatus]}</span></dd>
         </div>
+      </dl>
+    </section>
+
+    <section className="environment-font-access" aria-labelledby="environment-client-hints-title">
+      <h3 id="environment-client-hints-title">详细浏览器信息</h3>
+      <dl className="environment-fields">
+        <div><dt>已保存设置</dt><dd>{profile.fingerprint?.limitClientHints ? '限制网页脚本读取' : '标准'}</dd></div>
+        <div><dt>网页读数</dt><dd aria-live="polite">{hintsStatus}</dd></div>
       </dl>
     </section>
 

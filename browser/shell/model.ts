@@ -5,7 +5,7 @@ export type Profile = {
   zone: string;
   mail: string;
   name?: string;
-  fingerprint?: { version: 1; localFontsOrigin: string | null };
+  fingerprint?: { version: 1; localFontsOrigin: string | null; limitClientHints?: boolean };
 };
 export type SettingsPanelKind = 'settings' | 'add-account' | 'mailboxes' | null;
 export type Mailbox = { name: string; address: string; url: string };
@@ -28,7 +28,7 @@ export type Page = {
 };
 export type PageEnvironment = { language: string; zone: string };
 export type FontPermission = PermissionState | 'unavailable';
-export type PageReading = PageEnvironment & { localFonts: FontPermission };
+export type PageReading = PageEnvironment & { localFonts: FontPermission; clientHints?: 'available' | 'limited' | 'unavailable' };
 export type ExitState =
   | { state: 'unmeasured' | 'checking' }
   | { state: 'failed'; checkedAt: number }
