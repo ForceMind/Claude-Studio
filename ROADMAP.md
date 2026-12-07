@@ -247,7 +247,7 @@ TypeScript 与 98 项非浏览器回归通过，1 项按平台跳过。两种 Wi
 
 2026-12-07 本机已具备 Visual Studio 2022 C++ Build Tools、Windows SDK 和可用 Python。官方 depot_tools 已获取，默认 vpython 的 CIPD 依赖下载停滞。复用现有 Python 后，`gclient sync` 仍在首个 `src/electron` 检出阶段超过五分钟无输出；独立 Git 浅检出的临时包为零字节，官方 Electron 固定版本源码归档经 135 秒传输约 3.2 MB 后以 curl 28 超时。实际内核编译尚未开始。下一步在能稳定同步 Chromium 源码及 CIPD 依赖的 Windows x64 环境恢复该 checkout，执行构建脚本及严格运行验收，再接入应用设置并检查升级和双包。当轮 TypeScript 和现有 98 项回归通过，1 项跳过；0.8.5 Windows 候选和本机 0.8.4 安装未因原型变化。
 
-恢复后固定 Electron Git 提交已实际检出。用独立目录中的 `python3.exe` 入口和本机已有 Python 运行官方 DEPS 钩子，已越过 Electron 检出与 Python 选择阻塞，开始同步锁定 Chromium 和它的依赖。应用壳仅在首次创建账号会话时提供原生初值。设置按正常入口落盘后，仅给已创建的目标账号送新值并等待回执，写入失败不发送，回执失败断开该账号并允许重试。官方 Electron 仍走现有响应策略和 HTTP 过滤。实验双包独立输出到 `release/windows/native-checks`，验包核对提交的内核代码和运行资源，升级夹具用官方旧包播种并用实验内核复验候选。TypeScript、99 项非浏览器测试和三轮官方 Electron 对照通过，另有 1 项按平台跳过。正式内核原型编译、严格行为对照及实验双包仍待完成。
+恢复后固定 Electron Git 提交已实际检出。用独立目录中的 `python3.exe` 入口和本机已有 Python 运行官方 DEPS 钩子，已越过 Electron 检出与 Python 选择阻塞，开始同步锁定 Chromium 和它的依赖。应用壳仅在首次创建账号会话时提供原生初值。设置按正常入口落盘后，仅给已创建的目标账号送新值并等待回执，写入失败不发送，回执失败断开该账号并允许重试。官方 Electron 仍走现有响应策略和 HTTP 过滤。实验双包独立输出到 `release/windows/native-checks`，验包核对提交的内核代码和运行资源，升级夹具用官方旧包播种并用实验内核复验候选。TypeScript、99 项非浏览器测试和三轮官方 Electron 对照通过，另有 1 项按平台跳过。正式内核原型编译、严格行为对照及实验双包仍待完成。原生进程回执经 Chromium 对外接口封装，Electron 的会话 API 无需直接包含 Chromium 私有 Mojo 类型。Electron 补丁已在实际固定提交上重新执行逐文件应用检查。
 
 ### 必须通过的验收
 

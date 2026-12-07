@@ -79,7 +79,7 @@ index 0e2cc2e..06dad19 100644
    void SetSSLConfig(network::mojom::SSLConfigPtr config);
    bool IsPersistent();
 diff --git a/shell/browser/api/electron_api_session.cc b/shell/browser/api/electron_api_session.cc
-index bb29a7f..ca7a4aa 100644
+index bb29a7f..47df81e 100644
 --- a/shell/browser/api/electron_api_session.cc
 +++ b/shell/browser/api/electron_api_session.cc
 @@ -11,6 +11,7 @@
@@ -90,15 +90,7 @@ index bb29a7f..ca7a4aa 100644
  #include "base/command_line.h"
  #include "base/containers/fixed_flat_map.h"
  #include "base/containers/map_util.h"
-@@ -34,6 +35,7 @@
- #include "components/proxy_config/proxy_prefs.h"
- #include "content/browser/code_cache/generated_code_cache_context.h"  // nogncheck
- #include "content/browser/storage_partition_impl.h"  // nogncheck
-+#include "content/common/renderer.mojom.h"  // nogncheck
- #include "content/public/browser/browser_thread.h"
- #include "content/public/browser/browsing_data_filter_builder.h"
- #include "content/public/browser/browsing_data_remover.h"
-@@ -45,9 +47,11 @@
+@@ -45,6 +46,7 @@
  #include "content/public/browser/render_process_host.h"
  #include "content/public/browser/spare_render_process_host_manager.h"
  #include "content/public/browser/storage_partition.h"
@@ -106,11 +98,7 @@ index bb29a7f..ca7a4aa 100644
  #include "electron/buildflags/buildflags.h"
  #include "gin/arguments.h"
  #include "gin/converter.h"
-+#include "mojo/public/cpp/bindings/callback_helpers.h"
- #include "mojo/public/cpp/bindings/pending_remote.h"
- #include "mojo/public/cpp/bindings/self_owned_receiver.h"
- #include "net/base/completion_repeating_callback.h"
-@@ -1022,6 +1026,42 @@ void Session::AllowNTLMCredentialsForDomains(const std::string& domains) {
+@@ -1022,6 +1024,39 @@ void Session::AllowNTLMCredentialsForDomains(const std::string& domains) {
        std::move(auth_dynamic_params));
  }
  
@@ -141,11 +129,8 @@ index bb29a7f..ca7a4aa 100644
 +      hosts.size(), base::BindOnce(gin_helper::Promise<void>::ResolvePromise,
 +                                   std::move(promise)));
 +  for (auto* host : hosts) {
-+    host->GetRendererInterface()->SetRestrictHighEntropyUserAgentHints(
-+        restricted, mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-+                      base::BindOnce([](base::RepeatingClosure callback) {
-+                        callback.Run();
-+                      }, done)));
++    host->SetRestrictHighEntropyUserAgentHints(restricted,
++                                              base::OnceClosure(done));
 +  }
 +  return handle;
 +}
@@ -153,7 +138,7 @@ index bb29a7f..ca7a4aa 100644
  void Session::SetUserAgent(const std::string& user_agent,
                             gin::Arguments* args) {
    browser_context_->SetUserAgent(user_agent);
-@@ -1852,6 +1892,8 @@ void Session::FillObjectTemplate(v8::Isolate* isolate,
+@@ -1852,6 +1887,8 @@ void Session::FillObjectTemplate(v8::Isolate* isolate,
                   &Session::AllowNTLMCredentialsForDomains)
        .SetMethod("isPersistent", &Session::IsPersistent)
        .SetMethod("setUserAgent", &Session::SetUserAgent)

@@ -156,3 +156,46 @@ index fe688f2..1d98b62 100644
  void RenderThreadImpl::SetIsLockedToSite() {
    DCHECK(blink_platform_impl_);
    blink_platform_impl_->SetIsLockedToSite();
+diff --git a/content/public/browser/render_process_host.h b/content/public/browser/render_process_host.h
+index 5d39791..194223e 100644
+--- a/content/public/browser/render_process_host.h
++++ b/content/public/browser/render_process_host.h
+@@ -641,6 +641,11 @@ class CONTENT_EXPORT RenderProcessHost : public IPC::Listener,
+   // MockRenderProcessHost usage in tests.
+   virtual mojom::Renderer* GetRendererInterface() = 0;
+ 
++  // Updates the browser-context UA Client Hints policy for this renderer.
++  // Runs |applied| when the renderer acknowledges or disconnects.
++  void SetRestrictHighEntropyUserAgentHints(bool restricted,
++                                           base::OnceClosure applied);
++
+   // Whether this process is locked out from ever being reused for sites other
+   // than the ones it currently has.
+   virtual bool MayReuseHost() = 0;
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 22bf8ff..1bacead 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -185,6 +185,7 @@
+ #include "media/mojo/services/video_decode_perf_history.h"
+ #include "media/mojo/services/webrtc_video_perf_history.h"
+ #include "media/webrtc/webrtc_features.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
+ #include "mojo/public/cpp/bindings/pending_receiver.h"
+ #include "mojo/public/cpp/bindings/receiver.h"
+ #include "mojo/public/cpp/bindings/scoped_message_error_crash_key.h"
+@@ -3192,6 +3193,14 @@ bool RenderProcessHostImpl::AreRefCountsDisabled() {
+   return are_ref_counts_disabled_;
+ }
+ 
++void RenderProcessHost::SetRestrictHighEntropyUserAgentHints(
++    bool restricted,
++    base::OnceClosure applied) {
++  GetRendererInterface()->SetRestrictHighEntropyUserAgentHints(
++      restricted,
++      mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(applied)));
++}
++
+ mojom::Renderer* RenderProcessHostImpl::GetRendererInterface() {
+   return renderer_interface_.get();
+ }
