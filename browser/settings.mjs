@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { checkLocalFontsOrigin } from './preferences.mjs';
 
 export const accounts = ['A', 'B'];
 export const maxProfiles = 32;
@@ -52,15 +53,10 @@ export function checkProfile(profile) {
   if (fingerprint === undefined) return checked;
   if (fingerprint?.version !== 1) throw new Error('指纹隐私配置版本无效。');
   const origin = fingerprint.localFontsOrigin;
-  if (origin !== null) {
-    let url;
-    try { url = new URL(origin); } catch { throw new Error('字体访问需要有效的网站来源。'); }
-    if (url.origin !== origin || (url.protocol !== 'https:' &&
-      !(url.protocol === 'http:' && url.hostname === 'localhost'))) {
-      throw new Error('字体访问仅支持明确的 HTTPS 网站来源或本机 localhost。');
-    }
-  }
-  return { ...checked, fingerprint: { version: /** @type {const} */ (1), localFontsOrigin: origin } };
+  return {
+    ...checked,
+    fingerprint: { version: /** @type {const} */ (1), localFontsOrigin: origin === null ? null : checkLocalFontsOrigin(origin) }
+  };
 }
 
 export const validMailboxId = id => typeof id === 'string' && !accounts.includes(id) && validAccountId(id);

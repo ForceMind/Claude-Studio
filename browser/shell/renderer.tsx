@@ -3,10 +3,10 @@ import type { FormEvent, MouseEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   languageOptions, timeZoneOptions, zoneWithCity, mailboxOptions, preferenceGroups,
-  chineseLanguage, chineseZone, chineseMailbox, effectiveMailbox
+  chineseLanguage, chineseZone, chineseMailbox, checkLocalFontsOrigin, effectiveMailbox
 } from '../preferences.mjs';
 import { environmentWidth, home, profileName, webURL } from './model';
-import type { Account, AccountEnvironment, Bridge, Command, ShellState } from './model';
+import type { Account, AccountEnvironment, Bridge, Command, Profile, ShellState } from './model';
 import { visibleTabs } from './tab-layout';
 import './renderer.css';
 
@@ -86,28 +86,65 @@ function PreferenceField({ label, value, presets, discouraged, customLabel, plac
   </div>;
 }
 
-function SettingsPanel({ state, send }: { state: ShellState; send: (command: Command) => Promise<boolean> }) {
+function accountSettingsForm(profile: Profile | undefined, id: Account) {
+  const localFontsOrigin = profile?.fingerprint?.localFontsOrigin ?? '';
+  return {
+    name: profile ? profileName(id, profile) : '',
+    language: profile?.language ?? 'en-US',
+    zone: profile?.zone ?? 'system',
+    mail: effectiveMailbox(profile?.mail ?? ''),
+    fontAccess: localFontsOrigin ? 'site' : 'blocked',
+    localFontsOrigin
+  };
+}
+
+function SettingsPanel({ state, send }: {
+  state: ShellState;
+  send: (command: Command, onError?: (message: string) => void) => Promise<boolean>;
+}) {
   const adding = state.panel === 'add-account';
   const [id, setId] = useState<Account>(state.account);
   const [zones] = useState(() => timeZoneOptions());
-  const [form, setForm] = useState(() => {
-    if (adding) return { name: '', language: 'en-US', zone: 'system', mail: effectiveMailbox('') };
-    const profile = state.settings.profiles[state.account];
-    return { ...profile, name: profileName(state.account, profile), mail: effectiveMailbox(profile.mail) };
-  });
+  const stored = accountSettingsForm(adding ? undefined : state.settings.profiles[id], id);
+  const [form, setForm] = useState(stored);
   const [port, setPort] = useState(state.settings.port?.toString() ?? '');
   const [saving, setSaving] = useState(false);
   const [managing, setManaging] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [proxyHint, setProxyHint] = useState('');
+  const [fontError, setFontError] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const fontInput = useRef<HTMLInputElement>(null);
+  const busy = saving || managing || detecting;
+  const dirty = port !== (state.settings.port?.toString() ?? '') ||
+    form.name !== stored.name || form.language !== stored.language || form.zone !== stored.zone ||
+    form.mail !== stored.mail || form.fontAccess !== stored.fontAccess ||
+    (form.fontAccess === 'site' && form.localFontsOrigin !== stored.localFontsOrigin);
   const profileIds = Object.keys(state.settings.profiles);
   const position = profileIds.indexOf(id);
-  const choose = (next: Account) => {
-    if (next === id) return;
-    const profile = state.settings.profiles[next];
-    setId(next);
-    setForm({ ...profile, name: profileName(next, profile), mail: effectiveMailbox(profile.mail) });
-  };
+
+  useLayoutEffect(() => {
+    window.claudeBrowser.markSettingsDirty(dirty);
+  }, [dirty]);
+  useLayoutEffect(() => () => window.claudeBrowser.markSettingsDirty(false), []);
+
+  async function choose(next: Account) {
+    if (next === id || busy) return;
+    setManaging(true);
+    try {
+      if (dirty && !await window.claudeBrowser.confirmSettingsDiscard()) return;
+      setId(next);
+      setForm(accountSettingsForm(state.settings.profiles[next], next));
+      setPort(state.settings.port?.toString() ?? '');
+      setProxyHint('');
+      setFontError('');
+      setSaveError('');
+    } catch {
+      setSaveError('无法切换要编辑的账号，请重试。');
+    } finally {
+      setManaging(false);
+    }
+  }
 
   async function detect() {
     setDetecting(true);
@@ -128,19 +165,33 @@ function SettingsPanel({ state, send }: { state: ShellState; send: (command: Com
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (saving || detecting || managing) return;
+    if (busy) return;
+    setSaveError('');
+    setFontError('');
+    let localFontsOrigin: string | null = null;
+    if (form.fontAccess === 'site') {
+      try {
+        localFontsOrigin = checkLocalFontsOrigin(form.localFontsOrigin.trim());
+      } catch (error) {
+        setFontError(error instanceof Error ? error.message : '请填写有效的网站来源。');
+        fontInput.current?.focus();
+        return;
+      }
+    }
+    const profile: Profile = {
+      name: form.name.trim(), language: form.language.trim(), zone: form.zone.trim(), mail: form.mail.trim(),
+      fingerprint: { version: 1, localFontsOrigin }
+    };
     setSaving(true);
     try {
-      const profile = {
-        name: form.name.trim(), language: form.language.trim(), zone: form.zone.trim(), mail: form.mail.trim()
-      };
-      await send(adding ? { type: 'create-account', profile } : { type: 'save', id, port: Number(port), profile });
+      await send(adding ? { type: 'create-account', profile } : { type: 'save', id, port: Number(port), profile }, setSaveError);
     } finally {
       setSaving(false);
     }
   }
 
   async function manage(command: Command) {
+    if (busy) return;
     setManaging(true);
     try { await send(command); }
     finally { setManaging(false); }
@@ -149,15 +200,15 @@ function SettingsPanel({ state, send }: { state: ShellState; send: (command: Com
   return <form className="settings-card" onSubmit={submit}>
     <div className="card-heading">
       <h1>{adding ? '添加账号空间' : '账户与代理设置'}</h1>
-      <Tool icon="close" disabled={saving || managing} label="关闭设置" onClick={() => void send({ type: 'settings', open: false })}/>
+      <Tool icon="close" disabled={busy} label="关闭设置" onClick={() => void manage({ type: 'settings', open: false })}/>
     </div>
     {!adding && <>
       <div className="proxy-field">
         <label htmlFor="proxy-port">共用本地代理端口</label>
         <div className="proxy-input-row">
           <input id="proxy-port" autoFocus type="number" min="1" max="65535" step="1" placeholder="HTTP 或 mixed 端口"
-            required value={port} onChange={e => { setPort(e.target.value); setProxyHint(''); }} disabled={saving || detecting || managing}/>
-          <button className="secondary" type="button" disabled={saving || detecting || managing} onClick={() => void detect()}>
+            required value={port} onChange={e => { setPort(e.target.value); setProxyHint(''); }} disabled={busy}/>
+          <button className="secondary" type="button" disabled={busy} onClick={() => void detect()}>
             {detecting ? '识别中…' : '自动识别'}
           </button>
         </div>
@@ -165,47 +216,73 @@ function SettingsPanel({ state, send }: { state: ShellState; send: (command: Com
       </div>
       <div className="profile-picker">
         <label>要编辑的账号
-          <select value={id} disabled={saving || managing} onChange={event => choose(event.target.value)}>
+          <select value={id} disabled={busy} onChange={event => void choose(event.target.value)}>
             {Object.entries(state.settings.profiles).map(([option, profile]) =>
               <option key={option} value={option}>{profileName(option, profile)}</option>)}
           </select>
         </label>
-        <button className="secondary" type="button" disabled={saving || managing} onClick={() => void send({ type: 'add-account' })}>
+        <button className="secondary" type="button" disabled={busy} onClick={() => void manage({ type: 'add-account' })}>
           添加账号
         </button>
       </div>
       <div className="profile-actions" role="group" aria-label="管理当前选中的账号">
-        <button className="secondary" type="button" disabled={saving || detecting || managing || position <= 0}
+        <button className="secondary" type="button" disabled={busy || position <= 0}
           onClick={() => void manage({ type: 'account-order', id, direction: -1 })}>上移</button>
-        <button className="secondary" type="button" disabled={saving || detecting || managing || position >= profileIds.length - 1}
+        <button className="secondary" type="button" disabled={busy || position >= profileIds.length - 1}
           onClick={() => void manage({ type: 'account-order', id, direction: 1 })}>下移</button>
-        <button className="secondary" type="button" disabled={saving || detecting || managing}
+        <button className="secondary" type="button" disabled={busy}
           onClick={() => void manage({ type: 'account-clear', id })}>清除本机登录</button>
-        <button className="secondary" type="button" disabled={saving || detecting || managing || profileIds.length <= 1}
+        <button className="secondary" type="button" disabled={busy || profileIds.length <= 1}
           onClick={() => void manage({ type: 'account-remove', id })}>移除账号</button>
       </div>
     </>}
     <label>账号名称
       <input autoFocus={adding} required maxLength={40} value={form.name} placeholder="例如：个人、工作"
-        disabled={saving} onChange={e => setForm({ ...form, name: e.target.value })}/>
+        disabled={busy} onChange={e => setForm({ ...form, name: e.target.value })}/>
     </label>
     <div className="field-pair">
       <PreferenceField key={id + '-language'} label="网页语言" presets={languageOptions}
         discouraged={chineseLanguage} value={form.language} change={language => setForm({ ...form, language })}
-        customLabel="自定义语言代码" placeholder="例如 en-CA" disabled={saving}/>
+        customLabel="自定义语言代码" placeholder="例如 en-CA" disabled={busy}/>
       <PreferenceField key={id + '-zone'} label="时区" presets={zones} discouraged={chineseZone}
         value={form.zone} change={zone => setForm({ ...form, zone })}
-        customLabel="自定义 IANA 时区" placeholder="例如 America/Toronto" disabled={saving}/>
+        customLabel="自定义 IANA 时区" placeholder="例如 America/Toronto" disabled={busy}/>
     </div>
     <p className="hint">时区选项显示当前 UTC 偏移，网页按当地规则切换夏令时。</p>
+    <fieldset className="font-access-settings" disabled={busy}>
+      <legend>本机字体访问</legend>
+      <div className="font-access-fields">
+        <label>网页权限
+          <select value={form.fontAccess} onChange={event => {
+            setForm({ ...form, fontAccess: event.target.value });
+            setFontError('');
+          }}>
+            <option value="blocked">阻止</option>
+            <option value="site">只允许指定网站</option>
+          </select>
+        </label>
+        {form.fontAccess === 'site' && <label>允许的网站
+          <input ref={fontInput} inputMode="url" spellCheck={false} autoComplete="off"
+            placeholder="https://docs.example.org" value={form.localFontsOrigin}
+            aria-invalid={Boolean(fontError)} aria-describedby={fontError ? 'font-origin-error' : 'font-access-hint'}
+            onChange={event => {
+              setForm({ ...form, localFontsOrigin: event.target.value });
+              setFontError('');
+            }}/>
+          {fontError && <span id="font-origin-error" className="settings-error" role="alert">{fontError}</span>}
+        </label>}
+      </div>
+      <p id="font-access-hint" className="hint">仅应用于该网站的顶层页面。新账号默认阻止。</p>
+    </fieldset>
     <PreferenceField key={id + '-mail'} label="此账号的旧邮箱" presets={mailboxOptions} discouraged={chineseMailbox}
       value={form.mail} change={mail => setForm({ ...form, mail })} customLabel="自定义 HTTPS 邮箱主页"
-      placeholder="https://" inputType="url" disabled={saving}/>
-    {!adding && <p className="hint">更改语言或时区会重新打开该账户的网页。更改代理端口会重新连接所有账号。</p>}
+      placeholder="https://" inputType="url" disabled={busy}/>
+    {!adding && <p className="hint">更改语言、时区或字体权限会重新打开此账号的网页，并关闭它的弹窗。更改代理端口会重新连接所有账号。</p>}
+    {saveError && <p className="settings-error" role="alert">{saveError}</p>}
     <div className="form-actions">
-      <button type="button" className="secondary" disabled={saving || managing}
-        onClick={() => void send({ type: 'settings', open: false })}>取消</button>
-      <button type="submit" className="primary" disabled={saving || detecting || managing}>
+      <button type="button" className="secondary" disabled={busy}
+        onClick={() => void manage({ type: 'settings', open: false })}>取消</button>
+      <button type="submit" className="primary" disabled={busy}>
         {saving ? '保存中' : adding ? '添加账号' : '保存设置'}
       </button>
     </div>
@@ -305,8 +382,19 @@ const pageText: Record<AccountEnvironment['page']['state'], string> = {
   checking: '正在读取网页…',
   checked: '已读取当前网页',
   failed: '读取失败，可在此页刷新重试',
-  mailbox: '切到账号网页后可读取其语言和时区',
-  unavailable: '网页就绪后可读取语言和时区'
+  mailbox: '切到账号网页后可读取其环境',
+  unavailable: '网页就绪后可读取环境'
+};
+
+const fontPermissionText = {
+  idle: '待检测',
+  checking: '检测中…',
+  granted: '允许',
+  denied: '已阻止',
+  prompt: '需要授权',
+  unavailable: '无法读取，可刷新重试',
+  failed: '读取失败，可刷新重试',
+  mailbox: '不适用'
 };
 
 function EnvironmentCard({ state, environment, send }: {
@@ -314,12 +402,14 @@ function EnvironmentCard({ state, environment, send }: {
   environment: AccountEnvironment;
   send: (command: Command) => Promise<boolean>;
 }) {
-  const { configured, exit, page, status, versions } = environment;
+  const { configured, exit, page, pageOrigin, status, versions } = environment;
   const profile = state.settings.profiles[state.account];
   const name = profileName(state.account, profile);
   const activeTab = state.tabs.find(tab => tab.id === state.active);
   const mailbox = activeTab?.mailboxId ? state.settings.mailboxes[activeTab.mailboxId] : undefined;
   const reading = page.state === 'checked' ? page.reading : undefined;
+  const fontOrigin = profile.fingerprint?.localFontsOrigin;
+  const fontStatus = page.state === 'checked' ? page.reading.localFonts : page.state === 'unavailable' ? 'idle' : page.state;
   const checking = exit.state === 'checking' || page.state === 'checking';
   const canReadPage = page.state === 'idle' || page.state === 'checked' || page.state === 'failed';
   const accountList = useRef<HTMLDivElement>(null);
@@ -387,6 +477,24 @@ function EnvironmentCard({ state, environment, send }: {
       {pageText[page.state]}
       {'checkedAt' in page && <span> · {detectedTime.format(page.checkedAt)}（本机时间）</span>}
     </p>
+
+    <section className="environment-font-access" aria-labelledby="environment-font-title">
+      <h3 id="environment-font-title">本机字体访问</h3>
+      <dl className="environment-fields">
+        <div>
+          <dt>已保存设置</dt>
+          <dd>{fontOrigin ? '只允许指定网站' : '阻止'}{fontOrigin && <small>{fontOrigin}</small>}</dd>
+        </div>
+        <div>
+          <dt>当前网页</dt>
+          <dd>{pageOrigin ?? (mailbox ? '共享邮箱' : '—')}</dd>
+        </div>
+        <div>
+          <dt>网页权限</dt>
+          <dd aria-live="polite"><span className="font-permission" data-state={fontStatus}>{fontPermissionText[fontStatus]}</span></dd>
+        </div>
+      </dl>
+    </section>
 
     <dl className="environment-fields">
       <div>
@@ -472,14 +580,14 @@ function App() {
     return () => observer.disconnect();
   }, [hasActive]);
 
-  async function send(command: Command): Promise<boolean> {
+  async function send(command: Command, onError: (message: string) => void = setIssue): Promise<boolean> {
     setIssue('');
     try {
       const result = await window.claudeBrowser.send(command);
-      if (result) setIssue(result);
+      if (result) onError(result);
       return !result;
     } catch {
-      setIssue('应用界面未能完成操作。');
+      onError('应用界面未能完成操作。');
       return false;
     }
   }

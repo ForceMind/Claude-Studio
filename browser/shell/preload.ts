@@ -4,6 +4,8 @@ import type { Bridge, ShellState } from './model';
 const bridge: Bridge = {
   read: () => ipcRenderer.invoke('shell:read'),
   detectProxy: () => ipcRenderer.invoke('shell:detect-proxy'),
+  markSettingsDirty: dirty => ipcRenderer.send('shell:settings-dirty', dirty),
+  confirmSettingsDiscard: () => ipcRenderer.invoke('shell:discard-settings'),
   send: command => ipcRenderer.invoke('shell:command', command),
   subscribe(listener) {
     const receive = (_event: Electron.IpcRendererEvent, state: ShellState) => listener(state);

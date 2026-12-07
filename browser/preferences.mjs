@@ -105,6 +105,20 @@ export const mailboxOptions = [
   ['https://mail.163.com/', '网易 163 邮箱']
 ].map(([value, label]) => ({ value, label }));
 
+export function checkLocalFontsOrigin(input) {
+  // A single origin, optionally pasted with the browser's trailing slash.
+  if (typeof input === 'string' && input.length <= 4096 && /^https?:\/\/[^/?#@\\\s]+\/?$/i.test(input)) {
+    try {
+      const url = new URL(input);
+      if (!url.hostname.includes('*') && (url.protocol === 'https:' ||
+          (url.protocol === 'http:' && url.hostname === 'localhost'))) return url.origin;
+    } catch {
+      // Present the same field error for invalid hosts or ports.
+    }
+  }
+  throw new Error('请填写单个 HTTPS 网站来源，可包含端口。本机测试可用 HTTP localhost。');
+}
+
 export const effectiveMailbox = value => value || gmailHome;
 
 const chineseLanguages = new Set(['zh', 'cmn', 'yue', 'nan', 'hak', 'gan', 'wuu', 'hsn']);

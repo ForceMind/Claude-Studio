@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
 import { languagesFor } from './model.ts';
-import type { Account, ExitState, PageEnvironment, Profile } from './model.ts';
+import type { Account, ExitState, PageEnvironment, PageReading, Profile } from './model.ts';
 
 export const exitURL = 'https://api64.ipify.org/';
 const maxResponseBytes = 64;
@@ -109,16 +109,19 @@ export function configuredPageEnvironment(profile: Profile, systemLanguages: str
   };
 }
 
-export function decodePageEnvironment(raw: unknown): PageEnvironment | undefined {
+export function decodePageEnvironment(raw: unknown): PageReading | undefined {
   if (typeof raw !== 'object' || !raw) return;
-  const { language, zone } = raw as Partial<PageEnvironment>;
+  const { language, zone, localFonts } = raw as Partial<PageReading>;
   if (typeof language !== 'string' || language.length > 100 ||
       typeof zone !== 'string' || zone.length > 100 || !/^[A-Za-z0-9_+/-]+$/.test(zone)) return;
   try {
     const [canonical] = Intl.getCanonicalLocales(language);
     if (!canonical) return;
     new Intl.DateTimeFormat('en', { timeZone: zone });
-    return { language: canonical, zone };
+    return {
+      language: canonical, zone,
+      localFonts: localFonts === 'granted' || localFonts === 'denied' || localFonts === 'prompt' ? localFonts : 'unavailable'
+    };
   } catch {
     return;
   }

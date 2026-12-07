@@ -48,7 +48,9 @@ async function until(condition) {
   assert.fail('main process did not publish the expected state');
 }
 
-async function start(t, release, { port = 30202, decisions = [], failClear, fakePages = false, installed, savedSettings = defaults } = {}) {
+async function start(t, release, {
+  port = 30202, decisions = [], failClear, fakePages = false, installed, savedSettings = defaults, failSettingsSave
+} = {}) {
   const parent = path.resolve(tmpdir());
   const root = await mkdtemp(path.join(parent, 'claude-production-shell-'));
   let dispose = async () => {};
@@ -75,6 +77,7 @@ async function start(t, release, { port = 30202, decisions = [], failClear, fake
   const checks = [];
   const requests = [];
   const handlers = new Map();
+  const events = new Map();
   const dataPaths = new Map();
   const clear = [];
   const prompts = [];
@@ -115,11 +118,21 @@ async function start(t, release, { port = 30202, decisions = [], failClear, fake
       this.contentView = { addChildView: view => attached.add(view), removeChildView: view => attached.delete(view) };
     }
     getContentSize() { return [900, 650]; }
+    getNormalBounds() { return { width: 900, height: 650 }; }
     isFullScreen() { return false; }
+    isMaximized() { return false; }
+    close() {
+      let prevented = false;
+      this.emit('close', { preventDefault() { prevented = true; } });
+      if (prevented) return false;
+      this.destroyed = true;
+      this.emit('closed');
+      return true;
+    }
     setTitle() {}
     setAppDetails(details) { this.details = details; }
     setMenuBarVisibility() {}
-    isDestroyed() { return false; }
+    isDestroyed() { return Boolean(this.destroyed); }
     isMinimized() { return false; }
     show() {}
     focus() { this.emit('focus'); }
@@ -136,7 +149,7 @@ async function start(t, release, { port = 30202, decisions = [], failClear, fake
         isLoadingMainFrame: () => false, getURL() { return this.url; },
         isAudioMuted() { return this.muted; }, setAudioMuted(value) { this.muted = value; },
         focus() {},
-        async executeJavaScriptInIsolatedWorld() { return { language: 'en-US', zone: 'UTC' }; },
+        async executeJavaScriptInIsolatedWorld() { return { language: 'en-US', zone: 'UTC', localFonts: 'denied' }; },
         async loadURL(url) { this.url = url; this.loads++; this.emit('did-navigate', {}, url); this.emit('did-stop-loading'); },
         close() { this.destroyed = true; this.emit('destroyed'); }
       });
@@ -150,7 +163,7 @@ async function start(t, release, { port = 30202, decisions = [], failClear, fake
   const electron = {
     app, session, powerMonitor: new EventEmitter(), BrowserWindow: Window, WebContentsView: View,
     screen: { getAllDisplays: () => [] },
-    ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
+    ipcMain: { handle: (name, fn) => handlers.set(name, fn), on: (name, fn) => events.set(name, fn) },
     Menu: { buildFromTemplate: entries => entries, setApplicationMenu: entries => { menu = entries; } },
     dialog: {
       showErrorBox: (_, message) => assert.fail(message),
@@ -214,13 +227,27 @@ async function start(t, release, { port = 30202, decisions = [], failClear, fake
   };
   const nativeRequire = createRequire(import.meta.url);
   const module = { exports: {} };
+  const requireFixture = id => {
+    if (id === 'electron') return electron;
+    const native = nativeRequire(id);
+    if (id !== 'node:fs/promises' || !failSettingsSave) return native;
+    return {
+      ...native,
+      async rename(from, to) {
+        if (to === path.join(user, 'settings.json') && failSettingsSave()) {
+          throw Object.assign(new Error('synthetic settings save failure'), { code: 'EACCES' });
+        }
+        return native.rename(from, to);
+      }
+    };
+  };
   new Function('require', 'module', 'exports', '__dirname', outputFiles[0].text)(
-    id => id === 'electron' ? electron : nativeRequire(id), module, module.exports, path.dirname(source)
+    requireFixture, module, module.exports, path.dirname(source)
   );
   await until(() => installed === 'choose' ? quit : currentWindow?.webContents.mainFrame);
   const trusted = () => ({ sender: currentWindow.webContents, senderFrame: currentWindow.webContents.mainFrame });
   return {
-    app, power: electron.powerMonitor, checks, requests, dataPaths, user, handlers,
+    app, power: electron.powerMonitor, checks, requests, dataPaths, user, handlers, events,
     installedRoot, window: currentWindow, menu: () => menu.find(item => item.label === '更新').submenu, proxy: () => proxy,
     send: command => handlers.get('shell:command')(trusted(), command),
     state: () => handlers.get('shell:read')(trusted()),
@@ -311,6 +338,131 @@ test('撤销关闭重新挂载同一个网页，后台导航进认证页时丢�
   await until(() => shell.pages.some(next => next !== view && next.webContents.getURL() === 'https://example.test/thread'));
 });
 
+test('A 的字体访问可单独保存，写入失败可重试且 B 的配置和网页保持原样', windows, async t => {
+  let failSave = false;
+  const blocked = { version: 1, localFontsOrigin: null };
+  const profiles = {
+    A: defaults.profiles.A,
+    B: { ...defaults.profiles.A, fingerprint: blocked }
+  };
+  const shell = await start(t, null, {
+    fakePages: true, savedSettings: { ...defaults, profiles }, failSettingsSave: () => failSave
+  });
+  const origin = 'https://example.test';
+  const backgroundUrl = origin + '/background';
+  const activeUrl = origin + '/active';
+  const otherUrl = origin + '/other';
+  const viewFor = url => shell.pages.find(view => view.webContents.url === url && !view.webContents.destroyed);
+  const aBackgroundTab = shell.state().active;
+  await shell.send({ type: 'navigate', url: backgroundUrl });
+  await until(() => viewFor(backgroundUrl));
+  const aBackgroundView = viewFor(backgroundUrl);
+  await shell.send({ type: 'new' });
+  const aActiveTab = shell.state().active;
+  await shell.send({ type: 'navigate', url: activeUrl });
+  await until(() => viewFor(activeUrl));
+  const aActiveView = viewFor(activeUrl);
+  await shell.send({ type: 'account', id: 'B' });
+  const bTab = shell.state().active;
+  await shell.send({ type: 'navigate', url: otherUrl });
+  await until(() => viewFor(otherUrl));
+  const bView = viewFor(otherUrl);
+  await shell.send({ type: 'account', id: 'A' });
+
+  const blockedProfile = { ...profiles.A, fingerprint: blocked };
+  const save = { type: 'save', id: 'A', port: shell.state().settings.port, profile: blockedProfile };
+  await shell.send({ type: 'settings', open: true });
+  assert.equal(await shell.send(save), undefined);
+  assert.deepEqual((await loadSettings(shell.user)).profiles, { A: blockedProfile, B: profiles.B });
+  assert.equal(viewFor(activeUrl), aActiveView);
+  assert.equal(viewFor(backgroundUrl), aBackgroundView);
+
+  failSave = true;
+  const profile = { ...profiles.A, fingerprint: { version: 1, localFontsOrigin: origin } };
+  const allow = { ...save, profile };
+  await shell.send({ type: 'settings', open: true });
+  assert.match(await shell.send(allow), /无法保存账户设置.*重试/);
+  assert.equal(shell.state().panel, 'settings');
+  assert.deepEqual(shell.state().settings.profiles, { A: blockedProfile, B: profiles.B });
+  assert.deepEqual((await loadSettings(shell.user)).profiles, { A: blockedProfile, B: profiles.B });
+  assert.equal(viewFor(activeUrl), aActiveView);
+  assert.equal(viewFor(backgroundUrl), aBackgroundView);
+  assert.equal(viewFor(otherUrl), bView);
+
+  failSave = false;
+  assert.equal(await shell.send(allow), undefined);
+  assert.equal(shell.state().panel, null);
+  assert.deepEqual(shell.state().settings.profiles, { A: profile, B: profiles.B });
+  assert.deepEqual((await loadSettings(shell.user)).profiles, { A: profile, B: profiles.B });
+  assert.equal(shell.state().active, aActiveTab);
+  assert.equal(shell.state().tabs.find(tab => tab.id === aBackgroundTab).url, backgroundUrl);
+  await until(() => viewFor(activeUrl) && viewFor(activeUrl) !== aActiveView);
+  assert.equal(viewFor(activeUrl).webContents.session.id, 'A');
+  assert.equal(aActiveView.webContents.destroyed, true);
+  assert.equal(aBackgroundView.webContents.destroyed, true);
+  assert.equal(viewFor(backgroundUrl), undefined);
+  assert.equal(viewFor(otherUrl), bView);
+  assert.equal(bView.webContents.loads, 1);
+
+  await shell.send({ type: 'select', id: aBackgroundTab });
+  await until(() => viewFor(backgroundUrl));
+  assert.equal(viewFor(backgroundUrl).webContents.session, viewFor(activeUrl).webContents.session);
+  await shell.send({ type: 'account', id: 'B' });
+  assert.equal(shell.state().active, bTab);
+  assert.equal(viewFor(otherUrl), bView);
+  assert.equal(bView.webContents.loads, 1);
+});
+
+test('关闭设置和切换账号前确认未保存修改，忽略网页帧伪造的草稿状态', windows, async t => {
+  const shell = await start(t, null, { port: null, decisions: [0, 0, 0, 1] });
+  const sender = shell.window.webContents;
+  const trusted = { sender, senderFrame: sender.mainFrame };
+  const untrusted = { sender, senderFrame: { url: 'https://example.test/' } };
+  const markDirty = shell.events.get('shell:settings-dirty');
+  const discard = shell.handlers.get('shell:discard-settings');
+  await shell.send({ type: 'settings', open: true });
+  markDirty(untrusted, true);
+  assert.throws(() => discard(untrusted), /未知/);
+  assert.equal(await discard(trusted), true);
+  assert.equal(await shell.send({ type: 'settings', open: false }), undefined);
+  assert.equal(shell.state().panel, null);
+  assert.deepEqual(shell.prompts, []);
+
+  await shell.send({ type: 'settings', open: true });
+  markDirty(trusted, true);
+  assert.equal(await discard(trusted), false);
+  assert.equal(await shell.send({ type: 'settings', open: false }), undefined);
+  assert.equal(shell.state().panel, 'settings');
+  assert.equal(await shell.send({ type: 'account', id: 'B' }), undefined);
+  assert.equal(shell.state().account, 'A');
+  assert.equal(shell.state().panel, 'settings');
+  assert.equal(await shell.send({ type: 'account', id: 'B' }), undefined);
+  assert.equal(shell.state().account, 'B');
+  assert.equal(shell.state().panel, null);
+  assert.equal(shell.prompts.length, 4);
+});
+
+test('连续取消关闭窗口保留草稿和当前页，确认后才清理会话视图', windows, async t => {
+  const shell = await start(t, null, { fakePages: true, decisions: [0, 0, 1] });
+  await shell.send({ type: 'navigate', url: 'https://example.test/thread' });
+  await until(() => shell.pages[0]?.webContents.loads === 1);
+  await shell.send({ type: 'settings', open: true });
+  const { window } = shell;
+  const sender = window.webContents;
+  shell.events.get('shell:settings-dirty')({ sender, senderFrame: sender.mainFrame }, true);
+  for (const count of [1, 2]) {
+    assert.equal(window.close(), false);
+    await until(() => shell.prompts.length === count);
+    await setTimeout(0);
+    assert.equal(window.isDestroyed(), false);
+    assert.equal(shell.state().panel, 'settings');
+    assert.equal(shell.pages[0].webContents.isDestroyed(), false);
+  }
+  assert.equal(window.close(), false);
+  await until(() => window.isDestroyed());
+  assert.equal(shell.prompts.length, 3);
+  assert.equal(shell.pages[0].webContents.isDestroyed(), true);
+});
 
 test('同一网页读取失败后原页重试，旧读数和迟到的刷新不能落到其他标签', windows, async t => {
   const shell = await start(t, null, { fakePages: true });
@@ -329,24 +481,28 @@ test('同一网页读取失败后原页重试，旧读数和迟到的刷新不�
   await until(() => shell.state().environment.page.state === 'failed');
   assert.ok(shell.state().environment.page.checkedAt > 0);
   assert.ok(shell.state().environment.configured.language);
+  assert.equal(shell.state().environment.pageOrigin, 'https://example.test');
   await shell.send(refresh);
   assert.equal(shell.state().environment.page.state, 'checking');
   await shell.send(refresh);
   assert.equal(calls, 2);
-  finish({ language: 'en-CA', zone: 'America/Toronto' });
+  finish({ language: 'en-CA', zone: 'America/Toronto', localFonts: 'granted' });
   await until(() => shell.state().environment.page.state === 'checked');
   assert.equal(shell.state().environment.page.reading.language, 'en-CA');
+  assert.equal(shell.state().environment.page.reading.localFonts, 'granted');
   assert.equal(contents.loads, 1);
 
   await shell.send(refresh);
   const old = finish;
   contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
-  contents.emit('did-stop-loading');
-  finish({ language: 'fr-CA', zone: 'America/Montreal' });
+  await contents.loadURL('https://next.example.test/thread');
+  finish({ language: 'fr-CA', zone: 'America/Montreal', localFonts: 'denied' });
   await until(() => shell.state().environment.page.state === 'checked');
-  old({ language: 'ja-JP', zone: 'Asia/Tokyo' });
+  old({ language: 'ja-JP', zone: 'Asia/Tokyo', localFonts: 'prompt' });
   await setTimeout(0);
+  assert.equal(shell.state().environment.pageOrigin, 'https://next.example.test');
   assert.equal(shell.state().environment.page.reading.language, 'fr-CA');
+  assert.equal(shell.state().environment.page.reading.localFonts, 'denied');
 
   await shell.send({ type: 'new' });
   assert.notEqual(shell.state().active, refresh.tabId);

@@ -27,6 +27,8 @@ export type Page = {
   title?: string; url?: string; loading?: boolean; error?: string; back?: boolean; forward?: boolean;
 };
 export type PageEnvironment = { language: string; zone: string };
+export type FontPermission = PermissionState | 'unavailable';
+export type PageReading = PageEnvironment & { localFonts: FontPermission };
 export type ExitState =
   | { state: 'unmeasured' | 'checking' }
   | { state: 'failed'; checkedAt: number }
@@ -34,10 +36,11 @@ export type ExitState =
 export type PageCheck =
   | { state: 'idle' | 'mailbox' | 'unavailable' | 'checking' }
   | { state: 'failed'; checkedAt: number }
-  | { state: 'checked'; reading: PageEnvironment; checkedAt: number };
+  | { state: 'checked'; reading: PageReading; checkedAt: number };
 export type AccountEnvironment = {
   configured: PageEnvironment;
   page: PageCheck;
+  pageOrigin?: string;
   versions: { electron: string; chromium: string };
   status: ShellState['status'];
   exit: ExitState;
@@ -72,6 +75,8 @@ export type Command =
 export type Bridge = {
   read(): Promise<ShellState>;
   detectProxy(): Promise<number | null>;
+  markSettingsDirty(dirty: boolean): void;
+  confirmSettingsDiscard(): Promise<boolean>;
   send(command: Command): Promise<string | undefined>;
   subscribe(listener: (state: ShellState) => void): () => void;
   onAddress(listener: () => void): () => void;

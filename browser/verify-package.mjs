@@ -160,6 +160,9 @@ export async function verifyPackage(exe, { installer = false, verifierHash } = {
     assert.match(main, /transferableClaudeURL/);
     assert.match(main, /chooseClaudeLink/);
     assert.match(main, /executeJavaScriptInIsolatedWorld/);
+    assert.ok(main.includes("navigator.permissions.query({ name: 'local-fonts' })"));
+    assert.match(renderer, /font-access-settings/);
+    assert.match(renderer, /environment-font-access/);
     assert.match(main, /api64\.ipify\.org/);
     assert.match(main, /shell:detect-proxy/);
     assert.match(main, /mail\.google\.com/);
@@ -168,7 +171,10 @@ export async function verifyPackage(exe, { installer = false, verifierHash } = {
     assert.match(renderer, /add-account/);
     assert.match(renderer, /tab-rail/);
     assert.match(renderer, /America\/Los_Angeles/);
-    assert.match(extractFile(asar, 'dist-app/preload.cjs').toString('utf8'), /shell:detect-proxy/);
+    const preload = extractFile(asar, 'dist-app/preload.cjs').toString('utf8');
+    assert.match(preload, /shell:detect-proxy/);
+    assert.match(preload, /shell:settings-dirty/);
+    assert.match(preload, /shell:discard-settings/);
     for (const marker of ['WebContentsView', 'setWindowOpenHandler', 'createWindow(options)', 'persist:account-',
       'loadFile(html)', 'preload.cjs', 'preparePopup(guest, space,', 'adoptLinkedTab', 'foreground-tab',
       'outlivesOpener: true', 'Emulation.setTimezoneOverride',

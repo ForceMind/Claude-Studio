@@ -220,6 +220,12 @@ svg { flex-shrink: 0; }
 .environment-source[data-state="failed"] { color: #a64031; }
 .environment-source[data-state="checked"] { color: #3d7450; }
 .environment-source[data-state="checking"] { color: #806321; }
+.environment-font-access { margin-top: 17px; }
+.environment-font-access h3 { margin: 0; font-size: 14px; color: #51372d; }
+.environment-font-access .environment-fields { margin-top: 4px; }
+.font-permission[data-state="granted"] { color: #376444; }
+.font-permission[data-state="failed"], .font-permission[data-state="unavailable"] { color: #a64031; }
+.font-permission[data-state="checking"], .font-permission[data-state="prompt"] { color: #806321; }
 .environment-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 8px; }
 .boot { min-height: 100vh; display: grid; place-items: center; color: var(--muted); }
 .page-state {
@@ -275,6 +281,19 @@ p { margin: 0; color: var(--muted); }
 .profile-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .field-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
 .hint { font-size: 12px; }
+.font-access-settings {
+  min-width: 0;
+  margin: 0;
+  padding: 9px 12px 12px;
+  border: 1px solid #ddc6b9;
+  border-radius: 9px;
+  background: #fcf7f3;
+}
+.font-access-settings legend { padding: 0 5px; font-weight: 650; color: #51372d; }
+.font-access-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 9px; align-items: start; }
+.font-access-settings .hint { margin-top: 8px; }
+.settings-error { font-size: 12px; color: #a64031; }
+.settings-card input[aria-invalid="true"] { border-color: #a64031; }
 .form-actions { display: flex; gap: 8px; justify-content: end; }
 .spinner {
   display: inline-block;

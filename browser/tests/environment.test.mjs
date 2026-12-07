@@ -98,7 +98,11 @@ test('环境偏好区分账户设置和可接受的网页读数', () => {
   );
   assert.deepEqual(a, { language: 'zh-CN', zone: 'Asia/Shanghai' });
   assert.deepEqual(b, { language: 'ja-JP', zone: 'America/Los_Angeles' });
-  assert.deepEqual(decodePageEnvironment({ language: 'en-us', zone: 'UTC' }), { language: 'en-US', zone: 'UTC' });
+  for (const localFonts of ['granted', 'denied', 'prompt']) {
+    assert.deepEqual(decodePageEnvironment({ language: 'en-us', zone: 'UTC', localFonts }), { language: 'en-US', zone: 'UTC', localFonts });
+  }
+  assert.deepEqual(decodePageEnvironment({ language: 'en-us', zone: 'UTC', localFonts: ['Font name'] }),
+    { language: 'en-US', zone: 'UTC', localFonts: 'unavailable' });
   assert.equal(decodePageEnvironment({ language: '<script>', zone: 'UTC' }), undefined);
   assert.equal(decodePageEnvironment({ language: 'en-US', zone: 'Mars/Phobos' }), undefined);
 });

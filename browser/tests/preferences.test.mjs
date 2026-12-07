@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  chineseLanguage, chineseMailbox, chineseZone, effectiveMailbox, gmailHome,
+  checkLocalFontsOrigin, chineseLanguage, chineseMailbox, chineseZone, effectiveMailbox, gmailHome,
   languageOptions, mailboxOptions, preferenceGroups, timeZoneOptions, zoneWithCity
 } from '../preferences.mjs';
 import { parseProxyPort, proxyPortFromRegistry } from '../shell/proxy-detection.ts';
+
+test('字体权限只保存精确网站来源，拒绝路径、凭据、通配和公网 HTTP', () => {
+  assert.equal(checkLocalFontsOrigin('https://Docs.Example.test:443/'), 'https://docs.example.test');
+  assert.equal(checkLocalFontsOrigin('https://docs.example.test:9443'), 'https://docs.example.test:9443');
+  assert.equal(checkLocalFontsOrigin('http://localhost:43219'), 'http://localhost:43219');
+  for (const input of ['https://docs.example.test/page', 'https://docs.example.test/?token=abc',
+    'https://docs.example.test/#fragment', 'https://docs.example.test\\nested', 'https://user@docs.example.test',
+    'https://%2a.example.test', 'https://*.example.test', 'http://docs.example.test']) {
+    assert.throws(() => checkLocalFontsOrigin(input), /网站来源/);
+  }
+});
 
 test('下拉选项保留自定义值，中文相关项在最后且有不推荐标记', () => {
   const sets = [

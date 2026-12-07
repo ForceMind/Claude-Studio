@@ -67,6 +67,9 @@ let saved: Saved;
 let account: Account = 'A';
 let resettingAccount: Account | undefined;
 let panel: SettingsPanelKind = null;
+let settingsDirty = false;
+let discardOnClose = false;
+let confirmingClose = false;
 let mailPicker = false;
 let claudeLink: { id: string; source: Account; tabId: string; mailboxId: string; url: string } | undefined;
 let environmentOpen = false;
@@ -76,6 +79,7 @@ let queued: Promise<unknown> = Promise.resolve();
 
 const network = new AccountNetwork(publish);
 const live = new Map<string, LiveTab>();
+let environmentEntry: LiveTab | undefined;
 const closedPages = new ClosedPages(closeView);
 const pending = new Map<string, Promise<LiveTab | undefined>>();
 const failures = new Map<string, string>();
@@ -92,6 +96,8 @@ function knownAccount(id: unknown): Account {
 const selected = () => workspace().tabs.find(tab => tab.id === workspace().active)!;
 const pageSpace = (owner: Account, mailboxId?: string) => mailboxId ? mailboxSpaceKey(mailboxId) : owner;
 const pageOverlay = () => !!(panel || mailPicker || claudeLink);
+const settingsPanelOpen = () => panel === 'settings' || panel === 'add-account';
+const hasSettingsDraft = () => settingsDirty && settingsPanelOpen();
 const displayTabURL = (entry: LiveTab, input: string) => entry.handoff ? restorableHandoffURL(input) ?? home : webURL(input)?.href;
 const tabById = (id: string) => {
   const tab = workspace().tabs.find(candidate => candidate.id === id);
@@ -103,18 +109,26 @@ function environmentVisible(): boolean {
   return environmentOpen && !pageOverlay();
 }
 
+function readyPageOrigin(entry: LiveTab | undefined): string | undefined {
+  if (!entry?.requested || entry.mailboxId || entry.startingNativeNavigation || entry.page.loading || entry.page.error) return;
+  const contents = entry.view.webContents;
+  if (contents.isDestroyed() || contents.isLoadingMainFrame()) return;
+  return webURL(contents.getURL())?.origin;
+}
+
 function activeEnvironment(): ShellState['environment'] {
   if (!environmentVisible()) return;
   const entry = live.get(workspace().active);
+  const pageOrigin = readyPageOrigin(entry);
   let page: PageCheck = { state: 'idle' };
   if (selected().mailboxId) page = { state: 'mailbox' };
   else if (!entry || entry.page.error || failures.has(workspace().active)) page = { state: 'unavailable' };
-  else if (entry.environment) page = entry.environment;
+  else if (pageOrigin && entry.environment) page = entry.environment;
   return {
     configured: configuredPageEnvironment(
       settings.profiles[account], app.getPreferredSystemLanguages(), Intl.DateTimeFormat().resolvedOptions().timeZone
     ),
-    page,
+    page, pageOrigin,
     versions: { electron: process.versions.electron, chromium: process.versions.chrome },
     status: network.status(account, settings.port),
     exit: network.exits.read(account)
@@ -156,20 +170,41 @@ function layout(): void {
   }
 }
 
+const pageEnvironmentScript = `(async () => {
+  const reading = { language: navigator.language, zone: Intl.DateTimeFormat().resolvedOptions().timeZone, localFonts: 'unavailable' };
+  if (!window.isSecureContext || typeof window.queryLocalFonts !== 'function') return reading;
+  let timer;
+  try {
+    reading.localFonts = await Promise.race([
+      navigator.permissions.query({ name: 'local-fonts' }).then(permission => permission.state),
+      new Promise(resolve => { timer = setTimeout(() => resolve('unavailable'), 2500); })
+    ]);
+  } catch {
+    // Language and time zone are still usable if the font permission query fails.
+  } finally {
+    clearTimeout(timer);
+  }
+  return reading;
+})()`;
+
 function readActivePageEnvironment(refresh = false): void {
   if (!environmentVisible()) return;
   const tabId = workspace().active;
   const entry = live.get(tabId);
-  if (!entry?.requested || entry.mailboxId || entry.startingNativeNavigation || entry.page.loading || entry.page.error) return;
+  const origin = readyPageOrigin(entry);
+  if (!entry || !origin) return;
   const contents = entry.view.webContents;
-  if (contents.isDestroyed() || contents.isLoadingMainFrame() || !webURL(contents.getURL())) return;
 
   if (entry.environment && (!refresh || entry.environment.state === 'checking')) return;
   const attempt: PageCheck = { state: 'checking' };
   entry.environment = attempt;
   const finish = (raw?: unknown) => {
     clearTimeout(timer);
-    if (live.get(tabId) !== entry || entry.environment !== attempt || contents.isDestroyed()) return;
+    if (live.get(tabId) !== entry || entry.environment !== attempt) return;
+    if (readyPageOrigin(entry) !== origin) {
+      entry.environment = undefined;
+      return;
+    }
     const reading = decodePageEnvironment(raw);
     const checkedAt = Date.now();
     entry.environment = reading ? { state: 'checked', reading, checkedAt } : { state: 'failed', checkedAt };
@@ -178,13 +213,19 @@ function readActivePageEnvironment(refresh = false): void {
   const timer = setTimeout(() => finish(), 8000);
   // Read native preferences in a separate world without trusting the remote page's JavaScript.
   void contents.executeJavaScriptInIsolatedWorld(1001, [{
-    code: '({ language: navigator.language, zone: Intl.DateTimeFormat().resolvedOptions().timeZone })'
+    code: pageEnvironmentScript
   }]).then(finish, () => finish());
 }
 
 function publish(): void {
   if (!win || win.isDestroyed() || closing) return;
+  if (!settingsPanelOpen() || mailPicker || claudeLink) settingsDirty = false;
   layout();
+  const entry = environmentVisible() ? live.get(workspace().active) : undefined;
+  if (entry !== environmentEntry) {
+    if (environmentEntry) environmentEntry.environment = undefined;
+    environmentEntry = entry;
+  }
   readActivePageEnvironment();
   win.webContents.send('shell:state', snapshot());
 }
@@ -456,7 +497,7 @@ function adoptLinkedTab(owner: Account, sourceTabId: string, guest: WebContents,
   entry.page = { loading: true, url };
 
   insertLinkedTab(work, tab, sourceTabId);
-  if (foreground && owner === account) {
+  if (foreground && owner === account && !hasSettingsDraft()) {
     work.active = tab.id;
     panel = null;
     mailPicker = false;
@@ -707,7 +748,8 @@ function sortTabs(): void {
 
 async function createAccount(draft: Profile): Promise<void> {
   const next = addProfile(settings, draft);
-  await saveSettings(root, next.settings);
+  await storeAccountSettings(next.settings);
+  settingsDirty = false;
   if (closing) return;
   saved.workspaces[next.id] = initialWorkspace();
   settings = next.settings;
@@ -791,6 +833,14 @@ async function resetAccount(id: Account, remove: boolean): Promise<void> {
   notify('已' + action + '「' + label + '」。');
 }
 
+async function storeAccountSettings(next: Settings): Promise<void> {
+  try {
+    await saveSettings(root, next);
+  } catch {
+    throw new Error('无法保存账户设置。请检查资料目录的写入权限后重试。');
+  }
+}
+
 async function updateSettings(id: Account, port: number, draft: Profile): Promise<void> {
   knownAccount(id);
   checkPort(port);
@@ -798,12 +848,13 @@ async function updateSettings(id: Account, port: number, draft: Profile): Promis
   const portChanged = settings.port !== port;
   const previous = settings.profiles[id];
   const preferencesChanged = previous.language !== profile.language || previous.zone !== profile.zone ||
-    previous.fingerprint?.localFontsOrigin !== profile.fingerprint?.localFontsOrigin;
+    (previous.fingerprint?.localFontsOrigin ?? null) !== (profile.fingerprint?.localFontsOrigin ?? null);
   const affected = new Set(portChanged ? [...Object.keys(settings.profiles), ...Object.keys(settings.mailboxes).map(mailboxSpaceKey)] :
     preferencesChanged ? [id] : []);
   const next = { ...settings, port, profiles: { ...settings.profiles, [id]: profile } };
-  await saveSettings(root, next);
+  await storeAccountSettings(next);
   settings = next;
+  settingsDirty = false;
   if (portChanged) productionUpdates?.proxyChanged();
   if (previous.mail !== profile.mail && profile.mail) {
     for (const tab of [...workspace(id).tabs, ...workspace(id).closed].filter(tab => tab.destination === 'mail' && !tab.mailboxId)) {
@@ -921,7 +972,27 @@ function stepTab(step: number): void {
   menuAction({ type: 'select', id: space.tabs[index].id })();
 }
 
+const commandsLeavingSettings = new Set<Command['type']>([
+  'account', 'add-account', 'account-clear', 'account-remove', 'open', 'mailboxes', 'mailbox-open',
+  'new', 'select', 'restore', 'navigate'
+]);
+
+async function confirmSettingsDiscard(): Promise<boolean> {
+  if (!hasSettingsDraft() || !win || win.isDestroyed()) return true;
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'warning', message: '放弃未保存的修改？',
+    detail: '已保存的账户设置将继续生效。',
+    buttons: ['继续编辑', '放弃修改'], defaultId: 0, cancelId: 0, noLink: true
+  });
+  return response === 1;
+}
+
 async function dispatch(command: Command): Promise<void> {
+  if (closing || !win || win.isDestroyed()) return;
+  const leavesSettings = commandsLeavingSettings.has(command.type) ||
+    (command.type === 'settings' && (!command.open || panel === 'add-account')) ||
+    ((command.type === 'environment' || command.type === 'mail-picker') && command.open);
+  if (leavesSettings && !await confirmSettingsDiscard()) return;
   if (closing || !win || win.isDestroyed()) return;
   const tab = selected();
   const page = live.get(tab.id)?.view.webContents;
@@ -941,6 +1012,7 @@ async function dispatch(command: Command): Promise<void> {
       await resetAccount(command.id, command.type === 'account-remove');
       break;
     case 'add-account':
+      if (panel !== 'add-account') settingsDirty = false;
       panel = 'add-account';
       publish();
       break;
@@ -967,6 +1039,7 @@ async function dispatch(command: Command): Promise<void> {
       break;
     case 'settings':
       if (typeof command.open !== 'boolean') throw new Error('无效的设置操作。');
+      if (panel !== 'settings') settingsDirty = false;
       panel = command.open ? 'settings' : null;
       publish();
       if (!panel) showTab();
@@ -1095,7 +1168,7 @@ function pageTitle(tab: Tab): string {
     tab.destination === 'mail' ? '邮箱' : webURL(tab.url)?.host || '新标签页');
 }
 
-function trusted(event: IpcMainInvokeEvent): boolean {
+function trusted(event: Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>): boolean {
   return !!win && !win.isDestroyed() && event.sender === win.webContents &&
     event.senderFrame === win.webContents.mainFrame && event.senderFrame?.url === shellURL;
 }
@@ -1128,7 +1201,22 @@ function createWindow(): void {
   win.on('focus', () => productionUpdates?.resume());
   win.on('enter-full-screen', publish);
   win.on('leave-full-screen', publish);
-  win.once('close', () => {
+  const window = win;
+  win.on('close', event => {
+    if (closing) return;
+    if (hasSettingsDraft() && !discardOnClose) {
+      event.preventDefault();
+      if (confirmingClose) return;
+      confirmingClose = true;
+      void serialize(confirmSettingsDiscard).then(approved => {
+        if (!approved || window.isDestroyed()) return;
+        discardOnClose = true;
+        window.close();
+      }).catch(() => notify('无法确认是否放弃修改。请返回设置后重试。')).finally(() => {
+        confirmingClose = false;
+      });
+      return;
+    }
     closing = true;
     claudeLink = undefined;
     handoffTargets.clear();
@@ -1229,6 +1317,15 @@ async function start(): Promise<void> {
   ipcMain.handle('shell:detect-proxy', event => {
     if (!trusted(event) || !panel) throw new Error('请在账户设置中识别代理端口。');
     return detectWindowsProxyPort();
+  });
+  ipcMain.on('shell:settings-dirty', (event, dirty: unknown) => {
+    if (trusted(event) && typeof dirty === 'boolean' && settingsPanelOpen()) {
+      settingsDirty = dirty;
+    }
+  });
+  ipcMain.handle('shell:discard-settings', event => {
+    if (!trusted(event)) throw new Error('未知的应用界面。');
+    return serialize(confirmSettingsDiscard);
   });
   ipcMain.handle('shell:command', (event, input: Command) => {
     if (!trusted(event)) throw new Error('未知的应用界面。');
