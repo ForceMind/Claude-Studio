@@ -12,7 +12,9 @@
 
 Windows 11 x64 上实际安装、从公共开始菜单快捷方式打开控制台和卸载均通过。7 个安装载荷与原验包报告一致。A、B 两个模拟器分别读取各自的独立合成资料，均以退出码 0 结束。卸载移除程序目录、快捷方式及系统卸载登记，A、B 共四份资料文件留在原位且 SHA-256 一致。证据位于原工作区 `.prototype/sandbox-installers/2026.12.04/official-self-signed-smoke/`，包括 `shell-prompt-observation.json`、`before-uninstall.json` 和 `after-uninstall.json`。
 
-**接手。** 当前生产站的源码位于 `website/`，本地完整部署目录为 `.prototype/sandbox-installers/2026.12.04/pages-release-self-signed/`。后续重发须核对站点所引用安装文件的哈希。该自签证书的有效期至 2027-12-07。
+**官网下载说明已上线。** 下载区展示 Windows 实测的「未知发布者」提示，校验区提供 PowerShell 命令、哈希不一致时重新下载的步骤，以及 Windows 阻止运行时停止安装的说明。已实际执行页面上的命令。Cloudflare Pages 生产部署 `121dc033-7c5a-4dce-94a0-388b829618bd`，完整站点暂存在 `.prototype/sandbox-installers/2026.12.04/pages-release-install-guide/`。从生产域名回读首页、三个静态资源和两个安装包，全部返回 HTTP 200 且 SHA-256 与部署目录逐件一致。
+
+**接手。** 当前生产站的源码位于 `website/`，本地完整部署目录为 `.prototype/sandbox-installers/2026.12.04/pages-release-install-guide/`。后续重发须核对站点所引用安装文件的哈希。该自签证书的有效期至 2027-12-07。
 
 ## 日期版安装候选与 Cloudflare Pages
 

@@ -46,14 +46,20 @@
         <h2 id="windows" tabindex="-1">Windows 版本</h2>
         <p class="edition">2026.12.04 <i>/</i> Windows 11 x64</p>
         <a class="button" href="downloads/ClaudeStudioSandbox-2026.12.04-windows-x64-Setup-self-signed.exe" download>下载 Windows x64 安装包</a>
-        <p>安装包使用 ForceMind 自签名证书并带有时间戳。Windows 默认不信任该证书。</p>
+        <p>安装包使用 ForceMind 自签名证书。实测 Windows 的「打开文件 - 安全警告」显示「未知发布者」和「无法验证发布者」。请先核对 SHA-256，再打开安装包。</p>
       </div>
       <details>
-        <summary>文件校验值</summary>
+        <summary>核对 SHA-256</summary>
         <p class="filename">ClaudeStudioSandbox-2026.12.04-windows-x64-Setup-self-signed.exe</p>
         <p class="hash-label">SHA-256</p>
         <code id="checksum">713F70EEF650462710E723332316CB0F737C119ABF14064E41DB7D013EC61BD1</code>
         <div class="copy-row"><button class="button" type="button" id="copy" hidden>复制校验值</button><span id="feedback" role="status"></span></div>
+        <ol>
+          <li>在安装包所在文件夹中打开 PowerShell。</li>
+          <li>运行 <code>Get-FileHash -Algorithm SHA256 -LiteralPath '.\ClaudeStudioSandbox-2026.12.04-windows-x64-Setup-self-signed.exe'</code></li>
+          <li>将输出中的 <code>Hash</code> 与上方校验值逐字核对，字母大小写可以不同。两者一致时再打开安装包。不一致时请停止并从本页重新下载。</li>
+        </ol>
+        <p>SHA-256 用于确认文件与官网公布的版本一致。若 Windows 阻止运行，请停止安装。</p>
       </details>
     </section>
   </main>
