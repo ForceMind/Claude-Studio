@@ -14,6 +14,7 @@ type Space = { session: Session; relay: Relay; profile: Profile; languages: stri
 type LinkRequest = (url: string) => void;
 type Connection = { status: ShellState['status']; pending: Promise<Space>; space?: Space };
 const webFilters = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] };
+const detailedClientHintHeaders = new Set(['sec-ch-ua-arch', 'sec-ch-ua-bitness', 'sec-ch-ua-platform-version']);
 
 export const securePreferences: WebPreferences = {
   sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false,
@@ -70,11 +71,15 @@ export class AccountNetwork {
       const accountSession = configured ?? session.fromPartition(partitionForSpace(id));
       const languages = languagesFor(profile.language, app.getPreferredSystemLanguages());
       const header = acceptLanguage(languages);
+      const limitClientHints = Boolean(profile.fingerprint?.limitClientHints) && !isMailboxSpace(id);
       accountSession.setUserAgent(accountSession.getUserAgent(), languages.join(','));
       accountSession.webRequest.onBeforeSendHeaders(webFilters, (details, callback) => {
         const requestHeaders = { ...details.requestHeaders };
         for (const key of Object.keys(requestHeaders)) {
-          if (key.toLowerCase() === 'accept-language') delete requestHeaders[key];
+          const name = key.toLowerCase();
+          if (name === 'accept-language' || (limitClientHints && detailedClientHintHeaders.has(name))) {
+            delete requestHeaders[key];
+          }
         }
         requestHeaders['Accept-Language'] = header;
         callback({ requestHeaders });
@@ -136,7 +141,7 @@ export class AccountNetwork {
         });
         this.sessions.set(id, accountSession);
       }
-      if (profile.fingerprint?.limitClientHints && !isMailboxSpace(id)) {
+      if (limitClientHints) {
         accountSession.webRequest.onHeadersReceived({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
           callback({ responseHeaders: restrictDetailedClientHints(details.responseHeaders ?? {}) });
         });

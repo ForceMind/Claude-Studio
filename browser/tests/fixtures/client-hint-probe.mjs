@@ -4,10 +4,12 @@ import path from 'node:path';
 import { app, BrowserWindow, session, WebContentsView } from 'electron';
 import { loadSettings, saveSettings } from '../../settings.mjs';
 import { AccountNetwork } from '../../shell/network';
+import { mailboxSpaceKey, partitionForSpace } from '../../shell/mailbox-route';
 
 const [root, shellRoot, input] = process.argv.slice(-3);
-const { origin, crossOrigin, certificatePin, round } = JSON.parse(input);
+const { origin, crossOrigin, certificatePin, round, servicePreload } = JSON.parse(input);
 const fixtureHosts = new Set([origin, crossOrigin].map(url => new URL(url).hostname));
+const mailbox = mailboxSpaceKey('1c3177a4-19fa-4cd4-80b8-24cd55556502');
 const network = new AccountNetwork(() => {});
 app.commandLine.appendSwitch('disable-background-networking');
 app.commandLine.appendSwitch('disable-quic');
@@ -159,8 +161,33 @@ async function readPopup(contents, space) {
   }
 }
 
+async function readEgress(contents) {
+  const attachments = contents.debugger;
+  await attachments.sendCommand('Network.enable');
+  await attachments.sendCommand('Network.setExtraHTTPHeaders', { headers: {
+    'Sec-CH-UA-Arch': '"fixture"', 'sec-ch-ua-bitness': '"fixture"',
+    'SEC-CH-UA-PLATFORM-VERSION': '"fixture"', 'X-Lab-Egress-Control': 'fixture'
+  } });
+  try {
+    await contents.loadURL(origin + '/egress');
+    return await contents.executeJavaScript(readers.page);
+  } finally {
+    await attachments.sendCommand('Network.setExtraHTTPHeaders', { headers: {} });
+  }
+}
+
+const detailed = ['architecture', 'bitness', 'platformVersion'];
+
+function verifyEgress(evidence, expected) {
+  for (const request of [evidence.request, evidence.result.http]) {
+    assert.ok(request.sentinel && request.hasUserAgent, 'synthetic request reached the server with ordinary headers');
+    assert.match(request.language, /^en-US(?:,|$)/);
+    assert.deepEqual(request.present, expected, 'synthetic HTTP egress headers');
+    assert.deepEqual(request.fields, expected, 'nonempty synthetic HTTP egress headers');
+  }
+}
+
 function verifyScriptScope(results) {
-  const detailed = ['architecture', 'bitness', 'platformVersion'];
   const basic = ['brands', 'mobile', 'platform'];
   for (const row of results) {
     const expected = row.mode === 'standard' ? detailed : [];
@@ -184,6 +211,11 @@ function verifyScriptScope(results) {
       assert.deepEqual(result.js, allowed, label + ' current values');
       assert.deepEqual(result.initial.basic, basic, label + ' basic fields before the read');
       assert.deepEqual(result.basic, basic, label + ' basic fields after the read');
+    }
+    if (row.egress) {
+      verifyEgress(row.egress, expected);
+      assert.equal(row.egress.result.http.basic.length, row.page.result.http.basic.length,
+        'the filter preserves low entropy hints');
     }
     if (row.service) {
       for (const evidence of [row.controlledPage, row.virtualPage]) {
@@ -219,7 +251,11 @@ function summarize(row) {
     page, frame, worker, warm, crossTop, crossDenied, crossDelegated, service,
     controlledPage, virtualPage, popupFirst: popup?.first, popupNext: popup?.next
   }).filter(([, evidence]) => evidence).map(([scope, evidence]) => [scope, counts(evidence)])) };
-  if (service) summary.service.existing = service.existing;
+  if (row.egress) summary.egress = counts(row.egress);
+  if (service) {
+    summary.service.existing = service.existing;
+    if (servicePreload) summary.service.preloadBeforeSiteScript = service.result.preloadBeforeSiteScript;
+  }
   return summary;
 }
 
@@ -227,7 +263,7 @@ async function run() {
   await app.whenReady();
   const config = await loadSettings(root);
   // The production partition names are shared with older Windows builds.
-  for (const partition of ['persist:account-A', 'persist:account-B', 'persist:mailbox-1c3177a4-19fa-4cd4-80b8-24cd55556502']) {
+  for (const partition of ['persist:account-A', 'persist:account-B', partitionForSpace(mailbox)]) {
     const { cookies } = session.fromPartition(partition);
     if (round === 1) {
       await cookies.set({ url: origin, name: 'migration-fixture', value: partition, secure: true,
@@ -244,10 +280,18 @@ async function run() {
   assert.equal(config.profiles.B.fingerprint.localFontsOrigin, null);
   const win = new BrowserWindow({ width: 800, height: 600, show: true, webPreferences: { sandbox: true } });
   const tabs = new Map();
+  const workerPreloadMessages = {};
   try {
-    async function mount(id) {
-      const space = await network.connect(id, config.port, config.profiles[id]);
+    async function mount(id, profile = config.profiles[id]) {
+      const space = await network.connect(id, config.port, profile);
       trustFixtureCertificate(space);
+      if (servicePreload && id !== mailbox && !Object.hasOwn(workerPreloadMessages, id)) {
+        const messages = workerPreloadMessages[id] = new Set();
+        space.session.serviceWorkers.on('console-message', (_event, details) => {
+          if (details.message.startsWith('LAB worker ')) messages.add(details.message);
+        });
+        space.session.registerPreloadScript({ type: 'service-worker', filePath: servicePreload });
+      }
       const view = new WebContentsView({ webPreferences: network.webPreferences(space) });
       win.contentView.addChildView(view);
       view.setBounds({ x: 0, y: 0, width: 750, height: 500 });
@@ -299,6 +343,7 @@ async function run() {
         await contents.loadURL(origin + '/service/virtual');
         assert.equal(await contents.executeJavaScript('!!navigator.serviceWorker.controller'), true);
         row.virtualPage = await contents.executeJavaScript(readers.page);
+        row.egress = await readEgress(contents);
         await contents.loadURL(origin + '/page');
       }
       results.push(row);
@@ -328,8 +373,15 @@ async function run() {
       }
     }
     verifyScriptScope(results);
+    const restrictedProfile = config.profiles[round === 1 ? 'B' : 'A'];
+    await mount(mailbox, restrictedProfile);
+    const mailboxEgress = await readEgress(tabs.get(mailbox).view.webContents);
+    verifyEgress(mailboxEgress, detailed);
     console.log('LAB-EVIDENCE ' + JSON.stringify({
-      electron: process.versions.electron, chromium: process.versions.chrome, round, results: results.map(summarize)
+      electron: process.versions.electron, chromium: process.versions.chrome, round, results: results.map(summarize),
+      mailboxEgress: [mailboxEgress.request.fields.length, mailboxEgress.result.http.fields.length],
+      ...(servicePreload ? { workerPreloadMessages: Object.fromEntries(
+        Object.entries(workerPreloadMessages).map(([id, messages]) => [id, [...messages]])) } : {})
     }));
     await network.flushStorage();
   } finally {

@@ -1,0 +1,123 @@
+// Run both bundled desktop shells with disposable data and a loopback proxy that drops every request.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import electron from 'electron';
+import { extractAll } from '@electron/asar';
+
+const workspace = fileURLToPath(new URL('../../', import.meta.url));
+const parent = path.join(workspace, '.prototype');
+await mkdir(parent, { recursive: true });
+const root = await mkdtemp(path.join(parent, 'hints-upgrade-'));
+const data = path.join(root, 'data');
+const versions = process.argv.slice(2);
+assert.equal(versions.length, 2, 'Pass the old and candidate Windows check bundle versions');
+for (const version of versions) assert.match(version, /^\d+\.\d+\.\d+$/);
+const [previous, candidate] = versions;
+const a = randomUUID();
+const b = randomUUID();
+const mail = randomUUID();
+const origin = 'https://migration-fixture.test';
+const proxy = net.createServer(socket => socket.destroy());
+const shared = { name: 'Synthetic', address: 'example@migration-fixture.test', url: origin + '/mail' };
+const profile = { language: 'en-US', zone: 'UTC', mail: '' };
+// A driver in Electron's main process inspects the real shell without a debugging port.
+const driver = [
+  "const assert = require('node:assert/strict');",
+  "const { app, BrowserWindow, session } = require('electron');",
+  "const [entry, origin, a, b, mail, phase, port] = JSON.parse(process.argv.at(-1));",
+  "console.log('Starting bundled shell ' + phase);",
+  "require(entry);",
+  "(async () => {",
+  "  let win;",
+  "  const deadline = Date.now() + 12000;",
+  "  while (!win && Date.now() < deadline) {",
+  "    const item = BrowserWindow.getAllWindows()[0];",
+  "    if (item && await item.webContents.executeJavaScript('!!document.querySelector(\".chrome\")').catch(() => false)) win = item;",
+  "    else await new Promise(resolve => setTimeout(resolve, 40));",
+  "  }",
+  "  assert.ok(win, 'the bundled shell must render');",
+  "  const shell = code => win.webContents.executeJavaScript(code);",
+  "  assert.equal((await shell('window.claudeBrowser.read()')).active, a);",
+  "  assert.equal(await shell('window.claudeBrowser.send({type:\"account\",id:\"B\"})'), undefined);",
+  "  const state = await shell('window.claudeBrowser.read()');",
+  "  assert.equal(state.active, b);",
+  "  assert.equal(state.tabs[0].mailboxId, mail);",
+  "  assert.equal(state.settings.port, phase === 'restart' ? port : null);",
+  "  assert.equal(state.settings.profiles.A.fingerprint, undefined);",
+  "  const expected = {version:1,localFontsOrigin:null,limitClientHints:true};",
+  "  assert.deepEqual(state.settings.profiles.B.fingerprint, phase === 'restart' ? expected : undefined);",
+  "  assert.deepEqual(Object.keys(state.settings.mailboxes), [mail]);",
+  "  for (const [partition, value] of [['persist:account-A','account-a'], ['persist:account-B','account-b'], ['persist:mailbox-'+mail,'mail']]) {",
+  "    const {cookies} = session.fromPartition(partition);",
+  "    if (phase === 'seed') {",
+  "      await cookies.set({url:origin,name:'fixture',value,secure:true,expirationDate:Math.floor(Date.now()/1000)+3600});",
+  "      await cookies.flushStore();",
+  "    } else {",
+  "      assert.deepEqual((await cookies.get({url:origin,name:'fixture'})).map(entry=>entry.value), [value]);",
+  "    }",
+  "  }",
+  "  assert.equal(await shell('window.claudeBrowser.send({type:\"settings\",open:true})'), undefined);",
+  "  const deadlineUi = Date.now() + 4000;",
+  "  while (Date.now() < deadlineUi && !await shell('!!document.querySelector(\"form.settings-card\")')) {",
+  "    await new Promise(resolve => setTimeout(resolve, 30));",
+  "  }",
+  "  assert.ok(await shell('!!document.querySelector(\"form.settings-card\")'));",
+  "  assert.equal(await shell('document.body.textContent.includes(\"网页脚本读取\")'), phase !== 'seed');",
+  "  if (phase === 'verify') {",
+  "    const command = {type:'save',id:'B',port,profile:{...state.settings.profiles.B,fingerprint:expected}};",
+  "    assert.equal(await shell('window.claudeBrowser.send(' + JSON.stringify(command) + ')'), undefined);",
+  "    const saved = await shell('window.claudeBrowser.read()');",
+  "    assert.deepEqual(saved.settings.profiles.B.fingerprint, expected);",
+  "    assert.equal(saved.settings.profiles.A.fingerprint, undefined);",
+  "    assert.equal(saved.active, b);",
+  "  }",
+  "  console.log('Bundled shell ' + phase + ' passed');",
+  "  app.quit();",
+  "})().catch(error => { console.error(error); app.exit(1); });"
+].join('\n');
+
+try {
+  await new Promise((resolve, reject) => {
+    proxy.once('error', reject);
+    proxy.listen(0, '127.0.0.1', resolve);
+  });
+  const port = proxy.address().port;
+  await mkdir(path.join(data, 'electron'), { recursive: true });
+  await writeFile(path.join(data, 'settings.json'), JSON.stringify({
+    port: null, profiles: { A: profile, B: profile }, mailboxes: { [mail]: shared }
+  }));
+  await writeFile(path.join(data, 'window-state.json'), JSON.stringify({ version: 1, workspaces: {
+    A: { active: a, tabs: [{ id: a, url: origin + '/a' }], closed: [] },
+    B: { active: b, tabs: [{ id: b, url: shared.url, destination: 'mail', mailboxId: mail }], closed: [] }
+  }}));
+  const script = path.join(root, 'driver.cjs');
+  await writeFile(script, driver);
+  for (const [version, phase] of [[previous, 'seed'], [candidate, 'verify'], [candidate, 'restart']]) {
+    const archive = path.join(workspace, 'release', 'windows', 'checks', version, 'portable', 'win-unpacked',
+      'resources', 'app.asar');
+    const unpacked = path.join(root, 'shell-' + phase);
+    extractAll(archive, unpacked);
+    const entry = path.join(unpacked, 'dist-app', 'main.cjs');
+    const env = { ...process.env, CLAUDE_BROWSER_DATA_DIR: data };
+    delete env.ELECTRON_RUN_AS_NODE;
+    delete env.PORTABLE_EXECUTABLE_DIR;
+    // Pass one JSON argument so Electron's launcher does not parse a positional URL as its target.
+    const child = spawn(electron, ['--user-data-dir=' + path.join(data, 'electron'), script,
+      JSON.stringify([entry, origin, a, b, mail, phase, port])], {
+      env, stdio: ['ignore', 'pipe', 'inherit'], cwd: workspace, windowsHide: false, timeout: 35000
+    });
+    child.stdout.pipe(process.stdout, { end: false });
+    const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
+    assert.equal(code, 0, version + ' ' + phase);
+  }
+} finally {
+  if (proxy.listening) await new Promise(resolve => proxy.close(resolve));
+  assert.equal(path.dirname(path.resolve(root)), path.resolve(parent));
+  assert.match(path.basename(root), /^hints-upgrade-/);
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
+}

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -39,7 +39,8 @@ function requestEvidence(headers) {
     present: Object.keys(fields).filter(name => Object.hasOwn(headers, fields[name])),
     basic: ['sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform'].filter(name => Object.hasOwn(headers, name)),
     hasUserAgent: Boolean(headers['user-agent']),
-    language: headers['accept-language'] ?? null
+    language: headers['accept-language'] ?? null,
+    sentinel: headers['x-lab-egress-control'] === 'fixture'
   };
 }
 
@@ -54,12 +55,13 @@ const readScript = [
   '    basic: ["brands", "mobile", "platform"].filter(key => Object.hasOwn(hints, key)) };',
   '}',
   'const firstRead = readClientHints();',
+  'const preloadBeforeSiteScript = globalThis.labWorkerPreloadMarker === true;',
   'globalThis.hintEvidence = async function () {',
   '  const initial = await firstRead;',
   '  const current = await readClientHints();',
   '  const echo = await fetch("/echo", {cache:"no-store"});',
   '  if (!echo.ok) throw new Error("The local evidence endpoint failed");',
-  '  return { secure: isSecureContext, ...current, initial,',
+  '  return { secure: isSecureContext, ...current, initial, preloadBeforeSiteScript,',
   '    language: navigator.language, zone: Intl.DateTimeFormat().resolvedOptions().timeZone,',
   '    geolocationAllowed: globalThis.document?.featurePolicy?.allowsFeature("geolocation") ?? null,',
   '    accepted: echo.headers.get("accept-ch") === ' + JSON.stringify(acceptCH) + ',',
@@ -115,7 +117,7 @@ function serve(req, res) {
         }), error => event.ports[0].postMessage({ error: String(error) })));
       });
     `);
-  } else if (['/page', '/warm', '/delegated', '/frame', '/cross-frame', '/popup', '/after-popup', '/service/page'].includes(path)) {
+  } else if (['/page', '/warm', '/egress', '/delegated', '/frame', '/cross-frame', '/popup', '/after-popup', '/service/page'].includes(path)) {
     res.writeHead(200, { ...headers, 'Content-Type': 'text/html; charset=utf-8' });
     res.end(pageMarkup(evidence()) +
       (path === '/cross-frame' ? '<script>hintEvidence().then(result => parent.postMessage({ request: ' +
@@ -198,6 +200,19 @@ try {
   const entry = path.join(temp, 'probe.cjs');
   await build({ entryPoints: [path.join(root, 'browser/tests/fixtures/client-hint-probe.mjs')],
     outfile: entry, bundle: true, platform: 'node', external: ['electron'], format: 'cjs' });
+  const servicePreload = process.argv.includes('--check-service-preload') ? path.join(temp, 'worker-preload.cjs') : null;
+  if (servicePreload) {
+    await writeFile(servicePreload, `
+      console.log('LAB worker preload ran');
+      try {
+        require('electron').contextBridge.executeInMainWorld({ func: function () {
+          globalThis.labWorkerPreloadMarker = true;
+        } });
+      } catch (error) {
+        console.log('LAB worker bridge result: ' + error.message);
+      }
+    `);
+  }
   const data = path.join(temp, 'user-data');
   const settings = await loadSettings(data);
   settings.port = proxyPort;
@@ -211,7 +226,7 @@ try {
     requestedHosts.clear();
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
-    const options = { origin, crossOrigin, certificatePin, round };
+    const options = { origin, crossOrigin, certificatePin, round, servicePreload };
     const child = spawn(electron, ['--user-data-dir=' + data, entry, data, path.join(root, 'browser/shell'), JSON.stringify(options)], {
       env, stdio: ['ignore', 'pipe', 'inherit'], cwd: root, windowsHide: false, timeout: 50000
     });
