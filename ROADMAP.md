@@ -1,5 +1,15 @@
 # Windows 同桌面双空间路线图
 
+## 2026.12.04 安装包自签名
+
+用户已确认使用免费自签代码签名。Astra 已审查验证与发布顺序。证书 `CN=ForceMind Claude Studio Sandbox` 保存在当前用户个人证书库，私钥不可导出。证书 SHA-256 指纹为 `1E6B221EB67CC0050DE1A9A5FC8E768469FE1F946E97BFD065335B9D8A08F77B`。Windows 默认信任库未加入该证书，SignTool 报告发布者链不受信任。
+
+**签名副本已验证。** 本地 `.prototype/sandbox-installers/2026.12.04/` 内的 `ClaudeStudioSandbox-2026.12.04-windows-x64-Setup-self-signed.exe` 为 238152 字节，SHA-256 是 `713F70EEF650462710E723332316CB0F737C119ABF14064E41DB7D013EC61BD1`，同名 JSON 保存核验结果。已验证 CMS 签名、以固定证书验证签名者、Authenticode 映像摘要与原包一致、篡改对照、DigiCert RFC 3161 时间戳签名和印记、时间戳系统信任链，以及六个程序和许可证的逐文件哈希。本轮验收采用签后内容对照，安装与卸载实测证据来自原包。
+
+**生产站已更新。** Cloudflare Pages 部署 `e5d26de9-fa88-4783-86e6-0e2fcb6687cd`。从生产域名回读首页、三个静态资源和两个安装包，全部与部署目录逐字节匹配。[官网 Windows 版本页](https://claude-studio-sandbox.pages.dev/#windows) 默认提供带 DigiCert 时间戳的自签副本并显示新 SHA-256。旧 URL 仍提供原始未签名安装包，以维持既有链接与原校验值的对应关系。
+
+**接手。** 当前生产站的源码位于 `website/`，本地完整部署目录为 `.prototype/sandbox-installers/2026.12.04/pages-release-self-signed/`。后续重发须核对站点所引用安装文件的哈希。该自签证书的有效期至 2027-12-07。
+
 ## 日期版安装候选与 Cloudflare Pages
 
 本轮获准重新打包、换官网候选信息、部署到用户的 Cloudflare Pages。Astra 已只读审查。安装包公开下载和实机安装各自另行确认。验收包括本地构建与解包自测、官网与安装包一致、专属 Pages 生产站回读。
