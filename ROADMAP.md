@@ -8,6 +8,10 @@
 
 **生产站已更新。** Cloudflare Pages 部署 `e5d26de9-fa88-4783-86e6-0e2fcb6687cd`。从生产域名回读首页、三个静态资源和两个安装包，全部与部署目录逐字节匹配。[官网 Windows 版本页](https://claude-studio-sandbox.pages.dev/#windows) 默认提供带 DigiCert 时间戳的自签副本并显示新 SHA-256。旧 URL 仍提供原始未签名安装包，以维持既有链接与原校验值的对应关系。
 
+**官网自签版实机复验（2026-12-07）。** 从生产下载 URL 重新取得 238152 字节的原始文件，与官网 SHA-256、签名者指纹和时间戳一致。命令行下载后写入 Internet 区域标记 `ZoneId=3`，正常用 Windows Shell 打开。首次实际捕获 NSIS 许可页；用另一份同哈希、同区域标记的副本补测时，捕获 Windows「打开文件 - 安全警告」，文案「无法验证发布者。你确定要运行此软件吗?」，发行商显示「未知发布者」。SmartScreen 和 UAC 弹窗未捕获，本机管理员 UAC 配置为无需提示即提升。
+
+Windows 11 x64 上实际安装、从公共开始菜单快捷方式打开控制台和卸载均通过。7 个安装载荷与原验包报告一致。A、B 两个模拟器分别读取各自的独立合成资料，均以退出码 0 结束。卸载移除程序目录、快捷方式及系统卸载登记，A、B 共四份资料文件留在原位且 SHA-256 一致。证据位于原工作区 `.prototype/sandbox-installers/2026.12.04/official-self-signed-smoke/`，包括 `shell-prompt-observation.json`、`before-uninstall.json` 和 `after-uninstall.json`。
+
 **接手。** 当前生产站的源码位于 `website/`，本地完整部署目录为 `.prototype/sandbox-installers/2026.12.04/pages-release-self-signed/`。后续重发须核对站点所引用安装文件的哈希。该自签证书的有效期至 2027-12-07。
 
 ## 日期版安装候选与 Cloudflare Pages
