@@ -9,15 +9,19 @@ import { fileURLToPath } from 'node:url';
 import electron from 'electron';
 import { extractAll } from '@electron/asar';
 
+const candidateOption = process.argv.slice(2).find(arg => arg.startsWith('--native-electron='));
+const candidateEngine = candidateOption?.slice('--native-electron='.length);
+if (candidateOption) assert.ok(path.isAbsolute(candidateEngine), 'Pass the absolute prototype Electron executable path');
+const versions = process.argv.slice(2).filter(arg => arg !== candidateOption);
+assert.equal(versions.length, 2, 'Pass the old and candidate Windows check bundle versions');
+for (const version of versions) assert.match(version, /^\d+\.\d+\.\d+$/);
+const [previous, candidate] = versions;
+
 const workspace = fileURLToPath(new URL('../../', import.meta.url));
 const parent = path.join(workspace, '.prototype');
 await mkdir(parent, { recursive: true });
 const root = await mkdtemp(path.join(parent, 'hints-upgrade-'));
 const data = path.join(root, 'data');
-const versions = process.argv.slice(2);
-assert.equal(versions.length, 2, 'Pass the old and candidate Windows check bundle versions');
-for (const version of versions) assert.match(version, /^\d+\.\d+\.\d+$/);
-const [previous, candidate] = versions;
 const a = randomUUID();
 const b = randomUUID();
 const mail = randomUUID();
@@ -29,7 +33,7 @@ const profile = { language: 'en-US', zone: 'UTC', mail: '' };
 const driver = [
   "const assert = require('node:assert/strict');",
   "const { app, BrowserWindow, session } = require('electron');",
-  "const [entry, origin, a, b, mail, phase, port] = JSON.parse(process.argv.at(-1));",
+  "const [entry, origin, a, b, mail, phase, port, expectNative] = JSON.parse(process.argv.at(-1));",
   "console.log('Starting bundled shell ' + phase);",
   "require(entry);",
   "(async () => {",
@@ -41,6 +45,7 @@ const driver = [
   "    else await new Promise(resolve => setTimeout(resolve, 40));",
   "  }",
   "  assert.ok(win, 'the bundled shell must render');",
+  "  if (expectNative) assert.equal(typeof session.defaultSession.setRestrictHighEntropyUserAgentHints, 'function');",
   "  const shell = code => win.webContents.executeJavaScript(code);",
   "  assert.equal((await shell('window.claudeBrowser.read()')).active, a);",
   "  assert.equal(await shell('window.claudeBrowser.send({type:\"account\",id:\"B\"})'), undefined);",
@@ -98,7 +103,9 @@ try {
   const script = path.join(root, 'driver.cjs');
   await writeFile(script, driver);
   for (const [version, phase] of [[previous, 'seed'], [candidate, 'verify'], [candidate, 'restart']]) {
-    const archive = path.join(workspace, 'release', 'windows', 'checks', version, 'portable', 'win-unpacked',
+    const prototype = Boolean(candidateEngine && phase !== 'seed');
+    const archive = path.join(workspace, 'release', 'windows', prototype ? 'native-checks' : 'checks',
+      version, 'portable', 'win-unpacked',
       'resources', 'app.asar');
     const unpacked = path.join(root, 'shell-' + phase);
     extractAll(archive, unpacked);
@@ -107,8 +114,8 @@ try {
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.PORTABLE_EXECUTABLE_DIR;
     // Pass one JSON argument so Electron's launcher does not parse a positional URL as its target.
-    const child = spawn(electron, ['--user-data-dir=' + path.join(data, 'electron'), script,
-      JSON.stringify([entry, origin, a, b, mail, phase, port])], {
+    const child = spawn(prototype ? candidateEngine : electron, ['--user-data-dir=' + path.join(data, 'electron'), script,
+      JSON.stringify([entry, origin, a, b, mail, phase, port, prototype])], {
       env, stdio: ['ignore', 'pipe', 'inherit'], cwd: workspace, windowsHide: false, timeout: 35000
     });
     child.stdout.pipe(process.stdout, { end: false });

@@ -20,4 +20,19 @@ $electron = (Resolve-Path -LiteralPath '.prototype/ep/source/src/out/AccountPriv
 node browser/tests/check-client-hint-runtime.mjs --native-privacy "--electron=$electron"
 ```
 
-官方 Electron 可运行不加参数的合成测试。严格的原生模式必须收到原型二进制路径，缺少私有 Session 方法时退出失败。验收先覆盖账号 A/B 的首次读取、Worker 直接响应及缓存文档，再对已在运行的 Worker 切换设置、重启两次、在任何标签页打开前唤醒既有注册并核对读数。成功后再接入正式设置入口、验证现有资料格式及构建 Windows 候选包。发布候选前补充更新维护方式与退回官方 Electron 的回归。旧版的 Worker、Cookie 与缓存均应保留。
+官方 Electron 可运行不加参数的合成测试。严格的原生模式必须收到原型二进制路径，缺少私有 Session 方法时退出失败。验收先覆盖账号 A/B 的首次读取、Worker 直接响应及缓存文档，再对已在运行的 Worker 切换设置、重启两次、在任何标签页打开前唤醒既有注册并核对读数。应用壳现在能在首次创建账号会话时提供原生选项，并在设置落盘后等待该账号的回执。已配置账号的原生回执失败时先断开该账号，既有账号资料仍可恢复。保持官方 Electron 时，应用自动沿用原有响应策略和 HTTP 过滤。旧版的 Worker、Cookie 与缓存均应保留。
+
+## Windows 检查包和旧资料
+
+原生严格测试通过后，在 Chromium 的 `src` 目录构建官方 `electron:electron_dist_zip` 目标并把 `out/AccountPrivacy/dist.zip` 解到浏览器工作树内独立的 `.prototype/ep/distribution` 目录。从浏览器工作树根目录运行以下命令。实验包写入 `release/windows/native-checks`，按显式提供的二进制与运行库验包。
+
+```powershell
+$dist = (Resolve-Path -LiteralPath '.prototype/ep/distribution').Path
+$electron = Join-Path $dist 'electron.exe'
+node browser/tests/check-client-hint-runtime.mjs --native-privacy "--electron=$electron"
+node browser/build.mjs --package --check-only "--native-electron-dist=$dist"
+node browser/build.mjs --package --installer --check-only "--native-electron-dist=$dist"
+node browser/tests/check-client-hint-upgrade.mjs 0.8.2 0.8.5 "--native-electron=$electron"
+```
+
+迁移的种子步骤使用官方 Electron，候选首次打开与重启使用指定原型。下一次跟进上游安全版本时，重新固定全部提交和原生发行物的 SHA-256，再复验完整流程。切回官方 Electron 时从检查包省略实验参数，按相同的旧资料夹具复查账号、标签、邮箱和会话。

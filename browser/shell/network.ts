@@ -1,6 +1,6 @@
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { app, session } from 'electron';
-import type { Session, WebContents, WebPreferences } from 'electron';
+import type { FromPartitionOptions, Session, WebContents, WebPreferences } from 'electron';
 import { startRelay } from '../relay.mjs';
 import { acceptLanguage, languagesFor } from './model';
 import { restrictDetailedClientHints } from './permissions-policy';
@@ -10,7 +10,8 @@ import type { Account, Profile, ShellState } from './model';
 
 type Relay = Awaited<ReturnType<typeof startRelay>>;
 type AgentMetadata = Record<string, unknown> & { uaFullVersion?: string };
-type Space = { session: Session; relay: Relay; profile: Profile; languages: string[]; agent?: AgentMetadata };
+type AccountSession = Session & { setRestrictHighEntropyUserAgentHints?(restricted: boolean): Promise<void> };
+type Space = { session: AccountSession; relay: Relay; profile: Profile; languages: string[]; agent?: AgentMetadata };
 type LinkRequest = (url: string) => void;
 type Connection = { status: ShellState['status']; pending: Promise<Space>; space?: Space };
 const webFilters = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] };
@@ -21,9 +22,26 @@ export const securePreferences: WebPreferences = {
   webSecurity: true, allowRunningInsecureContent: false, devTools: false
 };
 
+function restrictClientHints(id: Account, profile?: Profile): boolean {
+  return !isMailboxSpace(id) && profile?.fingerprint?.limitClientHints === true;
+}
+
+export function openAccountSession(id: Account, profile?: Profile): AccountSession {
+  const partition = partitionForSpace(id);
+  const candidate = session.defaultSession as AccountSession | undefined;
+  if (typeof candidate?.setRestrictHighEntropyUserAgentHints !== 'function') {
+    return session.fromPartition(partition);
+  }
+  // Electron only reads the cache option when supplied. Preserve its default.
+  const options: Partial<FromPartitionOptions> & { restrictHighEntropyUserAgentHints: boolean } = {
+    restrictHighEntropyUserAgentHints: restrictClientHints(id, profile)
+  };
+  return session.fromPartition(partition, options as FromPartitionOptions);
+}
+
 export class AccountNetwork {
   private entries = new Map<Account, Connection>();
-  private sessions = new Map<Account, Session>();
+  private sessions = new Map<Account, AccountSession>();
   private mainFrames = new Map<number, { contents: WebContents; space: Space; ready?: Promise<boolean>; requestLink?: LinkRequest }>();
 
   readonly exits: ExitChecks;
@@ -68,10 +86,10 @@ export class AccountNetwork {
     });
     try {
       const configured = this.sessions.get(id);
-      const accountSession = configured ?? session.fromPartition(partitionForSpace(id));
+      const accountSession = configured ?? openAccountSession(id, profile);
       const languages = languagesFor(profile.language, app.getPreferredSystemLanguages());
       const header = acceptLanguage(languages);
-      const limitClientHints = Boolean(profile.fingerprint?.limitClientHints) && !isMailboxSpace(id);
+      const limitClientHints = restrictClientHints(id, profile);
       accountSession.setUserAgent(accountSession.getUserAgent(), languages.join(','));
       accountSession.webRequest.onBeforeSendHeaders(webFilters, (details, callback) => {
         const requestHeaders = { ...details.requestHeaders };
@@ -152,6 +170,7 @@ export class AccountNetwork {
         mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:' + relay.port, proxyBypassRules: '<-loopback>'
       });
       await accountSession.closeAllConnections();
+      await this.applyNativeClientHints(id, profile);
       return { session: accountSession, relay, profile, languages };
     } catch (error) {
       relay.close();
@@ -253,9 +272,23 @@ export class AccountNetwork {
     await space?.session.closeAllConnections().catch(() => undefined);
   }
 
-  async clearAccountData(id: Account): Promise<void> {
+  async applyNativeClientHints(id: Account, profile: Profile): Promise<void> {
+    const configured = this.sessions.get(id);
+    if (isMailboxSpace(id) || !configured?.setRestrictHighEntropyUserAgentHints) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Native client hints update timed out')), 5000);
+      });
+      await Promise.race([configured.setRestrictHighEntropyUserAgentHints(restrictClientHints(id, profile)), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async clearAccountData(id: Account, profile: Profile): Promise<void> {
     await this.disconnect(id);
-    const accountSession = this.sessions.get(id) ?? session.fromPartition(partitionForSpace(id));
+    const accountSession = this.sessions.get(id) ?? openAccountSession(id, profile);
     await accountSession.closeAllConnections();
     await accountSession.clearData();
     await accountSession.clearAuthCache();

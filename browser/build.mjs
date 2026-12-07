@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,8 @@ const packaging = process.argv.includes('--package');
 const installer = process.argv.includes('--installer');
 const checkOnly = process.argv.includes('--check-only');
 const policyArgument = process.argv.find(argument => argument.startsWith('--release-policy='));
+const nativeDistArgument = process.argv.find(argument => argument.startsWith('--native-electron-dist='));
+let nativeElectronDist;
 if (packaging && (process.platform !== 'win32' || process.arch !== 'x64')) {
   throw new Error('本项目的 Windows 发布包需要 Windows x64 构建环境。');
 }
@@ -22,6 +24,19 @@ let release = null;
 let windowsTarget;
 if ((installer || checkOnly) && !packaging) throw new Error('所选目标需要打包。');
 if (checkOnly && policyArgument) throw new Error('本地检查包使用无签名构建。');
+if (nativeDistArgument) {
+  if (!checkOnly) throw new Error('实验内核仅用于 Windows 本地检查包。');
+  const supplied = nativeDistArgument.slice('--native-electron-dist='.length);
+  if (!path.isAbsolute(supplied)) throw new Error('请输入实验 Electron 归档的绝对目录。');
+  nativeElectronDist = await realpath(supplied);
+  const relative = path.relative(await realpath(path.join(root, '.prototype')), nativeElectronDist);
+  if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+    throw new Error('实验 Electron 归档必须位于本项目 .prototype 的子目录中。');
+  }
+  if (!(await stat(path.join(nativeElectronDist, 'electron.exe'))).isFile()) {
+    throw new Error('实验 Electron 归档缺少 electron.exe。');
+  }
+}
 if (policyArgument) {
   if (!packaging) throw new Error('生产更新策略只用于签名打包。');
   const config = normalizeDesktopPolicy(JSON.parse(await readFile(policyArgument.slice('--release-policy='.length), 'utf8')));
@@ -66,12 +81,14 @@ if (packaging) {
   const installerMarkerFile = path.join(tempRoot, installedMarker);
   if (installer) await writeFile(installerMarkerFile, 'installed\n');
   const { version } = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
-  const output = checkOnly ? path.join('release', 'windows', 'checks', version, installer ? 'installer' : 'portable') :
+  const output = checkOnly ? path.join('release', 'windows', nativeElectronDist ? 'native-checks' : 'checks',
+    version, installer ? 'installer' : 'portable') :
     installer ? (release ? 'release/windows/stable/installer' : 'release/windows/installer') :
     (release ? 'release/windows/stable' : 'release');
   await packageApp({ projectDir: root, targets: Platform.WINDOWS.createTarget([installer ? 'nsis' : 'portable'], Arch.x64), publish: 'never',
     config: {
       directories: { output },
+      ...(nativeElectronDist ? { electronDist: nativeElectronDist } : {}),
       ...(installer ? { extraResources: [{ from: installerMarkerFile, to: installedMarker }] } : {}),
       ...(release ? {
         forceCodeSigning: true, electronFuses: releaseFuses, win: { signExecutable: true },
@@ -85,7 +102,8 @@ if (packaging) {
 
   const artifact = path.join(root, output, installer ? 'ClaudeBrowser-Setup.exe' : 'ClaudeBrowser.exe');
   const { verifyPackage, sha256: hashFile } = await import('./verify-package.mjs');
-  const hash = await verifyPackage(artifact, { installer, verifierHash: release?.verifierHash });
+  const hash = await verifyPackage(artifact, { installer, verifierHash: release?.verifierHash,
+    electronExecutable: nativeElectronDist ? path.join(nativeElectronDist, 'electron.exe') : undefined });
   if (release) {
     if (!release.verifierHash) throw new Error('正式包缺少签名安装助手。');
     const { verifyWindowsArtifact } = await import('./platform/windows-artifact.mjs');

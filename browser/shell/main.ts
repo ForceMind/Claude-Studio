@@ -822,7 +822,7 @@ async function resetAccount(id: Account, remove: boolean): Promise<void> {
   try {
     await closeAccountContents(id);
     if (closing) return;
-    await network.clearAccountData(id);
+    await network.clearAccountData(id, settings.profiles[id]);
     if (remove) {
       await saveSettings(root, next);
       settings = next;
@@ -880,6 +880,12 @@ async function updateSettings(id: Account, port: number, draft: Profile): Promis
   }
   for (const [popup, data] of popups) if (affected.has(pageSpace(data.account, data.mailboxId))) popup.destroy();
   await Promise.all([...affected].map(key => network.disconnect(key)));
+  try {
+    await network.applyNativeClientHints(id, profile);
+  } catch {
+    await network.disconnect(id);
+    throw new Error('账户设置已保存，内核尚未确认应用。请重试。');
+  }
   if (closing) return;
   panel = null;
   win?.setTitle(accountLabel() + ' · Claude Browser');

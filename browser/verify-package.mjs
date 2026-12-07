@@ -82,7 +82,7 @@ async function verifyIcon(exe, expected) {
   return entries;
 }
 
-export async function verifyPackage(exe, { installer = false, verifierHash } = {}) {
+export async function verifyPackage(exe, { installer = false, verifierHash, electronExecutable } = {}) {
   const expectedIcon = icoFrameHashes(await readFile(path.join(root, 'browser', 'assets', 'icon.ico')));
   const outerResources = await verifyIcon(exe, expectedIcon);
   const outerEditions = Resource.VersionInfo.fromEntries(outerResources).flatMap(item =>
@@ -104,16 +104,21 @@ export async function verifyPackage(exe, { installer = false, verifierHash } = {
     const unpacked = path.join(scratch, 'app');
     archive(['x', '-y', '-bsp0', '-o' + unpacked, payload]);
     const engine = path.join(unpacked, 'ClaudeBrowser.exe');
-    const upstream = path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe');
+    const reference = electronExecutable ?? path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe');
     await verifyIcon(engine, expectedIcon);
     const bundledPE = await peInfo(engine);
-    const officialPE = await peInfo(upstream);
+    const referencePE = await peInfo(reference);
     assert.equal(bundledPE.machine, 0x8664, 'embedded Chromium launcher is x64');
-    assert.equal(await sha256(engine, bundledPE.code), await sha256(upstream, officialPE.code),
+    assert.equal(await sha256(engine, bundledPE.code), await sha256(reference, referencePE.code),
       'embedded executable code matches Electron, including after ASAR integrity metadata is added');
     for (const member of ['icudtl.dat', 'resources.pak', 'chrome_100_percent.pak', 'v8_context_snapshot.bin',
       'ffmpeg.dll', 'd3dcompiler_47.dll', 'locales/en-US.pak', 'locales/zh-CN.pak', 'resources/app.asar']) {
-      assert.ok((await stat(path.join(unpacked, member))).size > 0, member);
+      const bundled = path.join(unpacked, member);
+      assert.ok((await stat(bundled)).size > 0, member);
+      if (electronExecutable && member !== 'resources/app.asar') {
+        assert.equal(await sha256(bundled), await sha256(path.join(path.dirname(reference), member)),
+          'prototype engine runtime resource ' + member);
+      }
     }
 
     const marker = await readFile(path.join(unpacked, 'resources', installedMarker), 'utf8').catch(error => {
@@ -193,7 +198,8 @@ export async function verifyPackage(exe, { installer = false, verifierHash } = {
 
     const size = (await stat(exe)).size;
     const hash = await sha256(exe);
-    console.log('已解包验证 Windows x64 Electron ' + expected.devDependencies.electron + ' · ' + packageData.version +
+    const engineName = electronExecutable ? '实验 Electron ' : 'Electron ';
+    console.log('已解包验证 Windows x64 ' + engineName + expected.devDependencies.electron + ' · ' + packageData.version +
       ' · ' + size + ' bytes · SHA-256 ' + hash);
     return hash;
   } finally {

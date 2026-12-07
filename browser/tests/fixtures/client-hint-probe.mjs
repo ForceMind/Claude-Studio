@@ -3,7 +3,7 @@ import { X509Certificate } from 'node:crypto';
 import path from 'node:path';
 import { app, BrowserWindow, session, WebContentsView } from 'electron';
 import { loadSettings, saveSettings } from '../../settings.mjs';
-import { AccountNetwork } from '../../shell/network';
+import { AccountNetwork, openAccountSession } from '../../shell/network';
 import { mailboxSpaceKey, partitionForSpace } from '../../shell/mailbox-route';
 
 const [root, shellRoot, input] = process.argv.slice(-3);
@@ -281,8 +281,7 @@ async function run() {
   // The production partition names are shared with older Windows builds.
   for (const id of ['A', 'B', mailbox]) {
     const partition = partitionForSpace(id);
-    const options = { restrictHighEntropyUserAgentHints: config.profiles[id]?.fingerprint?.limitClientHints === true };
-    const accountSession = nativePrivacy ? session.fromPartition(partition, options) : session.fromPartition(partition);
+    const accountSession = nativePrivacy ? openAccountSession(id, config.profiles[id]) : session.fromPartition(partition);
     if (nativePrivacy) {
       assert.equal(typeof accountSession.setRestrictHighEntropyUserAgentHints, 'function',
         'the native probe requires a patched Electron binary');
@@ -414,14 +413,17 @@ async function run() {
         const otherContents = tabs.get(other).view.webContents;
         const documentLifetime = await otherContents.executeJavaScript(
           'globalThis.labDocumentLifetime = crypto.randomUUID()');
-        const { view: original, space } = tabs.get(id);
+        const { view: original } = tabs.get(id);
         if (nativePrivacy) {
           const contents = original.webContents;
           await contents.loadURL(origin + '/service/page');
           const read = '(' + readServiceWorker + ')(true)';
           const before = await contents.executeJavaScript(read);
           assert.deepEqual(before.result.jsPresent, expectedDetails(mode(id)));
-          await space.session.setRestrictHighEntropyUserAgentHints(limitClientHints);
+          const originalProfile = config.profiles[id];
+          await network.applyNativeClientHints(id, {
+            ...originalProfile, fingerprint: { ...originalProfile.fingerprint, limitClientHints }
+          });
           const after = await contents.executeJavaScript(read);
           assert.equal(after.result.instanceToken, before.result.instanceToken, 'policy updated on the same live worker');
           assert.deepEqual(after.result.jsPresent, expectedDetails(limitClientHints ? 'restricted' : 'standard'));

@@ -49,7 +49,7 @@ async function until(condition) {
 }
 
 async function start(t, release, {
-  port = 30202, decisions = [], failClear, fakePages = false, installed, savedSettings = defaults, failSettingsSave
+  port = 30202, decisions = [], failClear, fakePages = false, installed, savedSettings = defaults, failSettingsSave, applyNativeHints
 } = {}) {
   const parent = path.resolve(tmpdir());
   const root = await mkdtemp(path.join(parent, 'claude-production-shell-'));
@@ -177,7 +177,8 @@ async function start(t, release, {
   const source = fileURLToPath(new URL('../shell/main.ts', import.meta.url));
   const { outputFiles } = await build({
     entryPoints: [source], bundle: true, platform: 'node', format: 'cjs', write: false, logLevel: 'silent',
-    external: ['electron'], define: { __DESKTOP_RELEASE__: JSON.stringify(release), __WINDOWS_UPDATE_PREVIEW__: 'false' },
+    external: ['electron', 'native-hints-fixture'],
+    define: { __DESKTOP_RELEASE__: JSON.stringify(release), __WINDOWS_UPDATE_PREVIEW__: 'false' },
     plugins: [{ name: 'loopback-relay-fixture', setup(builder) {
       builder.onResolve({ filter: /^\.\.\/relay\.mjs$/ }, () => ({ path: 'relay', namespace: 'fixture' }));
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
@@ -197,6 +198,7 @@ async function start(t, release, {
           ' webPreferences(space){return {session:space.session};}',
           ' async prepare(contents, _space, _bootstrap, requestLink){contents.requestLink = requestLink; return true;}',
           ' async clearAccountData(id){this.spaces.delete(id);}',
+          ' async applyNativeClientHints(id, profile){await require("native-hints-fixture")(id, profile);}',
           ' async disconnect(id){this.spaces.delete(id);}',
           ' close(){this.spaces.clear();}',
           '}'
@@ -229,6 +231,7 @@ async function start(t, release, {
   const module = { exports: {} };
   const requireFixture = id => {
     if (id === 'electron') return electron;
+    if (id === 'native-hints-fixture') return applyNativeHints ?? (() => {});
     const native = nativeRequire(id);
     if (id !== 'node:fs/promises' || !failSettingsSave) return native;
     return {
@@ -338,15 +341,23 @@ test('撤销关闭重新挂载同一个网页，后台导航进认证页时丢�
   await until(() => shell.pages.some(next => next !== view && next.webContents.getURL() === 'https://example.test/thread'));
 });
 
-test('A 的字体访问可单独保存，写入失败可重试且 B 的配置和网页保持原样', windows, async t => {
+test('A 的隐私设置先落盘再等待内核，写入或内核失败可重试且 B 保持原样', windows, async t => {
   let failSave = false;
+  let failNative = false;
+  const applied = [];
   const blocked = { version: 1, localFontsOrigin: null };
   const profiles = {
     A: defaults.profiles.A,
     B: { ...defaults.profiles.A, fingerprint: blocked }
   };
   const shell = await start(t, null, {
-    fakePages: true, savedSettings: { ...defaults, profiles }, failSettingsSave: () => failSave
+    fakePages: true, savedSettings: { ...defaults, profiles }, failSettingsSave: () => failSave,
+    async applyNativeHints(id, profile) {
+      const persisted = await loadSettings(shell.user);
+      assert.deepEqual(persisted.profiles[id], profile);
+      applied.push([id, profile.fingerprint.limitClientHints === true]);
+      if (failNative) throw new Error('synthetic native policy acknowledgement failure');
+    }
   });
   const origin = 'https://example.test';
   const backgroundUrl = origin + '/background';
@@ -388,9 +399,19 @@ test('A 的字体访问可单独保存，写入失败可重试且 B 的配置和
   assert.equal(viewFor(activeUrl), aActiveView);
   assert.equal(viewFor(backgroundUrl), aBackgroundView);
   assert.equal(viewFor(otherUrl), bView);
+  assert.deepEqual(applied, [['A', false]]);
 
   failSave = false;
+  failNative = true;
+  assert.match(await shell.send(allow), /设置已保存.*内核尚未确认/);
+  assert.equal(shell.state().panel, 'settings');
+  assert.deepEqual((await loadSettings(shell.user)).profiles, { A: profile, B: profiles.B });
+  assert.equal(viewFor(activeUrl), undefined);
+  assert.equal(viewFor(otherUrl), bView);
+
+  failNative = false;
   assert.equal(await shell.send(allow), undefined);
+  assert.deepEqual(applied, [['A', false], ['A', true], ['A', true]]);
   assert.equal(shell.state().panel, null);
   assert.deepEqual(shell.state().settings.profiles, { A: profile, B: profiles.B });
   assert.deepEqual((await loadSettings(shell.user)).profiles, { A: profile, B: profiles.B });

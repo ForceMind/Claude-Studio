@@ -14,13 +14,16 @@ const { outputFiles } = await build({
 const loadNetwork = new Function('require', 'module', outputFiles[0].text);
 const profile = { language: 'en-US', zone: 'America/Los_Angeles', mail: '' };
 
-function makeNetwork() {
+function makeNetwork({ native = false } = {}) {
   const sessions = new Map();
   const electron = {
     app: { getPreferredSystemLanguages: () => ['en-US'] },
     session: {
-      fromPartition(partition) {
+      defaultSession: native ? { setRestrictHighEntropyUserAgentHints() {} } : undefined,
+      fromPartition(partition, options) {
         const state = {
+          options,
+          nativeUpdates: [],
           webRequest: {
             onBeforeSendHeaders(_filter, callback) { state.headers = callback; },
             onHeadersReceived(_filter, callback) { state.responseHeaders = callback; },
@@ -38,6 +41,9 @@ function makeNetwork() {
           async setProxy(proxy) { state.proxy = proxy; },
           async closeAllConnections() {}
         };
+        if (native) {
+          state.setRestrictHighEntropyUserAgentHints = async restricted => { state.nativeUpdates.push(restricted); };
+        }
         assert.ok(!sessions.has(partition));
         sessions.set(partition, state);
         return state;
@@ -54,6 +60,34 @@ function makeNetwork() {
   }, module);
   return { network: new module.exports.AccountNetwork(() => {}), sessions };
 }
+
+test('原生提示策略在创建时绑定账号，已存在会话更新时排除邮箱和其他账号', async () => {
+  const { network, sessions } = makeNetwork({ native: true });
+  const restricted = { ...profile, fingerprint: { version: 1, localFontsOrigin: null, limitClientHints: true } };
+  await network.applyNativeClientHints('A', restricted);
+  assert.equal(sessions.size, 0, '保存未打开的账号不会提前启动 Chromium 会话');
+
+  const a = await network.connect('A', 42873, restricted);
+  const b = await network.connect('B', 42873, profile);
+  const mailbox = await network.connect('mailbox:synthetic', 42873, restricted);
+  assert.deepEqual(a.session.options, { restrictHighEntropyUserAgentHints: true });
+  assert.deepEqual(b.session.options, { restrictHighEntropyUserAgentHints: false });
+  assert.deepEqual(mailbox.session.options, { restrictHighEntropyUserAgentHints: false });
+  assert.deepEqual(a.session.nativeUpdates, [true]);
+  assert.deepEqual(b.session.nativeUpdates, [false]);
+  assert.deepEqual(mailbox.session.nativeUpdates, []);
+
+  await network.disconnect('A');
+  await network.applyNativeClientHints('A', profile);
+  assert.deepEqual(a.session.nativeUpdates, [true, false]);
+  assert.deepEqual(b.session.nativeUpdates, [false]);
+  assert.deepEqual(mailbox.session.nativeUpdates, []);
+
+  a.session.setRestrictHighEntropyUserAgentHints = async () => { throw new Error('native acknowledgement failed'); };
+  await assert.rejects(network.connect('A', 42873, profile), /native acknowledgement failed/);
+  assert.equal(network.status('A', 42873), 'offline');
+  assert.equal(network.status('B', 42873), 'online');
+});
 
 function makeContents(id, session, sendCommand) {
   const events = new EventEmitter();
