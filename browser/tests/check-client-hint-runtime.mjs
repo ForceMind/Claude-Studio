@@ -1,4 +1,4 @@
-// Explicit Windows runtime probe. All traffic goes to a synthetic HTTPS origin through a loopback proxy.
+// Explicit Windows runtime probe. The proxy only forwards the two synthetic HTTPS origins to loopback.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
@@ -18,6 +18,7 @@ const parent = path.join(root, '.prototype');
 await mkdir(parent, { recursive: true });
 const temp = await mkdtemp(path.join(parent, 'client-hints-'));
 const originHost = 'hints.test';
+const crossHost = 'hints-other.test';
 const fields = {
   architecture: 'sec-ch-ua-arch',
   bitness: 'sec-ch-ua-bitness',
@@ -27,6 +28,7 @@ const hintHeaders = ['Sec-CH-UA-Arch', 'Sec-CH-UA-Bitness', 'Sec-CH-UA-Platform-
 const acceptCH = hintHeaders.join(', ');
 const passphrase = 'ephemeral-lab-only';
 const hops = new Set();
+const requestedHosts = new Set();
 
 function requestEvidence(headers) {
   return {
@@ -65,13 +67,26 @@ const readScript = [
   '};'
 ].join('\n');
 
+function pageMarkup(request, source = 'network') {
+  return '<!doctype html><title>Synthetic client hints probe</title><script>' + readScript + '</script>' +
+    '<script type="application/json" id="request" data-source="' + source + '">' + request + '</script>';
+}
+
 function serve(req, res) {
-  const target = new URL(req.url, 'https://' + originHost);
+  const authority = req.headers.host;
+  const target = new URL(req.url, 'https://' + authority);
   const path = target.pathname;
+  requestedHosts.add(target.hostname);
+  const sitePort = target.port;
+  const crossOrigin = 'https://' + crossHost + ':' + sitePort;
+  const policy = path === '/delegated'
+    ? ['ch-ua-high-entropy-values=(self "' + crossOrigin + '")', ...hintHeaders.map(name =>
+        name.toLowerCase().replace(/^sec-/, '') + '=(self "' + crossOrigin + '")')].join(', ')
+    : path === '/page' ? 'ch-ua-high-entropy-values=(self)' : 'ch-ua-high-entropy-values=*';
   const headers = {
     'Cache-Control': 'no-store',
     'Accept-CH': acceptCH,
-    'Permissions-Policy': 'geolocation=(), ch-ua-high-entropy-values=*'
+    'Permissions-Policy': 'geolocation=(), ' + policy
   };
   const evidence = () => JSON.stringify(requestEvidence(req.headers));
   if (req.method !== 'GET') {
@@ -82,10 +97,30 @@ function serve(req, res) {
     res.writeHead(200, { ...headers, 'Content-Type': 'text/javascript' });
     res.end(readScript + '\n' + 'hintEvidence().then(result => postMessage({ request: ' + evidence() +
       ', result }), error => postMessage({ error: String(error) }));');
-  } else if (['/page', '/frame', '/popup', '/after-popup'].includes(path)) {
+  } else if (path === '/service.js') {
+    res.writeHead(200, { ...headers, 'Content-Type': 'text/javascript', 'Service-Worker-Allowed': '/service/' });
+    res.end(readScript + '\n' + `
+      addEventListener('install', event => event.waitUntil(skipWaiting()));
+      addEventListener('activate', event => event.waitUntil(clients.claim()));
+      addEventListener('fetch', event => {
+        if (event.request.mode !== 'navigate' || new URL(event.request.url).pathname !== '/service/virtual') return;
+        event.respondWith(new Response(${JSON.stringify(pageMarkup('null', 'service-worker'))}, {
+          headers: { 'Content-Type': 'text/html; charset=utf-8' }
+        }));
+      });
+      addEventListener('message', event => {
+        if (event.data !== 'read-hints' || !event.ports[0]) return;
+        event.waitUntil(hintEvidence().then(result => event.ports[0].postMessage({
+          request: ${evidence()}, result, scope: registration.scope
+        }), error => event.ports[0].postMessage({ error: String(error) })));
+      });
+    `);
+  } else if (['/page', '/warm', '/delegated', '/frame', '/cross-frame', '/popup', '/after-popup', '/service/page'].includes(path)) {
     res.writeHead(200, { ...headers, 'Content-Type': 'text/html; charset=utf-8' });
-    res.end('<!doctype html><title>Synthetic client hints probe</title><script>' + readScript + '</script>' +
-      '<script type="application/json" id="request">' + evidence() + '</script>');
+    res.end(pageMarkup(evidence()) +
+      (path === '/cross-frame' ? '<script>hintEvidence().then(result => parent.postMessage({ request: ' +
+        evidence() + ', result }, ' + JSON.stringify('https://' + originHost + ':' + sitePort) +
+        '));</script>' : ''));
   } else {
     res.writeHead(404).end();
   }
@@ -98,6 +133,7 @@ function generateFixtureCertificate(directory) {
     "$request = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=hints.test', $rsa, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)",
     '$san = [Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()',
     "$san.AddDnsName('hints.test')",
+    "$san.AddDnsName('hints-other.test')",
     '$request.CertificateExtensions.Add($san.Build())',
     '$cert = $request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-5), [DateTimeOffset]::UtcNow.AddHours(1))',
     "$tempRoot = $env:CLAUDE_HINTS_CERT_TEMP",
@@ -135,11 +171,13 @@ try {
   const sitePort = await listen(target);
   const authority = originHost + ':' + sitePort;
   const origin = 'https://' + authority;
+  const crossAuthority = crossHost + ':' + sitePort;
+  const crossOrigin = 'https://' + crossAuthority;
   let proxyCount = 0;
   proxy = http.createServer((_req, res) => res.writeHead(403).end());
   proxy.on('connect', (request, client, head) => {
     client.on('error', () => client.destroy());
-    if (request.url !== authority) {
+    if (request.url !== authority && request.url !== crossAuthority) {
       client.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       return;
     }
@@ -164,14 +202,16 @@ try {
   const settings = await loadSettings(data);
   settings.port = proxyPort;
   for (const id of ['A', 'B']) settings.profiles[id] = { language: 'en-US', zone: 'UTC', mail: '' };
+  settings.profiles.A.fingerprint = { version: 1, localFontsOrigin: origin, limitClientHints: false };
   settings.profiles.B.fingerprint = { version: 1, localFontsOrigin: null, limitClientHints: true };
   await saveSettings(data, settings);
   const rounds = process.argv.includes('--once') ? 1 : 3;
   for (let round = 1; round <= rounds; round++) {
     const before = proxyCount;
+    requestedHosts.clear();
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
-    const options = { origin, certificatePin, round };
+    const options = { origin, crossOrigin, certificatePin, round };
     const child = spawn(electron, ['--user-data-dir=' + data, entry, data, path.join(root, 'browser/shell'), JSON.stringify(options)], {
       env, stdio: ['ignore', 'pipe', 'inherit'], cwd: root, windowsHide: false, timeout: 50000
     });
@@ -185,6 +225,7 @@ try {
     assert.ok(evidence, 'the renderer must return sanitized evidence');
     const connections = proxyCount - before;
     assert.ok(connections >= 2, 'both sessions must reach the same fixture proxy');
+    assert.deepEqual([...requestedHosts].sort(), [originHost, crossHost].sort(), 'the server must see both fixture hosts');
     console.log(JSON.stringify({ ...JSON.parse(evidence.slice('LAB-EVIDENCE '.length)), connections }));
   }
 } finally {

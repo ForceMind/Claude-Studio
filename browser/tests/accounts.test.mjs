@@ -53,18 +53,25 @@ test('首次使用默认美国英语，升级保留 A/B 偏好并为新增账号
   }
 });
 
-test('同代理账号的字体权限分别存储，重读、排序和改名保留原绑定', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'claude-font-settings-'));
+test('同代理账号的字体权限和详细提示设置按稳定标识保存，排序和改名后仍保留', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'claude-profile-privacy-'));
   try {
     const settings = await loadSettings(root);
     settings.port = 42873;
-    for (const [id, localFontsOrigin] of Object.entries({ A: 'https://fonts.example.test', B: null })) {
-      settings.profiles[id] = checkProfile({ ...settings.profiles[id], fingerprint: { version: 1, localFontsOrigin } });
-    }
-    const next = moveProfile(settings, 'B', -1);
+    const first = { version: 1, localFontsOrigin: 'https://fonts.example.test', limitClientHints: false };
+    const second = { version: 1, localFontsOrigin: null, limitClientHints: true };
+    settings.profiles.A = checkProfile({ ...settings.profiles.A, fingerprint: first });
+    settings.profiles.B = checkProfile({ ...settings.profiles.B, fingerprint: second });
+    const { id, settings: withThird } = addProfile(settings, { ...settings.profiles.B, name: '辅助' });
+    const next = moveProfile(withThird, id, -1);
     next.profiles.A = checkProfile({ ...next.profiles.A, name: '改名' });
     await saveSettings(root, next);
-    assert.deepEqual(await loadSettings(root), next);
+    const restored = await loadSettings(root);
+    assert.deepEqual(Object.keys(restored.profiles), ['A', id, 'B']);
+    assert.equal(restored.profiles.A.name, '改名');
+    assert.deepEqual(restored.profiles.A.fingerprint, first);
+    assert.deepEqual(restored.profiles.B.fingerprint, second);
+    assert.deepEqual(restored.profiles[id].fingerprint, second);
     for (const origin of ['http://untrusted.test', 'https://x.test/path', 'https://x.test?private', '*', 42]) {
       assert.throws(() => checkProfile({ ...next.profiles.B, fingerprint: { version: 1, localFontsOrigin: origin } }));
     }

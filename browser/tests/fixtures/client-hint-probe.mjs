@@ -6,8 +6,8 @@ import { loadSettings, saveSettings } from '../../settings.mjs';
 import { AccountNetwork } from '../../shell/network';
 
 const [root, shellRoot, input] = process.argv.slice(-3);
-const { origin, certificatePin, round } = JSON.parse(input);
-const hostname = new URL(origin).hostname;
+const { origin, crossOrigin, certificatePin, round } = JSON.parse(input);
+const fixtureHosts = new Set([origin, crossOrigin].map(url => new URL(url).hostname));
 const network = new AccountNetwork(() => {});
 app.commandLine.appendSwitch('disable-background-networking');
 app.commandLine.appendSwitch('disable-quic');
@@ -19,7 +19,7 @@ app.on('window-all-closed', () => {});
 
 function trustFixtureCertificate(space) {
   space.session.setCertificateVerifyProc((request, callback) => {
-    if (request.hostname !== hostname) {
+    if (!fixtureHosts.has(request.hostname)) {
       callback(-3);
       return;
     }
@@ -33,7 +33,8 @@ function trustFixtureCertificate(space) {
 }
 
 const readers = {
-  page: 'hintEvidence().then(result => ({ request: JSON.parse(document.getElementById("request").textContent), result }))',
+  page: 'hintEvidence().then(result => {const request = document.getElementById("request"); ' +
+    'return {request: JSON.parse(request.textContent), source: request.dataset.source, result};})',
   frame: '(async () => {' +
     'const frame = document.createElement("iframe");' +
     'await new Promise(resolve => {frame.onload = resolve; frame.src = "/frame"; document.body.append(frame);});' +
@@ -45,6 +46,68 @@ const readers = {
     'if (data.error) reject(new Error(data.error)); else resolve(data);};' +
     'worker.onerror = event => {worker.terminate(); reject(new Error(event.message));};})'
 };
+
+function readCrossFrame(origin, delegate) {
+  return new Promise((resolve, reject) => {
+    const frame = document.createElement('iframe');
+    const timeout = setTimeout(() => finish(new Error('The cross-origin frame did not respond')), 5000);
+    function finish(error, evidence) {
+      clearTimeout(timeout);
+      window.removeEventListener('message', receive);
+      frame.remove();
+      if (error) reject(error);
+      else resolve(evidence);
+    }
+    function receive(event) {
+      if (event.origin === origin && event.source === frame.contentWindow) finish(null, event.data);
+    }
+    window.addEventListener('message', receive);
+    if (delegate) frame.allow = 'ch-ua-high-entropy-values ' + origin;
+    frame.src = origin + '/cross-frame';
+    document.body.append(frame);
+  });
+}
+
+async function readServiceWorker(expectExisting) {
+  const workers = navigator.serviceWorker;
+  const existing = await workers.getRegistration();
+  if (Boolean(existing) !== expectExisting) throw new Error('Unexpected existing service worker registration');
+  const registration = existing ?? await workers.register('/service.js', { scope: '/service/' });
+  const controller = workers.controller ?? await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      workers.removeEventListener('controllerchange', onChange);
+      reject(new Error('The service worker did not take control'));
+    }, 5000);
+    function onChange() {
+      if (!workers.controller) return;
+      clearTimeout(timeout);
+      workers.removeEventListener('controllerchange', onChange);
+      resolve(workers.controller);
+    }
+    workers.addEventListener('controllerchange', onChange);
+    onChange();
+  });
+  if (registration.active?.scriptURL !== controller.scriptURL ||
+      controller.scriptURL !== location.origin + '/service.js') {
+    throw new Error('Unexpected service worker controller');
+  }
+  const evidence = await new Promise((resolve, reject) => {
+    const channel = new MessageChannel();
+    const timeout = setTimeout(() => {
+      channel.port1.close();
+      reject(new Error('The service worker did not return evidence'));
+    }, 5000);
+    channel.port1.onmessage = ({ data }) => {
+      clearTimeout(timeout);
+      channel.port1.close();
+      if (data.error) reject(new Error(data.error));
+      else resolve(data);
+    };
+    controller.postMessage('read-hints', [channel.port2]);
+  });
+  if (evidence.scope !== location.origin + '/service/') throw new Error('Unexpected service worker scope');
+  return { ...evidence, existing: Boolean(existing) };
+}
 
 function loaded(contents) {
   return new Promise((resolve, reject) => {
@@ -103,6 +166,7 @@ function verifyScriptScope(results) {
     const expected = row.mode === 'standard' ? detailed : [];
     const scopes = {
       page: row.page, frame: row.frame, worker: row.worker,
+      warm: row.warm, crossTop: row.crossTop, crossDenied: row.crossDenied, crossDelegated: row.crossDelegated,
       popupFirst: row.popup?.first, popupNext: row.popup?.next
     };
     for (const [scope, evidence] of Object.entries(scopes)) {
@@ -111,15 +175,52 @@ function verifyScriptScope(results) {
       const { result } = evidence;
       assert.ok(result.secure && result.api && result.initial.api, label);
       assert.ok(result.accepted && result.http.hasUserAgent, label);
+      assert.ok(evidence.request.hasUserAgent, label + ' initial HTTP request');
       if (scope !== 'worker') assert.equal(result.geolocationAllowed, false, label + ' site geolocation policy');
-      assert.deepEqual(result.initial.jsPresent, expected, label + ' initial keys');
-      assert.deepEqual(result.initial.js, expected, label + ' initial values');
-      assert.deepEqual(result.jsPresent, expected, label + ' current keys');
-      assert.deepEqual(result.js, expected, label + ' current values');
+      const allowed = scope === 'crossDenied' ? [] : expected;
+      assert.deepEqual(result.initial.jsPresent, allowed, label + ' initial keys');
+      assert.deepEqual(result.initial.js, allowed, label + ' initial values');
+      assert.deepEqual(result.jsPresent, allowed, label + ' current keys');
+      assert.deepEqual(result.js, allowed, label + ' current values');
       assert.deepEqual(result.initial.basic, basic, label + ' basic fields before the read');
       assert.deepEqual(result.basic, basic, label + ' basic fields after the read');
     }
+    if (row.service) {
+      for (const evidence of [row.controlledPage, row.virtualPage]) {
+        const result = evidence.result;
+        assert.ok(result.secure && result.api && result.initial.api, 'controlled document script and secure origin');
+        assert.ok(result.accepted && result.http.hasUserAgent, 'controlled document HTTP echo');
+      }
+      assert.equal(row.controlledPage.source, 'network');
+      assert.ok(row.controlledPage.request.hasUserAgent, 'the controlled network document reached the server');
+      assert.equal(row.virtualPage.source, 'service-worker');
+      assert.equal(row.virtualPage.request, null, 'the service worker virtual document has no network request');
+      const result = row.service.result;
+      assert.ok(result.secure && result.api && result.initial.api, 'service worker JS positive control');
+      assert.ok(row.service.request.hasUserAgent && result.accepted && result.http.hasUserAgent, 'service worker HTTP controls');
+      assert.deepEqual(result.initial.basic, basic, 'service worker basic fields');
+      assert.deepEqual(result.basic, basic, 'service worker subsequent basic fields');
+    }
   }
+}
+
+function summarize(row) {
+  function counts(evidence) {
+    return {
+      js: [evidence.result.initial.js.length, evidence.result.js.length],
+      http: [evidence.request?.present.length ?? null, evidence.result.http.present.length],
+      httpNonempty: [evidence.request?.fields.length ?? null, evidence.result.http.fields.length],
+      lowHTTP: [evidence.request?.basic.length ?? null, evidence.result.http.basic.length]
+    };
+  }
+  const { id, mode, fonts, page, frame, worker, warm, crossTop, crossDenied, crossDelegated, service,
+    controlledPage, virtualPage, popup } = row;
+  const summary = { id, mode, fonts, ...Object.fromEntries(Object.entries({
+    page, frame, worker, warm, crossTop, crossDenied, crossDelegated, service,
+    controlledPage, virtualPage, popupFirst: popup?.first, popupNext: popup?.next
+  }).filter(([, evidence]) => evidence).map(([scope, evidence]) => [scope, counts(evidence)])) };
+  if (service) summary.service.existing = service.existing;
+  return summary;
 }
 
 async function run() {
@@ -137,8 +238,10 @@ async function run() {
     }
   }
   const mode = id => config.profiles[id].fingerprint?.limitClientHints ? 'restricted' : 'standard';
-  assert.equal(mode('A'), 'standard');
-  assert.equal(mode('B'), 'restricted');
+  assert.equal(mode('A'), round === 1 ? 'standard' : 'restricted');
+  assert.equal(mode('B'), round === 1 ? 'restricted' : 'standard');
+  assert.equal(config.profiles.A.fingerprint.localFontsOrigin, origin);
+  assert.equal(config.profiles.B.fingerprint.localFontsOrigin, null);
   const win = new BrowserWindow({ width: 800, height: 600, show: true, webPreferences: { sandbox: true } });
   const tabs = new Map();
   try {
@@ -169,11 +272,34 @@ async function run() {
           "return keys.filter(key => typeof values[key] === 'string' && values[key]); })()"
       }]);
       assert.deepEqual(isolated, page.result.js, 'environment card must see the current document policy');
-      const row = { id, mode: mode(id), page };
+      const fonts = await contents.executeJavaScript(
+        'navigator.permissions.query({name: "local-fonts"}).then(permission => permission.state)');
+      assert.equal(fonts, id === 'A' ? 'granted' : 'denied');
+      const row = { id, mode: mode(id), fonts, page };
       if (extra) {
+        // The first page and echo have both received Accept-CH before this distinct navigation.
+        await contents.loadURL(origin + '/warm');
+        row.warm = await contents.executeJavaScript(readers.page);
+        await contents.loadURL(crossOrigin + '/page');
+        row.crossTop = await contents.executeJavaScript(readers.page);
+        await contents.loadURL(origin + '/page');
         row.frame = await contents.executeJavaScript(readers.frame);
         row.worker = await contents.executeJavaScript(readers.worker);
         row.popup = await readPopup(contents, space);
+        row.crossDenied = await contents.executeJavaScript(
+          '(' + readCrossFrame + ')(' + JSON.stringify(crossOrigin) + ', false)');
+        await contents.loadURL(origin + '/delegated');
+        row.crossDelegated = await contents.executeJavaScript(
+          '(' + readCrossFrame + ')(' + JSON.stringify(crossOrigin) + ', true)');
+        await contents.loadURL(origin + '/service/page');
+        row.service = await contents.executeJavaScript('(' + readServiceWorker + ')(' + (round > 1) + ')');
+        await contents.loadURL(origin + '/service/page');
+        assert.equal(await contents.executeJavaScript('!!navigator.serviceWorker.controller'), true);
+        row.controlledPage = await contents.executeJavaScript(readers.page);
+        await contents.loadURL(origin + '/service/virtual');
+        assert.equal(await contents.executeJavaScript('!!navigator.serviceWorker.controller'), true);
+        row.virtualPage = await contents.executeJavaScript(readers.page);
+        await contents.loadURL(origin + '/page');
       }
       results.push(row);
     }
@@ -181,24 +307,29 @@ async function run() {
     await capture('B', true);
     await capture('A');
     if (round === 1) {
-      const b = tabs.get('B').view.webContents.id;
-      for (const limitClientHints of [true, false]) {
-        const original = tabs.get('A').view;
+      for (const [id, other, limitClientHints] of [['A', 'B', true], ['B', 'A', false]]) {
+        const otherContents = tabs.get(other).view.webContents;
+        const documentLifetime = await otherContents.executeJavaScript(
+          'globalThis.labDocumentLifetime = crypto.randomUUID()');
+        const original = tabs.get(id).view;
         win.contentView.removeChildView(original);
         original.webContents.close();
-        tabs.delete('A');
-        await network.disconnect('A');
-        config.profiles.A.fingerprint = { version: 1, localFontsOrigin: null, limitClientHints };
+        tabs.delete(id);
+        await network.disconnect(id);
+        config.profiles[id].fingerprint.limitClientHints = limitClientHints;
         await saveSettings(root, config);
-        await mount('A');
-        assert.equal(tabs.get('B').view.webContents.id, b);
-        await capture('A');
-        await capture('B');
+        const saved = await loadSettings(root);
+        assert.deepEqual(saved.profiles, config.profiles);
+        await mount(id);
+        assert.equal(tabs.get(other).view.webContents, otherContents);
+        assert.equal(await otherContents.executeJavaScript('globalThis.labDocumentLifetime'), documentLifetime);
+        await capture(id);
+        await capture(other);
       }
     }
     verifyScriptScope(results);
     console.log('LAB-EVIDENCE ' + JSON.stringify({
-      electron: process.versions.electron, chromium: process.versions.chrome, round, results
+      electron: process.versions.electron, chromium: process.versions.chrome, round, results: results.map(summarize)
     }));
     await network.flushStorage();
   } finally {
