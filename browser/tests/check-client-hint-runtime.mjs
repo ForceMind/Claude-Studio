@@ -14,6 +14,11 @@ import { loadSettings, saveSettings } from '../settings.mjs';
 
 assert.equal(process.platform, 'win32');
 const root = fileURLToPath(new URL('../../', import.meta.url));
+const nativePrivacy = process.argv.includes('--native-privacy');
+const executableOption = process.argv.find(argument => argument.startsWith('--electron='));
+assert.equal(Boolean(executableOption), nativePrivacy, 'Native privacy requires the explicit prototype binary');
+const executable = nativePrivacy ? executableOption.slice('--electron='.length) : electron;
+assert.ok(path.isAbsolute(executable) && executable.toLowerCase().endsWith('.exe'));
 const parent = path.join(root, '.prototype');
 await mkdir(parent, { recursive: true });
 const temp = await mkdtemp(path.join(parent, 'client-hints-'));
@@ -45,8 +50,8 @@ function requestEvidence(headers) {
 }
 
 const readScript = [
+  'const data = globalThis.navigator.userAgentData;',
   'async function readClientHints() {',
-  '  const data = globalThis.navigator.userAgentData;',
   '  const keys = ' + JSON.stringify(Object.keys(fields)) + ';',
   '  const hints = data ? await data.getHighEntropyValues(keys) : {};',
   '  return { api: !!data,',
@@ -55,13 +60,14 @@ const readScript = [
   '    basic: ["brands", "mobile", "platform"].filter(key => Object.hasOwn(hints, key)) };',
   '}',
   'const firstRead = readClientHints();',
+  'const instanceToken = crypto.randomUUID();',
   'const preloadBeforeSiteScript = globalThis.labWorkerPreloadMarker === true;',
   'globalThis.hintEvidence = async function () {',
   '  const initial = await firstRead;',
   '  const current = await readClientHints();',
   '  const echo = await fetch("/echo", {cache:"no-store"});',
   '  if (!echo.ok) throw new Error("The local evidence endpoint failed");',
-  '  return { secure: isSecureContext, ...current, initial, preloadBeforeSiteScript,',
+  '  return { secure: isSecureContext, ...current, initial, preloadBeforeSiteScript, instanceToken,',
   '    language: navigator.language, zone: Intl.DateTimeFormat().resolvedOptions().timeZone,',
   '    geolocationAllowed: globalThis.document?.featurePolicy?.allowsFeature("geolocation") ?? null,',
   '    accepted: echo.headers.get("accept-ch") === ' + JSON.stringify(acceptCH) + ',',
@@ -102,10 +108,23 @@ function serve(req, res) {
   } else if (path === '/service.js') {
     res.writeHead(200, { ...headers, 'Content-Type': 'text/javascript', 'Service-Worker-Allowed': '/service/' });
     res.end(readScript + '\n' + `
-      addEventListener('install', event => event.waitUntil(skipWaiting()));
+      firstRead.then(({ js }) => console.log('LAB worker first script ' + js.length));
+      addEventListener('install', event => event.waitUntil((async () => {
+        const cache = await caches.open('privacy-fixture');
+        await cache.put('/service/cached', new Response(${JSON.stringify(pageMarkup('null', 'service-worker-cache'))}, {
+          headers: { 'Content-Type': 'text/html; charset=utf-8' }
+        }));
+        await skipWaiting();
+      })()));
       addEventListener('activate', event => event.waitUntil(clients.claim()));
       addEventListener('fetch', event => {
-        if (event.request.mode !== 'navigate' || new URL(event.request.url).pathname !== '/service/virtual') return;
+        if (event.request.mode !== 'navigate') return;
+        const target = new URL(event.request.url).pathname;
+        if (target === '/service/cached') {
+          event.respondWith(caches.match(event.request, { cacheName: 'privacy-fixture' }));
+          return;
+        }
+        if (target !== '/service/virtual') return;
         event.respondWith(new Response(${JSON.stringify(pageMarkup('null', 'service-worker'))}, {
           headers: { 'Content-Type': 'text/html; charset=utf-8' }
         }));
@@ -226,8 +245,8 @@ try {
     requestedHosts.clear();
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
-    const options = { origin, crossOrigin, certificatePin, round, servicePreload };
-    const child = spawn(electron, ['--user-data-dir=' + data, entry, data, path.join(root, 'browser/shell'), JSON.stringify(options)], {
+    const options = { origin, crossOrigin, certificatePin, round, servicePreload, nativePrivacy };
+    const child = spawn(executable, ['--user-data-dir=' + data, entry, data, path.join(root, 'browser/shell'), JSON.stringify(options)], {
       env, stdio: ['ignore', 'pipe', 'inherit'], cwd: root, windowsHide: false, timeout: 50000
     });
     let output = '';

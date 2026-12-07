@@ -1,0 +1,158 @@
+diff --git a/content/public/common/content_switches.h b/content/public/common/content_switches.h
+index 16ad0ce..1202c54 100644
+--- a/content/public/common/content_switches.h
++++ b/content/public/common/content_switches.h
+@@ -186,6 +186,7 @@ extern const char kSandboxIPCProcess[];
+ CONTENT_EXPORT extern const char kSharedArrayBufferUnrestrictedAccessAllowed[];
+ #endif
+ CONTENT_EXPORT extern const char kSharedFiles[];
++CONTENT_EXPORT extern const char kRestrictHighEntropyUserAgentHints[];
+ CONTENT_EXPORT extern const char kSingleProcess[];
+ CONTENT_EXPORT extern const char kSitePerProcess[];
+ CONTENT_EXPORT extern const char kDisableSiteIsolation[];
+diff --git a/content/public/common/content_switches.cc b/content/public/common/content_switches.cc
+index 2ad7948..5db2c89 100644
+--- a/content/public/common/content_switches.cc
++++ b/content/public/common/content_switches.cc
+@@ -663,6 +663,10 @@ const char kSharedFiles[] = "shared-files";
+ // Runs the renderer and plugins in the same process as the browser
+ const char kSingleProcess[]                 = "single-process";
+ 
++// Initial UA Client Hints policy for a renderer's browser context.
++const char kRestrictHighEntropyUserAgentHints[] =
++    "restrict-high-entropy-user-agent-hints";
++
+ // Enforces a one-site-per-process security policy:
+ //  * Each renderer process, for its whole lifetime, is dedicated to rendering
+ //    pages for just one site.
+diff --git a/third_party/blink/public/platform/platform.h b/third_party/blink/public/platform/platform.h
+index 9ef66ec..24154c5 100644
+--- a/third_party/blink/public/platform/platform.h
++++ b/third_party/blink/public/platform/platform.h
+@@ -289,6 +289,9 @@ class BLINK_PLATFORM_EXPORT Platform {
+   // or reduced User-Agent string based on policy setting.
+   virtual WebString UserAgent() { return WebString(); }
+ 
++  // Browser-process privacy policy. Applies to documents and worker contexts.
++  virtual bool RestrictsHighEntropyUserAgentHints() const { return false; }
++
+   // Returns the User Agent metadata. This will replace `UserAgent()` if we
+   // end up shipping https://github.com/WICG/ua-client-hints.
+   virtual blink::UserAgentMetadata UserAgentMetadata() {
+diff --git a/third_party/blink/renderer/core/frame/navigator_ua_data.cc b/third_party/blink/renderer/core/frame/navigator_ua_data.cc
+index dc01f2b..5e0eb65 100644
+--- a/third_party/blink/renderer/core/frame/navigator_ua_data.cc
++++ b/third_party/blink/renderer/core/frame/navigator_ua_data.cc
+@@ -10,6 +10,7 @@
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
++#include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_ua_data_values.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+@@ -110,6 +111,10 @@ const String& NavigatorUAData::platform() const {
+ }
+ 
+ bool AllowedToCollectHighEntropyValues(ExecutionContext* execution_context) {
++  if (Platform::Current()->RestrictsHighEntropyUserAgentHints()) {
++    return false;
++  }
++
+   // To determine whether a document is allowed to get high-entropy
+   // client hints returned by navigator.userAgentData.getHighEntropyValues(),
+   // we need to check the "ch-ua-high-entropy-values" policy:
+diff --git a/content/renderer/renderer_blink_platform_impl.h b/content/renderer/renderer_blink_platform_impl.h
+index 2266ee8..9c7430d 100644
+--- a/content/renderer/renderer_blink_platform_impl.h
++++ b/content/renderer/renderer_blink_platform_impl.h
+@@ -8,6 +8,7 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#include <atomic>
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -91,6 +92,14 @@ class CONTENT_EXPORT RendererBlinkPlatformImpl : public BlinkPlatformImpl {
+                                   uint64_t salt) override;
+   blink::WebString UserAgent() override;
+   blink::UserAgentMetadata UserAgentMetadata() override;
++
++  bool RestrictsHighEntropyUserAgentHints() const override {
++    return restrict_high_entropy_user_agent_hints_.load();
++  }
++
++  void SetRestrictHighEntropyUserAgentHints(bool restricted) {
++    restrict_high_entropy_user_agent_hints_.store(restricted);
++  }
+   bool IsRedirectSafe(
+       const GURL& from_url,
+       const GURL& to_url,
+@@ -281,6 +290,9 @@ class CONTENT_EXPORT RendererBlinkPlatformImpl : public BlinkPlatformImpl {
+   }
+ 
+  private:
++  // Written by the renderer main thread and consulted by any Blink context.
++  std::atomic_bool restrict_high_entropy_user_agent_hints_{false};
++
+   bool CheckPreparsedJsCachingEnabled() const;
+ 
+   void CollectWebGLContextInfo(blink::Platform::WebGLContextInfo* gl_info,
+diff --git a/content/common/renderer.mojom b/content/common/renderer.mojom
+index e6ade45..a0a6246 100644
+--- a/content/common/renderer.mojom
++++ b/content/common/renderer.mojom
+@@ -125,6 +125,11 @@ interface Renderer {
+   // origin.
+   SetIsLockedToSite();
+ 
++  // Updates the renderer's BrowserContext privacy policy. The initial value
++  // is in the child command line; the reply confirms live threads can see
++  // this update before the browser acknowledges the setting change.
++  SetRestrictHighEntropyUserAgentHints(bool restricted) => ();
++
+   // Write out the accumulated code profiling profile to the configured file.
+   // The callback is invoked once the profile has been flushed to disk.
+   [EnableIf=clang_profiling_inside_sandbox]
+diff --git a/content/renderer/render_thread_impl.h b/content/renderer/render_thread_impl.h
+index 0913387..f865a50 100644
+--- a/content/renderer/render_thread_impl.h
++++ b/content/renderer/render_thread_impl.h
+@@ -420,6 +420,9 @@ class CONTENT_EXPORT RenderThreadImpl
+   void SetProcessState(base::Process::Priority priority,
+                        mojom::RenderProcessVisibleState visible_state) override;
+   void SetIsLockedToSite() override;
++  void SetRestrictHighEntropyUserAgentHints(
++      bool restricted,
++      SetRestrictHighEntropyUserAgentHintsCallback callback) override;
+ #if BUILDFLAG(CLANG_PROFILING_INSIDE_SANDBOX)
+   void WriteClangProfilingProfile(
+       WriteClangProfilingProfileCallback callback) override;
+diff --git a/content/renderer/render_thread_impl.cc b/content/renderer/render_thread_impl.cc
+index fe688f2..1d98b62 100644
+--- a/content/renderer/render_thread_impl.cc
++++ b/content/renderer/render_thread_impl.cc
+@@ -820,6 +820,8 @@ void RenderThreadImpl::InitializeWebKit(mojo::BinderMap* binders) {
+ 
+   blink_platform_impl_ = std::make_unique<RendererBlinkPlatformImpl>(
+       main_thread_scheduler_.get(), GetIOTaskRunner());
++  blink_platform_impl_->SetRestrictHighEntropyUserAgentHints(
++      command_line.HasSwitch(switches::kRestrictHighEntropyUserAgentHints));
+   // Whether this process may enable MojoJS is tracked in protected memory,
+   // which has to be initialized before anything enables or queries the MojoJS
+   // runtime features below.
+@@ -1315,6 +1317,13 @@ void RenderThreadImpl::SetBatterySaverMode(bool battery_saver_mode_enabled) {
+   blink::SetBatterySaverModeForAllIsolates(battery_saver_mode_enabled);
+ }
+ 
++void RenderThreadImpl::SetRestrictHighEntropyUserAgentHints(
++    bool restricted,
++    SetRestrictHighEntropyUserAgentHintsCallback callback) {
++  blink_platform_impl_->SetRestrictHighEntropyUserAgentHints(restricted);
++  std::move(callback).Run();
++}
++
+ void RenderThreadImpl::SetIsLockedToSite() {
+   DCHECK(blink_platform_impl_);
+   blink_platform_impl_->SetIsLockedToSite();

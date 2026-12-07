@@ -7,7 +7,7 @@ import { AccountNetwork } from '../../shell/network';
 import { mailboxSpaceKey, partitionForSpace } from '../../shell/mailbox-route';
 
 const [root, shellRoot, input] = process.argv.slice(-3);
-const { origin, crossOrigin, certificatePin, round, servicePreload } = JSON.parse(input);
+const { origin, crossOrigin, certificatePin, round, servicePreload, nativePrivacy } = JSON.parse(input);
 const fixtureHosts = new Set([origin, crossOrigin].map(url => new URL(url).hostname));
 const mailbox = mailboxSpaceKey('1c3177a4-19fa-4cd4-80b8-24cd55556502');
 const network = new AccountNetwork(() => {});
@@ -187,10 +187,14 @@ function verifyEgress(evidence, expected) {
   }
 }
 
+function expectedDetails(mode) {
+  return mode === 'standard' ? detailed : [];
+}
+
 function verifyScriptScope(results) {
   const basic = ['brands', 'mobile', 'platform'];
   for (const row of results) {
-    const expected = row.mode === 'standard' ? detailed : [];
+    const expected = expectedDetails(row.mode);
     const scopes = {
       page: row.page, frame: row.frame, worker: row.worker,
       warm: row.warm, crossTop: row.crossTop, crossDenied: row.crossDenied, crossDelegated: row.crossDelegated,
@@ -218,7 +222,7 @@ function verifyScriptScope(results) {
         'the filter preserves low entropy hints');
     }
     if (row.service) {
-      for (const evidence of [row.controlledPage, row.virtualPage]) {
+      for (const evidence of [row.controlledPage, row.virtualPage, row.cachedPage]) {
         const result = evidence.result;
         assert.ok(result.secure && result.api && result.initial.api, 'controlled document script and secure origin');
         assert.ok(result.accepted && result.http.hasUserAgent, 'controlled document HTTP echo');
@@ -227,11 +231,23 @@ function verifyScriptScope(results) {
       assert.ok(row.controlledPage.request.hasUserAgent, 'the controlled network document reached the server');
       assert.equal(row.virtualPage.source, 'service-worker');
       assert.equal(row.virtualPage.request, null, 'the service worker virtual document has no network request');
+      assert.equal(row.cachedPage.source, 'service-worker-cache');
+      assert.equal(row.cachedPage.request, null, 'the cached document has no network request');
       const result = row.service.result;
       assert.ok(result.secure && result.api && result.initial.api, 'service worker JS positive control');
       assert.ok(row.service.request.hasUserAgent && result.accepted && result.http.hasUserAgent, 'service worker HTTP controls');
       assert.deepEqual(result.initial.basic, basic, 'service worker basic fields');
       assert.deepEqual(result.basic, basic, 'service worker subsequent basic fields');
+      if (nativePrivacy) {
+        const scopes = [
+          ['worker', result], ['virtual document', row.virtualPage.result], ['cached document', row.cachedPage.result]
+        ];
+        for (const [scope, observed] of scopes) {
+          assert.deepEqual(observed.initial.jsPresent, expected, row.id + ' ' + scope + ' first read');
+          assert.deepEqual(observed.jsPresent, expected, row.id + ' ' + scope + ' later read');
+          assert.deepEqual(observed.js, expected, row.id + ' ' + scope + ' later values');
+        }
+      }
     }
   }
 }
@@ -246,10 +262,10 @@ function summarize(row) {
     };
   }
   const { id, mode, fonts, page, frame, worker, warm, crossTop, crossDenied, crossDelegated, service,
-    controlledPage, virtualPage, popup } = row;
+    controlledPage, virtualPage, cachedPage, popup } = row;
   const summary = { id, mode, fonts, ...Object.fromEntries(Object.entries({
     page, frame, worker, warm, crossTop, crossDenied, crossDelegated, service,
-    controlledPage, virtualPage, popupFirst: popup?.first, popupNext: popup?.next
+    controlledPage, virtualPage, cachedPage, popupFirst: popup?.first, popupNext: popup?.next
   }).filter(([, evidence]) => evidence).map(([scope, evidence]) => [scope, counts(evidence)])) };
   if (row.egress) summary.egress = counts(row.egress);
   if (service) {
@@ -263,8 +279,15 @@ async function run() {
   await app.whenReady();
   const config = await loadSettings(root);
   // The production partition names are shared with older Windows builds.
-  for (const partition of ['persist:account-A', 'persist:account-B', partitionForSpace(mailbox)]) {
-    const { cookies } = session.fromPartition(partition);
+  for (const id of ['A', 'B', mailbox]) {
+    const partition = partitionForSpace(id);
+    const options = { restrictHighEntropyUserAgentHints: config.profiles[id]?.fingerprint?.limitClientHints === true };
+    const accountSession = nativePrivacy ? session.fromPartition(partition, options) : session.fromPartition(partition);
+    if (nativePrivacy) {
+      assert.equal(typeof accountSession.setRestrictHighEntropyUserAgentHints, 'function',
+        'the native probe requires a patched Electron binary');
+    }
+    const { cookies } = accountSession;
     if (round === 1) {
       await cookies.set({ url: origin, name: 'migration-fixture', value: partition, secure: true,
         expirationDate: Math.floor(Date.now() / 1000) + 3600 });
@@ -278,6 +301,37 @@ async function run() {
   assert.equal(mode('B'), round === 1 ? 'restricted' : 'standard');
   assert.equal(config.profiles.A.fingerprint.localFontsOrigin, origin);
   assert.equal(config.profiles.B.fingerprint.localFontsOrigin, null);
+  const headlessWorkers = {};
+  if (nativePrivacy && round > 1) {
+    assert.equal(BrowserWindow.getAllWindows().length, 0);
+    for (const id of ['A', 'B']) {
+      const space = await network.connect(id, config.port, config.profiles[id]);
+      trustFixtureCertificate(space);
+      const workers = space.session.serviceWorkers;
+      let stopListening;
+      try {
+        const reading = new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => reject(new Error('No first-script response from autonomous worker')), 5000);
+          const read = (_event, details) => {
+            const match = /^LAB worker first script (\d+)$/.exec(details.message);
+            if (match) resolve(Number(match[1]));
+          };
+          stopListening = () => {
+            clearTimeout(timeout);
+            workers.removeListener('console-message', read);
+          };
+          workers.on('console-message', read);
+        });
+        const [worker, value] = await Promise.all([workers.startWorkerForScope(origin + '/service/'), reading]);
+        assert.equal(worker.scope, origin + '/service/');
+        assert.equal(worker.scriptURL, origin + '/service.js');
+        assert.equal(value, expectedDetails(mode(id)).length, id + ' autonomous worker first script');
+        headlessWorkers[id] = value;
+      } finally {
+        stopListening?.();
+      }
+    }
+  }
   const win = new BrowserWindow({ width: 800, height: 600, show: true, webPreferences: { sandbox: true } });
   const tabs = new Map();
   const workerPreloadMessages = {};
@@ -343,6 +397,9 @@ async function run() {
         await contents.loadURL(origin + '/service/virtual');
         assert.equal(await contents.executeJavaScript('!!navigator.serviceWorker.controller'), true);
         row.virtualPage = await contents.executeJavaScript(readers.page);
+        await contents.loadURL(origin + '/service/cached');
+        assert.equal(await contents.executeJavaScript('!!navigator.serviceWorker.controller'), true);
+        row.cachedPage = await contents.executeJavaScript(readers.page);
         row.egress = await readEgress(contents);
         await contents.loadURL(origin + '/page');
       }
@@ -351,12 +408,25 @@ async function run() {
     await capture('A', true);
     await capture('B', true);
     await capture('A');
+    const liveUpdates = {};
     if (round === 1) {
       for (const [id, other, limitClientHints] of [['A', 'B', true], ['B', 'A', false]]) {
         const otherContents = tabs.get(other).view.webContents;
         const documentLifetime = await otherContents.executeJavaScript(
           'globalThis.labDocumentLifetime = crypto.randomUUID()');
-        const original = tabs.get(id).view;
+        const { view: original, space } = tabs.get(id);
+        if (nativePrivacy) {
+          const contents = original.webContents;
+          await contents.loadURL(origin + '/service/page');
+          const read = '(' + readServiceWorker + ')(true)';
+          const before = await contents.executeJavaScript(read);
+          assert.deepEqual(before.result.jsPresent, expectedDetails(mode(id)));
+          await space.session.setRestrictHighEntropyUserAgentHints(limitClientHints);
+          const after = await contents.executeJavaScript(read);
+          assert.equal(after.result.instanceToken, before.result.instanceToken, 'policy updated on the same live worker');
+          assert.deepEqual(after.result.jsPresent, expectedDetails(limitClientHints ? 'restricted' : 'standard'));
+          liveUpdates[id] = [before.result.js.length, after.result.js.length];
+        }
         win.contentView.removeChildView(original);
         original.webContents.close();
         tabs.delete(id);
@@ -380,6 +450,7 @@ async function run() {
     console.log('LAB-EVIDENCE ' + JSON.stringify({
       electron: process.versions.electron, chromium: process.versions.chrome, round, results: results.map(summarize),
       mailboxEgress: [mailboxEgress.request.fields.length, mailboxEgress.result.http.fields.length],
+      ...(nativePrivacy ? { headlessWorkers, liveUpdates } : {}),
       ...(servicePreload ? { workerPreloadMessages: Object.fromEntries(
         Object.entries(workerPreloadMessages).map(([id, messages]) => [id, [...messages]])) } : {})
     }));

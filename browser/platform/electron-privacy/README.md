@@ -1,0 +1,23 @@
+# Windows 账号隐私内核原型
+
+此目录保存独立实验补丁。固定 Electron 45.4.1 提交 `deaded07eebdfe9a3737884933b1acbe65971f64`，其 DEPS 选择 Chromium 156.0.8078.100 提交 `46876a0c2df3492ed67a8846950ba6d37170b58c`。应用本目录补丁前，先执行 Electron 自带的源码同步及补丁钩子。正常的 Windows 应用构建仍使用项目已固定的预编译 Electron。[Electron DEPS](https://raw.githubusercontent.com/electron/electron/v45.4.1/DEPS) · [Windows 构建说明](https://www.electronjs.org/docs/latest/development/build-instructions-windows/)
+
+当前状态为固定版本补丁已完成并通过源码应用检查。Windows 自定义内核编译尚未开始，源码及依赖同步受阻，测试结果见 [路线图](../../../ROADMAP.md#独立-electron-原型进度)。
+
+## 策略路径
+
+Electron 在可信主进程创建每个持久账号 Session 时，将策略写入对应的 Chromium `BrowserContext`。浏览器启动渲染进程时提供初始策略。Chromium 选用已有渲染进程时会排除属于其他 `BrowserContext` 的进程。策略在 Blink 的原生值读取入口生效，涵盖同一进程中的文档和 Worker，保留基本提示及站点现有 Permissions Policy。原型只支持 Chromium 的多进程模式。
+
+切换设置时更新浏览器进程持有的策略，然后仅向同一个 `BrowserContext` 的现存进程发送更新。已启动的进程确认收到策略，后来启动的进程继承新策略。后续读取和配置确认之间的关系由合成测试验证。已交给脚本的值无法撤回。补丁关注脚本读取。HTTP 仍使用 0.8.5 的独立出口过滤，HTTP 自然协商的正对照仍单列。
+
+## 构建和测试
+
+使用独立的 `.prototype` 下源码 checkout。官方 `depot_tools` 拉取 Electron 固定提交及 DEPS。钩子完成后，从浏览器工作树根目录执行以下命令。补丁脚本要求两个源码基线都匹配，并在改动前核对两个补丁。脚本只构建实验用 Electron 二进制。
+
+```powershell
+pwsh -File browser/platform/electron-privacy/build.ps1 -Checkout .prototype/ep/source -DepotTools .prototype/ep/tools
+$electron = (Resolve-Path -LiteralPath '.prototype/ep/source/src/out/AccountPrivacy/electron.exe').Path
+node browser/tests/check-client-hint-runtime.mjs --native-privacy "--electron=$electron"
+```
+
+官方 Electron 可运行不加参数的合成测试。严格的原生模式必须收到原型二进制路径，缺少私有 Session 方法时退出失败。验收先覆盖账号 A/B 的首次读取、Worker 直接响应及缓存文档，再对已在运行的 Worker 切换设置、重启两次、在任何标签页打开前唤醒既有注册并核对读数。成功后再接入正式设置入口、验证现有资料格式及构建 Windows 候选包。发布候选前补充更新维护方式与退回官方 Electron 的回归。旧版的 Worker、Cookie 与缓存均应保留。

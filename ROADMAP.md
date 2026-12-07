@@ -237,7 +237,15 @@ TypeScript 与 98 项非浏览器回归通过，1 项按平台跳过。两种 Wi
 | 便携 | `release/windows/checks/0.8.5/portable/ClaudeBrowser.exe` | `2b5ea944503f09b73b2132b09c3fb4b5317c11072f89484aab594873f866a830` |
 | 安装 | `release/windows/checks/0.8.5/installer/ClaudeBrowser-Setup.exe` | `83082cd97fff5f42c48820dc1d9ba8904161d29af6c0e1fa703e951c1cd7a96e` |
 
-**Service Worker 内核原型，待确认。** 保持同一个 Electron 主窗口和现有账号分区。拟先在独立的 Windows Electron 构建中，为每个持久账号分区增加浏览器级策略，并在执行上下文创建时应用到已注册的 Service Worker、它直接生成的文档和后续子上下文。首个可查看的结果继续用现有夹具，要求标准模式三个原生字段均可读，限制模式均不可读，双向保存、两次冷启动和已有注册复测都通过。保留 Worker 监听、正常响应及缓存功能。随后复验隔离资料升级、邮箱和标签，并说明如何跟进上游 Electron 安全更新、重建 Windows 双包及回退到官方 Electron。若分区策略无法在保留 Windows 兼容性和安全更新的条件下落地，保留现行候选和实证范围。正式安装及公开发布继续按各自授权。[Electron Windows 原生构建要求](https://www.electronjs.org/docs/latest/development/build-instructions-windows/)
+**Service Worker 内核原型，已批准独立构建。** 保持同一个 Electron 主窗口和现有账号分区。拟先在独立的 Windows Electron 构建中，为每个持久账号分区增加浏览器级策略，并在执行上下文创建时应用到已注册的 Service Worker、它直接生成的文档和后续子上下文。首个可查看的结果继续用现有夹具，要求标准模式三个原生字段均可读，限制模式均不可读，双向保存、两次冷启动和已有注册复测都通过。保留 Worker 监听、正常响应及缓存功能。随后复验隔离资料升级、邮箱和标签，并说明如何跟进上游 Electron 安全更新、重建 Windows 双包及回退到官方 Electron。若分区策略无法在保留 Windows 兼容性和安全更新的条件下落地，保留现行候选和实证范围。正式安装及公开发布继续按各自授权。[Electron Windows 原生构建要求](https://www.electronjs.org/docs/latest/development/build-instructions-windows/)
+
+#### 独立 Electron 原型进度
+
+已固定 Electron 提交 `deaded07eebdfe9a3737884933b1acbe65971f64` 和 Chromium 提交 `46876a0c2df3492ed67a8846950ba6d37170b58c`。原型补丁从可信主进程的持久 `BrowserContext` 设置策略，在渲染进程启动时应用初值，并对同一上下文存活的渲染进程等待实时配置回执。Blink 的读取入口仍遵守站点 Permissions Policy。既有设置格式、共享邮箱分区和 HTTP 出口过滤沿用当前版本。源码、构建脚本和验收命令见 [内核原型](browser/platform/electron-privacy/README.md)。
+
+原型补丁在固定上游源码副本上通过应用检查。官方 Electron 的三轮对照确认 Worker 首次读取、直接合成页面和 Cache Storage 文档均可见三项，且原生验收模式会拒绝使用官方二进制误报。严格模式覆盖无标签页唤醒旧 Worker、同一 Worker 实时切换、两次冷启动、直接响应与缓存页面。原生运行及应用候选包仍须依赖实际 Windows 构建结果。
+
+2026-12-07 本机已具备 Visual Studio 2022 C++ Build Tools、Windows SDK 和可用 Python。官方 depot_tools 已获取，默认 vpython 的 CIPD 依赖下载停滞。复用现有 Python 后，`gclient sync` 仍在首个 `src/electron` 检出阶段超过五分钟无输出；独立 Git 浅检出的临时包为零字节，官方 Electron 固定版本源码归档经 135 秒传输约 3.2 MB 后以 curl 28 超时。实际内核编译尚未开始。下一步在能稳定同步 Chromium 源码及 CIPD 依赖的 Windows x64 环境恢复该 checkout，执行构建脚本及严格运行验收，再接入应用设置并检查升级和双包。TypeScript 和现有 98 项回归通过，1 项跳过；0.8.5 Windows 候选和本机 0.8.4 安装未因原型变化。
 
 ### 必须通过的验收
 
