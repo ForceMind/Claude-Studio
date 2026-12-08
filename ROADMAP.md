@@ -263,6 +263,8 @@ Windows 构建依赖清单已由官方工具从锁定 DEPS 生成，共 230 项�
 
 Chromium 尾段补齐了最后 29 个源码 blob。固定提交的 470,607 个唯一文件对象和 514,468 个可达 Git 对象均已离线核对，完整对象库通过连通性检查。Windows Rust 工具链的 416,611,108 字节与固定 SHA-256 487387d6c7cfec69b06d613eb0f68331a3b56b1081f73bc673a1b26299865379 匹配。ANGLE、Dawn、Perfetto 均已离线检出固定提交。ICU、FFmpeg、WebRTC 与 PDFium 均已离线检出固定提交。隔离构建目录通过现有已验证的 Git 对象直接写入工作树，避免为浅检出重复打包。另六项已完成固定 Gitlink 检出。字体、媒体和图形第二批 14 项均完成固定提交和可达对象校验，构建队列会在实际目录检出。Windows CPython、TypeScript、WebView2 和 WTL 的固定 CIPD 包已在隔离目录用相同共享缓存断网复装成功。Chromium 与 Electron 已在隔离构建目录完成固定版本检出。官方依赖同步已复用本地校验过的 Node 版本提交与 Perfetto 导航夹具。发现 gclient 对 Node 版本文字触发全量历史获取后，使用与原始注解标签指向相同的固定提交继续同步。gsutil 子进程清除 PYTHONHOME 后曾无法导入 encodings。隔离 Python 现已接上已有标准库和扩展模块，使用无 PYTHONHOME 及 -I -S 的进程分别验证启动和所用模块。后续同步停在 Chromium 的基准素材和独立文档依赖。隔离构建目录使用 Chromium 官方 small 开发配置，另排除 Canvas、帧率与 XR 基准素材及 Chromium 文档站点。官方 gclient 已在同步前核对 Windows 清单，确认上述排除生效，Chromium、Electron、Node、V8、Skia、Dawn、ICU、FFmpeg、WebRTC 和 DevTools 来源与版本保持固定。原生编译目标与项目的合成验收夹具继续使用原有配置。
 
+Breakpad 已通过官方镜像恢复到固定提交 868abe6f016cfeabfb7208681e89031ae667c336，离线连通性检查通过。原生队列复用已经验证的 Chromium 与 Electron 工作树，gclient 同步和 CIPD 安装已成功退出并进入官方构建钩子。实际构建目录中的 GN 2578、Clang 24、Chromium Rust、Windows 构建用 Node v24.12.0 与 Siso v1.6.3 均通过版本启动检查。Windows 原生二进制和运行验收仍待官方钩子及编译完成。
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |
