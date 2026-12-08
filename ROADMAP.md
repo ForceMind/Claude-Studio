@@ -275,6 +275,8 @@ Windows 重启中断了第一次全量编译。Ninja 的最后输出停在 11,68
 
 Blink 联合类型生成器随后在 269 字符的目标路径失败。扫描生成的 Ninja 文件发现已声明的输出路径最长为 280 字符。已为原 checkout 和原输出目录添加同一工作树内的短路径入口，输出路径统一缩短 30 个字符。原 Blink 命令复验生成了头文件与 C++ 文件。GN 使用短路径成功生成 36,345 个目标，Ninja 继续用同一输出目录增量编译。
 
+通过目录链接续编后，DevTools 的 esbuild 将源码导入路径解析为真实位置，原生成目录仍使用短路径，导致构建误报 CSS 文件缺失。已在隔离 DevTools checkout 中统一路径解析，原失败命令复验生成了 42,548 字节的 coverage.js。完整编译从短路径继续。隔离构建修补分别保存在 `local-chromium-windows-build.patch` 和 `local-devtools-build-path.patch`，两份文件均通过反向应用检查。
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |
