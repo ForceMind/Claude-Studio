@@ -265,6 +265,8 @@ Chromium 尾段补齐了最后 29 个源码 blob。固定提交的 470,607 个�
 
 Breakpad 已通过官方镜像恢复到固定提交 868abe6f016cfeabfb7208681e89031ae667c336，离线连通性检查通过。原生队列复用已经验证的 Chromium 与 Electron 工作树，gclient 同步和 CIPD 安装已成功退出并进入官方构建钩子。实际构建目录中的 GN 2578、Clang 24、Chromium Rust、Windows 构建用 Node v24.12.0 与 Siso v1.6.3 均通过版本启动检查。Windows 原生二进制和运行验收仍待官方钩子及编译完成。
 
+Windows SDK 10.0.28000.0 已通过隔离工具链预检。Electron 官方构建钩子全部退出成功。已分段下载微软的 SDK 公共包和 x86、x64 导入库，用 NuGet 下载端点提供的 SHA-512 校验三包，并验证 rc.exe、midl.exe 与从微软 SDK ISO 提取的 x64 调试 DLL 的签名。隔离 checkout 只为构建进程加载本机 MSVC 和独立 SDK。x86、x64 工具链均解析到同一固定 SDK，宿主 SDK 和注册表保持原状。已补齐官方 GN 需要的 Electron 标签引用文件，使用固定的 v45.4.1 标签生成编译图，GN 实际生成 36,345 个目标。后续以隔离目录内的 prototype-pipeline.json 和编译日志为准。待编译产生 Electron 二进制后，再执行原生严格合成验收、实验双包及旧资料迁移。 [微软 Windows SDK 下载](https://learn.microsoft.com/en-us/windows/apps/windows-sdk/downloads)
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |

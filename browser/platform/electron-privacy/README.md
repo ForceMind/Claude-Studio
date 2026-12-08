@@ -2,7 +2,7 @@
 
 此目录保存独立实验补丁。固定 Electron 45.4.1 提交 `deaded07eebdfe9a3737884933b1acbe65971f64`，其 DEPS 选择 Chromium 156.0.8078.100 提交 `46876a0c2df3492ed67a8846950ba6d37170b58c`。应用本目录补丁前，先执行 Electron 自带的源码同步及补丁钩子。正常的 Windows 应用构建仍使用项目已固定的预编译 Electron。[Electron DEPS](https://raw.githubusercontent.com/electron/electron/v45.4.1/DEPS) · [Windows 构建说明](https://www.electronjs.org/docs/latest/development/build-instructions-windows/)
 
-当前状态为固定版本补丁已完成并通过源码应用检查。Windows 自定义内核编译尚未开始，源码及依赖同步受阻，测试结果见 [路线图](../../../ROADMAP.md#独立-electron-原型进度)。
+固定版本的补丁已通过源码应用检查，官方源码同步和构建钩子已完成。Windows SDK 10.0.28000.0 的隔离工具链已通过预检，GN 成功生成编译图。原生运行、Windows 双包和旧资料迁移的状态见 [路线图](../../../ROADMAP.md#独立-electron-原型进度)。
 
 ## 策略路径
 
