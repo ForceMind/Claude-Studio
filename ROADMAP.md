@@ -1,5 +1,24 @@
 # Windows 同桌面双空间路线图
 
+## 长期账户归属与 NTFS 权限恢复实机验收（2026-12-08，方式 1）
+
+按用户确认的**方式 1（单次不重启系统、结束全量清理回滚）**，在 Windows 11 x64 构建 `26300.10075` 上执行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\studio-control-plane\test-real-ownership-and-acl.ps1`（源码见 `studio-control-plane/tests/RealOwnershipAndAclTests.cs`），直接调用产品真实 `PersistentAccountPair`、`WindowsPersistentAccountStore`、`SpaceAccountProvisioner`、`ProjectAclRecovery`、`RegistryAclReceipts` 与 `WindowsProjectAclTree` 完成 **10/10 实机通过并全量回滚**。本轮未写入 WFP 规则、未启动真实客户端、未触碰 `10810`/系统 DNS/网卡/TUN/`WindowsApps`/`C:\`/桌面 ACL/证书库/Sandboxie，亦未重新发包。
+
+- **长期账户归属实机（`ClaudeOwnLabA` / `ClaudeOwnLabB` + 外部对照 `ClaudeOwnExtC`）**：
+  - `realAccountCreateAndOwnershipRecord`：经 `PersistentAccountPair.Start` 实际调用 `NetUserAdd`、`NetUserGetInfo(23)`、`NetLocalGroupAddMembers(Users)` 与 `HKLM\SOFTWARE\ClaudeStudioSandbox\PersistentAccounts\<管理员 SID>` 写入并读回；核验两账户均仅属 `Users`（非 `Administrators`），经 `AcquireOwnedSeedToken` + `LoadOwnedProfile` + `ProfileDirectory` 取得真实标准令牌与隔离资料目录，保存 DPAPI `vault.dat` 并写入合成会话文件；
+  - `realAccountReuseAndProfilePreserved`：卸载配置文件句柄并关闭令牌后二次调用 `Start`，确认从 DPAPI 密钥库与 `HKLM` 记录直接复用原 SID（未重建、未改密），再次加载资料后两边合成会话文件 SHA-256 逐位一致；
+  - `realAccountNegativeGuardsPreserveExternal`：在 `HKLM` 为空时预先存在外部普通账户 `ClaudeOwnExtC`，实测拒绝认领（`已有同名账户缺少产品创建记录，已保留`）且保留该账户与空 `HKLM`；改名组合、旧版密钥库（`OwnershipVersion=0`）与互换密钥库均被拒；
+  - `realUninstallBySidAndProfileGone`：卸载配置文件后执行产品 `PersistentAccountPair.Uninstall`（实测 `SamConnect`/`SamOpenDomain`/`SamOpenUser(DELETE, rid)`/`DeleteProfileW(sid)`/`SamDeleteUser`）并删除密钥库，独立核验两账户已从 SAM 移除、`C:\Users\ClaudeOwnLabA/B` 目录与 `ProfileList\<SID>` 键均消失、`HKLM` 槽位清空。
+- **临时 NTFS 目录权限备份、双账户隔离、崩溃恢复与精确还原（`C:\ProgramData\ClaudeStudioAclRealLab-<RunId>\`）**：
+  - `realNtfsStage1DualUserEnforcement`：挂载 A 写 / B 只读后，`HKLM\SOFTWARE\ClaudeStudioSandbox\ProjectAcl\<管理员 SID>` 落盘并校验全部 5 项基线（含显式保护子目录 `protected\`）；经 `ImpersonateLoggedOnUser` 实测 **A 令牌** 可改写既有文件并在 `src\` 新建 `new-by-a.txt`，**B 令牌** 可读既有与受保护文件但覆写与新建均返回 OS `UnauthorizedAccessException`；
+  - `realNtfsStage2HandoffEnforcement`：交接为 B 写 / A 只读后，实测 **B 令牌** 可改写并新建 `new-by-b.txt`，**A 令牌** 可读但覆写与新建均返回 OS `UnauthorizedAccessException`；
+  - `realNtfsNegativeGuards`：含真实 NTFS Junction 目录被 `WindowsProjectAclTree` 拒绝（`项目包含重解析点或硬链接`）；外部修改 `protected\keep.txt` DACL 时 `Restore` 报错并保留 `HKLM` 恢复记录；
+  - `realNtfsCrashCheckpointRecovery`：在真实 NTFS 卷上构造 `NeedsRecovery = true` 且仅写完根目录的部分写入中断态，重开 `ProjectAclRecovery.RestoreAll()` 自动恢复并清空检查点；
+  - `realNtfsExactRestoreAndNewFileInheritance`：末次卸载恢复后，根目录、普通子目录、受保护子目录（保持 `D:P` 保护标志）及全部既有文件的实读 SDDL 与首次挂载前**差异数为 `0`**；`new-by-a.txt` / `new-by-b.txt` 经 `CreatePrivateObjectSecurityEx` 去除受管标记（`S-1-0-0` / `S-1-3-4` / `S-1-15-2-1` 均清除）并继承原父目录权限，`HKLM` 记录归零。
+- **宿主对照与全量清理**：`desktopUnchanged = true`、`cRootAclUnchanged = true`、`winAppsAclUnchanged = true`、`fullRollbackClean = true`（`cleanup.errors = []`，3 个临时账户、`C:\ProgramData\ClaudeStudioAclRealLab-*`、`vault.dat`、空的 `%LOCALAPPDATA%\ClaudeStudioControlPlane` 与 `HKLM\SOFTWARE\ClaudeStudioSandbox` 分支均已清除）。本机原始报告为 `.prototype/mock-results/windows-real-ownership-ntfs-acl-c631085648664d27.json`，SHA-256 为 `BEC21CB5BA919964F6F337C311A1EEA73288CEDA3CC369CCBCA5E1F68DD57D92`。
+
+**证据边界与接手。** 本轮已补齐长期账户归属与 NTFS 权限恢复的 Windows 实机系统调用证据（同次启动内卸载重加载复用）；**跨 Windows 系统重启**的长期账户复用（方式 2）及新版 `1f98889` 协议级代理探测的实机 PSEC/WFP 联调尚未运行。后续按计划进入经用户授权的真实客户端与真实认证验收，或先补测跨重启/WFP 联调后再统一构建新日期版自签安装包并同步官网。
+
 ## 代理协议级健康探测（2026-12-08）
 
 从 `5601aab` 接续，仅在沙盒工作树推进产品内的代理协议级健康探测与合成 N3 故障矩阵回归。本轮使用独立临时 IPv4 回环端口、内存临时自签证书（不写系统证书库）和合成双空间，不启动真实客户端、不触碰 `10810`/WFP/ACL/系统 DNS/网卡/TUN、不重新发包或部署官网。

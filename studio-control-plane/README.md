@@ -14,7 +14,7 @@
 
 第一次启动请选择两个未被使用的本地账户名。控制台在管理员可写的 HKLM 软件分支按管理者 SID 记录两个空间的名称和实际账户 SID，密码仍保存在当前 Windows 用户的 DPAPI 密钥库。复用或卸载时先校验两个空间。已有同名外部账户、同名重建的账户、旧版无创建记录的账户和不匹配的密钥库均保留原状。保留旧账户和密钥库，确需迁移时单独核实原始归属；请勿删除密钥库来消除提示。
 
-本轮覆盖合成身份与预览回归。工作树的长期模式实际建户、加载资料和按 SID 卸载仍待单独批准的 Windows 实机验收。
+本分支已通过合成身份回归与方式 1（不重启）Windows 11 实机验收（真实 `NetUserAdd`/`HKLM` 归属/DPAPI 复用/按 SID 卸载与临时 NTFS 目录读写隔离/崩溃检查点恢复/精确还原，见 `test-real-ownership-and-acl.ps1` 与路线图）。跨 Windows 系统重启复用仍待方式 2 实测。
 
 ### 项目目录权限与恢复
 
@@ -54,6 +54,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-phase5-control-pl
 
 # 运行双空间代理协议级健康探测与 N3 故障矩阵合成回归（含宿主 DNS/旧连接/新连接对照）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-proxy-health.ps1
+
+# 运行方式 1 长期账户归属与临时 NTFS 权限恢复实机验收（需 UAC，结束自动全量清理）
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-real-ownership-and-acl.ps1
 
 # 运行 Phase 10 纯 C# 独立控制台直驱真实官方 Claude Desktop + 全量回滚实机验收
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-phase10-standalone-app.ps1
