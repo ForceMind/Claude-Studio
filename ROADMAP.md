@@ -273,6 +273,8 @@ Windows 重启中断了第一次全量编译。Ninja 的最后输出停在 11,68
 
 续编期间，Rust 过程宏构建的 Windows 临时路径达到 262 字符并失败。隔离 Chromium checkout 的 `build/action_helpers.py` 现在会在这一条件下缩短临时文件名，同时保留输出文件扩展名。原 Ninja 命令复验退出成功，生成 2,272,256 字节的 `forward_declare_proc_macros.dll` 和非空的编译参数 JSON。该调整属于本机隔离工具链准备，证据保存在 `rust-long-path-repro.stdout.log`，后续已用原输出目录继续编译。
 
+Blink 联合类型生成器随后在 269 字符的目标路径失败。扫描生成的 Ninja 文件发现已声明的输出路径最长为 280 字符。已为原 checkout 和原输出目录添加同一工作树内的短路径入口，输出路径统一缩短 30 个字符。原 Blink 命令复验生成了头文件与 C++ 文件。GN 使用短路径成功生成 36,345 个目标，Ninja 继续用同一输出目录增量编译。
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |

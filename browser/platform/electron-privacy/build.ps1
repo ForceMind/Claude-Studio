@@ -2,7 +2,9 @@ param(
   [Parameter(Mandatory)]
   [string] $Checkout,
   [Parameter(Mandatory)]
-  [string] $DepotTools
+  [string] $DepotTools,
+  [ValidatePattern('^[a-zA-Z0-9_-]+$')]
+  [string] $OutputName = 'AccountPrivacy'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,8 +53,11 @@ foreach ($item in $pending) {
 $env:Path = $toolPath + ';' + $env:Path
 $env:DEPOT_TOOLS_WIN_TOOLCHAIN = '0'
 $env:DEPOT_TOOLS_UPDATE = '0'
-$out = Join-Path $chromium 'out/AccountPrivacy'
-New-Item -Path $out -ItemType Directory -Force | Out-Null
+$outArg = "out/$OutputName"
+$out = Join-Path $chromium $outArg
+if (!(Test-Path -LiteralPath $out -PathType Container)) {
+  New-Item -Path $out -ItemType Directory | Out-Null
+}
 $argsPath = Join-Path $out 'args.gn'
 @'
 import("//electron/build/args/testing.gn")
@@ -61,8 +66,8 @@ symbol_level = 0
 '@ | Set-Content -LiteralPath $argsPath -Encoding utf8NoBOM
 Push-Location -LiteralPath $chromium
 try {
-  gn.bat gen out/AccountPrivacy
-  autoninja.bat -C out/AccountPrivacy electron
+  gn.bat gen $outArg
+  autoninja.bat -C $outArg electron
 } finally {
   Pop-Location
 }

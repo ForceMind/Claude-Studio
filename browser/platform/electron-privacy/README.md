@@ -20,6 +20,8 @@ $electron = (Resolve-Path -LiteralPath '.prototype/ep/source/src/out/AccountPriv
 node browser/tests/check-client-hint-runtime.mjs --native-privacy "--electron=$electron"
 ```
 
+Windows 上可以通过 `-OutputName` 指定 `out` 下的短目录名，默认值为 `AccountPrivacy`。本次构建通过 `.prototype` 中的目录链接缩短源码位置和输出位置。链接指向同一份隔离源码和原输出目录，保留已有编译缓存。短路径复验记录见 [路线图](../../../ROADMAP.md#独立-electron-原型进度)。
+
 官方 Electron 可运行不加参数的合成测试。严格的原生模式必须收到原型二进制路径，缺少私有 Session 方法时退出失败。验收先覆盖账号 A/B 的首次读取、Worker 直接响应及缓存文档，再对已在运行的 Worker 切换设置、重启两次、在任何标签页打开前唤醒既有注册并核对读数。应用壳现在能在首次创建账号会话时提供原生选项，并在设置落盘后等待该账号的回执。已配置账号的原生回执失败时先断开该账号，既有账号资料仍可恢复。保持官方 Electron 时，应用自动沿用原有响应策略和 HTTP 过滤。旧版的 Worker、Cookie 与缓存均应保留。
 
 ## Windows 检查包和旧资料
