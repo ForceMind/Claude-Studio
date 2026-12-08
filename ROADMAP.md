@@ -277,6 +277,8 @@ Blink 联合类型生成器随后在 269 字符的目标路径失败。扫描生
 
 通过目录链接续编后，DevTools 的 esbuild 将源码导入路径解析为真实位置，原生成目录仍使用短路径，导致构建误报 CSS 文件缺失。已在隔离 DevTools checkout 中统一路径解析，原失败命令复验生成了 42,548 字节的 coverage.js。完整编译从短路径继续。隔离构建修补分别保存在 `local-chromium-windows-build.patch` 和 `local-devtools-build-path.patch`，两份文件均通过反向应用检查。
 
+短路径续编时，TypeScript 编译器返回的真实路径与 GN 工作目录的短路径混用，Chromium 依赖校验误报了已存在的标准声明文件。隔离构建修补已统一路径比较。原 Autofill WebUI 构建命令复验生成了 JavaScript 和清单。正反对照确认已声明依赖被接受，未声明依赖继续被拒绝。修补已纳入本地 `local-chromium-windows-build.patch`，并沿用现有缓存继续四核编译。
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |
