@@ -1,5 +1,14 @@
 # Windows 同桌面双空间路线图
 
+## 2026.12.08 日期版自签安装候选（本机构建验包）
+
+从干净提交 `8ace3b64d5e21964e288c1a3e857e3590a7c3a52`（已含 `1f98889` 代理协议级健康探测与 `8ace3b6` 长期账户归属及 NTFS 权限恢复实机证据）构建日期版候选 `2026.12.08`（PE 版本 `2026.12.8.1`），并沿用本机现有个人自签证书 `CN=ForceMind Claude Studio Sandbox`（SHA-256 `1E6B221EB67CC0050DE1A9A5FC8E768469FE1F946E97BFD065335B9D8A08F77B`，未修改 Windows 信任库）完成 RFC 3161 时间戳自签名与全项验包。本机产物与 JSON 验包报告保存在原工作区 `.prototype/sandbox-installers/2026.12.08/`，本轮未部署官网、未替换线上 `2026.12.04` 下载链接，亦未执行新安装器。
+
+- **未签名基线包**：`ClaudeStudioSandbox-2026.12.08-windows-x64-Setup.exe`，`235,952` 字节，SHA-256 `86C6C60AD407EF0FAB6EDABDCA4AE63F910F20B79D1BB92ACA02089B20B1449A`；6 个 x64 程序与 `LICENSE.txt` 共 7 项载荷解包哈希逐件一致（其中 `ClaudeStudioControlPlane.exe` `300,032` 字节，SHA-256 `8F6066A2F1D47A878DFCE48C56095188DE1E4586D8981FF56190F0E45BF33158`），解包目录非提权预览自测 **13/13 通过**（含 `packagedSyntheticPreviewIsLocal = true`）。
+- **自签时间戳副本**：`ClaudeStudioSandbox-2026.12.08-windows-x64-Setup-self-signed.exe`，`243,864` 字节，SHA-256 `BDA02681FE4F484717484F2CDCDA69438544BA9E3D779C99D45AFFE8D38441DB`，Authenticode PE 映像摘要 `766D127A44350D90B06F8D7BB5AFCF0E91CF8C9045ACB1364658E49E8F178D4A` 与原包一致（`imageDigestComparedWithOriginal = true`）。`signedCmsVerified = true`，DigiCert RFC 3161 时间戳（`2026-12-08T10:25:19.0000000Z`，`CN=DigiCert SHA256 RSA4096 Timestamp Responder 2026 1`）印记与系统信任链均通过（`timestampImprintVerified = true`、`timestampTrustChainVerified = true`），1 字节篡改对照返回 `HashMismatch`（`tamperRejected = true`），签后解包 7 项载荷逐件哈希一致（`verifiedPayloadFiles = 7`），Windows 默认信任状态维持预期 `UnknownError`。
+
+**接手。** 本机已产出并验包通过的 `2026.12.08` 自签安装候选待用户决定是否执行安装/卸载冒烟，以及是否同步更新 `website/` 并部署到 Cloudflare Pages；新包仍尚未经过经授权的真实客户端与真实认证最后一公里验收。
+
 ## 长期账户归属与 NTFS 权限恢复实机验收（2026-12-08，方式 1）
 
 按用户确认的**方式 1（单次不重启系统、结束全量清理回滚）**，在 Windows 11 x64 构建 `26300.10075` 上执行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\studio-control-plane\test-real-ownership-and-acl.ps1`（源码见 `studio-control-plane/tests/RealOwnershipAndAclTests.cs`），直接调用产品真实 `PersistentAccountPair`、`WindowsPersistentAccountStore`、`SpaceAccountProvisioner`、`ProjectAclRecovery`、`RegistryAclReceipts` 与 `WindowsProjectAclTree` 完成 **10/10 实机通过并全量回滚**。本轮未写入 WFP 规则、未启动真实客户端、未触碰 `10810`/系统 DNS/网卡/TUN/`WindowsApps`/`C:\`/桌面 ACL/证书库/Sandboxie，亦未重新发包。
