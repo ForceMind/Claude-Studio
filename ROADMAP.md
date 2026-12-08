@@ -267,6 +267,8 @@ Breakpad 已通过官方镜像恢复到固定提交 868abe6f016cfeabfb7208681e89
 
 Windows SDK 10.0.28000.0 已通过隔离工具链预检。Electron 官方构建钩子全部退出成功。已分段下载微软的 SDK 公共包和 x86、x64 导入库，用 NuGet 下载端点提供的 SHA-512 校验三包，并验证 rc.exe、midl.exe 与从微软 SDK ISO 提取的 x64 调试 DLL 的签名。隔离 checkout 只为构建进程加载本机 MSVC 和独立 SDK。x86、x64 工具链均解析到同一固定 SDK，宿主 SDK 和注册表保持原状。已补齐官方 GN 需要的 Electron 标签引用文件，使用固定的 v45.4.1 标签生成编译图，GN 实际生成 36,345 个目标。后续以隔离目录内的 prototype-pipeline.json 和编译日志为准。待编译产生 Electron 二进制后，再执行原生严格合成验收、实验双包及旧资料迁移。 [微软 Windows SDK 下载](https://learn.microsoft.com/en-us/windows/apps/windows-sdk/downloads)
 
+Ninja 已开始实际编译。针对 `atldef.h` 缺失，使用本机 Visual Studio 清单中的 ATL 14.44.35208 头文件和 x86、x64 库，核对 VSIX 的 SHA-256 后解到隔离目录，原失败的 `atl_throw.cc` 已产出对象文件。针对 Chromium 的 WebUI ESLint 构建误用外层 Node 类型的问题，按 Chromium 锁文件补回 `undici-types` 7.18.2 的 43 个声明文件，其原失败目标已单独通过依赖校验。当前编译限制为 4 个逻辑处理器，并设置低于正常的进程优先级，后续重试限制为 4 个 Ninja 作业。已有 GitHub Actions 负责 macOS 和 Android。标准 GitHub Windows runner 的磁盘规格为 14 GB，低于 Chromium 官方要求的 100 GB 可用空间。Windows 原生编译阶段继续使用已验证的隔离工具链。 [现有 Actions](https://github.com/ForceMind/Claude-Studio/actions/runs/45338625613) · [GitHub runner 规格](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) · [Chromium Windows 构建要求](https://github.com/chromium/chromium/blob/main/docs/windows_build_instructions.md)
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |
