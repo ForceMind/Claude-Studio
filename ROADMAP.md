@@ -281,6 +281,8 @@ Blink 联合类型生成器随后在 269 字符的目标路径失败。扫描生
 
 Electron 构建自身的类型检查随后同时加载了本地生成和上层应用依赖中两份相同的 Electron 声明。隔离 Electron 的构建配置已将这组模块名指向该 checkout 生成的声明。原命令复验通过，编译器的文件列表确认只加载一份 Electron 声明，主进程和渲染进程两个原构建目标也成功生成 JS 包。修补已保存为 `local-electron-build-types.patch`，完整构建继续使用原缓存与四核限制。
 
+Chromium 渲染器编译时，内联的虚函数方法体触发了 Chromium 风格检查。现在将该方法体定义在 `.cc`，保留原有的线程安全读取。原始 Clang 命令分别复验成功，生成 `render_frame_impl.obj`、`render_thread_impl.obj` 和 `renderer_blink_platform_impl.obj`。修复已纳入项目 Chromium 补丁，并从同一输出缓存继续四核编译。
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |

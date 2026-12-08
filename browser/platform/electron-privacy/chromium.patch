@@ -62,8 +62,23 @@ index dc01f2b..5e0eb65 100644
    // To determine whether a document is allowed to get high-entropy
    // client hints returned by navigator.userAgentData.getHighEntropyValues(),
    // we need to check the "ch-ua-high-entropy-values" policy:
+diff --git a/content/renderer/renderer_blink_platform_impl.cc b/content/renderer/renderer_blink_platform_impl.cc
+index 76defb3..88fd383 100644
+--- a/content/renderer/renderer_blink_platform_impl.cc
++++ b/content/renderer/renderer_blink_platform_impl.cc
+@@ -361,6 +361,10 @@ blink::UserAgentMetadata RendererBlinkPlatformImpl::UserAgentMetadata() {
+   return render_thread->GetUserAgentMetadata();
+ }
+ 
++bool RendererBlinkPlatformImpl::RestrictsHighEntropyUserAgentHints() const {
++  return restrict_high_entropy_user_agent_hints_.load();
++}
++
+ bool RendererBlinkPlatformImpl::IsRedirectSafe(
+     const GURL& from_url,
+     const GURL& to_url,
 diff --git a/content/renderer/renderer_blink_platform_impl.h b/content/renderer/renderer_blink_platform_impl.h
-index 2266ee8..9c7430d 100644
+index 1a21b97..92695ed 100644
 --- a/content/renderer/renderer_blink_platform_impl.h
 +++ b/content/renderer/renderer_blink_platform_impl.h
 @@ -8,6 +8,7 @@
@@ -74,14 +89,12 @@ index 2266ee8..9c7430d 100644
  #include <memory>
  #include <optional>
  #include <string>
-@@ -91,6 +92,14 @@ class CONTENT_EXPORT RendererBlinkPlatformImpl : public BlinkPlatformImpl {
+@@ -91,6 +92,12 @@ class CONTENT_EXPORT RendererBlinkPlatformImpl : public BlinkPlatformImpl {
                                    uint64_t salt) override;
    blink::WebString UserAgent() override;
    blink::UserAgentMetadata UserAgentMetadata() override;
 +
-+  bool RestrictsHighEntropyUserAgentHints() const override {
-+    return restrict_high_entropy_user_agent_hints_.load();
-+  }
++  bool RestrictsHighEntropyUserAgentHints() const override;
 +
 +  void SetRestrictHighEntropyUserAgentHints(bool restricted) {
 +    restrict_high_entropy_user_agent_hints_.store(restricted);
@@ -89,7 +102,7 @@ index 2266ee8..9c7430d 100644
    bool IsRedirectSafe(
        const GURL& from_url,
        const GURL& to_url,
-@@ -281,6 +290,9 @@ class CONTENT_EXPORT RendererBlinkPlatformImpl : public BlinkPlatformImpl {
+@@ -284,6 +291,9 @@ class CONTENT_EXPORT RendererBlinkPlatformImpl : public BlinkPlatformImpl {
    }
  
   private:
