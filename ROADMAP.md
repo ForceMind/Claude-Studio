@@ -271,6 +271,8 @@ Ninja 已开始实际编译。针对 `atldef.h` 缺失，使用本机 Visual Stu
 
 Windows 重启中断了第一次全量编译。Ninja 的最后输出停在 11,687 个任务，系统关机事件和该次退出处于同一秒。重启后沿用同一个输出目录，单独复验此前失败的 network_anonymization_key Mojom 生成和 auth.mojom C++ 编译，两个目标均成功并产出文件。随后自动增量续编，实测进程限制为 4 个逻辑处理器且优先级低于正常。当前验收仍以续编生成的 Electron 二进制为准。
 
+续编期间，Rust 过程宏构建的 Windows 临时路径达到 262 字符并失败。隔离 Chromium checkout 的 `build/action_helpers.py` 现在会在这一条件下缩短临时文件名，同时保留输出文件扩展名。原 Ninja 命令复验退出成功，生成 2,272,256 字节的 `forward_declare_proc_macros.dll` 和非空的编译参数 JSON。该调整属于本机隔离工具链准备，证据保存在 `rust-long-path-repro.stdout.log`，后续已用原输出目录继续编译。
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |
