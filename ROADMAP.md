@@ -1,5 +1,20 @@
 # Windows 同桌面双空间路线图
 
+## 跨 Windows 系统重启长期账户复用实机验收（2026-12-08，方式 2）
+
+按用户确认的**方式 2（跨真实 Windows 系统重启验证长期账户复用并全量回滚）**，在 Windows 11 x64 构建 `26300.10075` 上分两阶段运行 `studio-control-plane/test-real-cross-reboot.ps1`（源码见 `studio-control-plane/tests/CrossRebootOwnershipTests.cs`），直接调用产品真实 `PersistentAccountPair`、`WindowsPersistentAccountStore` 与 `SpaceAccountProvisioner`，完成 **5/5 实机通过并 100% 清理回滚**。本轮使用合成空间标记文件，未启动真实官方客户端、未触碰 `10810`/WFP/系统 DNS/网卡/TUN/`WindowsApps`/`C:\`/桌面 ACL/证书库/Sandboxie，亦未重新发包或部署官网。
+
+- **阶段 1（重启前准备）**：执行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\studio-control-plane\test-real-cross-reboot.ps1 -Stage Prepare`（Run ID `53cd25fc2caf433e`），经 `PersistentAccountPair.Start` 创建受管标准账户 `ClaudeRebootLabA` / `ClaudeRebootLabB`、登记 `HKLM\SOFTWARE\ClaudeStudioSandbox\PersistentAccounts\<管理员 SID>`、保存当前用户 DPAPI `vault.dat`，加载两份真实用户配置并各自写入独立合成标记文件 `AppData\Local\ClaudeStudioSpace\cross-reboot-marker.txt`，卸载配置句柄后记录重启前系统开机时间 `2026-12-08T07:04:18.5000000Z`。
+- **阶段 2（真实 Windows 重启后校验与卸载清理）**：宿主机完成真实重启后，执行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\studio-control-plane\test-real-cross-reboot.ps1 -Stage VerifyAndClean`，5 项校验全通过（`outcome = passed-real-cross-reboot-account-reuse`）：
+  - `actualWindowsRebootConfirmed = true`：系统开机时间由 `2026-12-08T07:04:18.5000000Z` 推进至 `2026-12-08T10:57:17.5000000Z`，确认为真实跨系统重启；
+  - `postRebootHklmAndDpapiVaultIntact = true`：重启后 `HKLM` 账户归属记录与 DPAPI 密钥库均完好，二次调用 `PersistentAccountPair.Start` 精确复用两账户原 SID（未重建、未改密）；
+  - `postRebootTokenLoginAndProfilesBitIdentical = true`：重启后凭 DPAPI 解密口令经 `AcquireOwnedSeedToken` + `LoadOwnedProfile` 登录两个仅属 `Users`（非 `Administrators`）的真实标准令牌，两空间用户目录一致且两份合成标记文件 SHA-256 均与重启前逐字节一致；
+  - `postRebootUninstallBySidClean = true`：卸载配置文件句柄后调用产品 `PersistentAccountPair.Uninstall` + `DeleteVault`，独立核验两账户已从 SAM 移除、两用户配置目录与 `ProfileList\<SID>` 键均消失、`HKLM` 槽位清空、`vault.dat` 删除；
+  - `fullRollbackClean = true`：`cleanup.errors = []`，重启后独立复核确认本机 `Claude*` 本地账户数为 `0`、`HKLM\SOFTWARE\ClaudeStudioSandbox` 与 `%LOCALAPPDATA%\ClaudeStudioControlPlane` 均不存在、临时状态文件已自动清除、`SbieSvc` 维持 `Stopped/Disabled`。
+- **本机报告**：`.prototype/mock-results/windows-real-cross-reboot-reuse-e7cbc9c8a0b64964.json`，SHA-256 为 `87D12A5AE722BB454F288E7B0BC639EBA0E950B3A1B9FA00871F04973433C676`。
+
+**证据边界与接手。** 截至本轮，长期账户归属（新建、同启动复用、跨 Windows 重启复用、防误删外部账户、按 SID/RID 卸载清理）与临时 NTFS 目录权限恢复的 Windows 实机系统调用证据已补齐；但跨重启实测仍使用合成标记文件，尚未覆盖真实官方客户端的真实账户登录态跨重启。下一步按用户决策顺序推进：（1）是否对已验包的 `2026.12.08` 自签安装候选执行安装/卸载冒烟并同步更新官网与 Cloudflare Pages；（2）补测新版 `1f98889` 协议级代理探测与真实 WFP/PSEC 的联调；（3）在用户另行批准具体场景后开展真实官方客户端双账户登录、聊天、Code Local 写回与原生 MSIX 激活验收。
+
 ## 2026.12.08 日期版自签安装候选（本机构建验包）
 
 从干净提交 `8ace3b64d5e21964e288c1a3e857e3590a7c3a52`（已含 `1f98889` 代理协议级健康探测与 `8ace3b6` 长期账户归属及 NTFS 权限恢复实机证据）构建日期版候选 `2026.12.08`（PE 版本 `2026.12.8.1`），并沿用本机现有个人自签证书 `CN=ForceMind Claude Studio Sandbox`（SHA-256 `1E6B221EB67CC0050DE1A9A5FC8E768469FE1F946E97BFD065335B9D8A08F77B`，未修改 Windows 信任库）完成 RFC 3161 时间戳自签名与全项验包。本机产物与 JSON 验包报告保存在原工作区 `.prototype/sandbox-installers/2026.12.08/`，本轮未部署官网、未替换线上 `2026.12.04` 下载链接，亦未执行新安装器。
