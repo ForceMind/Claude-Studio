@@ -29,6 +29,8 @@ namespace ClaudeStudio.ControlPlane {
         bool liveForwardUpstream = false;
         string customClaudeExePath = "";
         bool upstreamHealthy = false;
+        UpstreamHealthProbeConfig healthProbeConfig;
+        UpstreamProbeResult lastUpstreamProbe = new UpstreamProbeResult { Ok = false, Mode = "uninitialized", Reason = "not-probed" };
         bool hostContinuous = true;
         string modeLabel = "安全预览模式 (未提权)";
         LiveSessionMode sessionMode = LiveSessionMode.PreviewOnly;
@@ -53,7 +55,14 @@ namespace ClaudeStudio.ControlPlane {
         public string UpstreamHost { get { return upstreamHost; } }
         public int UpstreamPort { get { return upstreamPort; } }
         public bool UpstreamHealthy { get { return upstreamHealthy; } }
+        public UpstreamProbeResult LastUpstreamProbe { get { lock (gate) return lastUpstreamProbe; } }
         public bool HostContinuous { get { return hostContinuous; } }
+
+        public void ConfigureHealthProbe(UpstreamHealthProbeConfig config) {
+            lock (gate) healthProbeConfig = config;
+            var relayBk = liveBackend as IEmbeddedRelayBackend;
+            if (relayBk != null) relayBk.Relay.ConfigureHealthProbe(config);
+        }
 
         public StudioEngine(ISpaceRuntimeBackend backend = null, LiveSessionMode mode = LiveSessionMode.PreviewOnly) {
             liveBackend = backend;
@@ -63,9 +72,9 @@ namespace ClaudeStudio.ControlPlane {
                 else if (mode == LiveSessionMode.PersistentDaily) modeLabel = "长期双空间实机模式 (资料持久化)";
                 else modeLabel = liveBackend.BackendModeLabel;
             }
-            var realBk = liveBackend as RealDesktopPsecBackend;
-            if (realBk != null) {
-                realBk.AutomaticFaultCutoff += OnBackendAutomaticFaultCutoff;
+            var relayBk = liveBackend as IEmbeddedRelayBackend;
+            if (relayBk != null) {
+                relayBk.AutomaticFaultCutoff += OnBackendAutomaticFaultCutoff;
             }
             configs[SpaceId.A] = new SpaceProfileConfig {
                 Id = SpaceId.A,
@@ -187,8 +196,10 @@ namespace ClaudeStudio.ControlPlane {
                     st.LastTransitionUtc = DateTime.UtcNow.ToString("o");
                     st.LastNote = "Auto-cutoff (" + reason + "): dynamic E revoked & embedded entry halted; 4 Static BLOCK intact";
                 }
-                if (string.Equals(reason, "upstream-unhealthy", StringComparison.OrdinalIgnoreCase)) {
+                if (reason != null && reason.StartsWith("upstream-unhealthy", StringComparison.OrdinalIgnoreCase)) {
                     upstreamHealthy = false;
+                    var relayBk = liveBackend as IEmbeddedRelayBackend;
+                    if (relayBk != null) lastUpstreamProbe = relayBk.Relay.LastProbeResult;
                 }
             }
             AddAudit("AUTO_CUTOFF", id.ToString(), "Watchdog auto-cutoff triggered: " + reason);
@@ -196,8 +207,8 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         public ProxySpaceStats GetEmbeddedProxyStats(SpaceId id) {
-            var realBk = liveBackend as RealDesktopPsecBackend;
-            return realBk != null ? realBk.Relay.GetStats(id) : null;
+            var relayBk = liveBackend as IEmbeddedRelayBackend;
+            return relayBk != null ? relayBk.Relay.GetStats(id) : null;
         }
 
         public bool DeliverOAuthCallback(SpaceId id, string rawCallbackUrl, out int dispatchedPid, out string message) {
@@ -373,9 +384,9 @@ namespace ClaudeStudio.ControlPlane {
                 upstreamPort = port;
                 liveForwardUpstream = liveForwardToUpstream;
             }
-            var realBk = liveBackend as RealDesktopPsecBackend;
-            if (realBk != null) {
-                realBk.Relay.ConfigureUpstream(upstreamHost, upstreamPort, !liveForwardToUpstream);
+            var relayBk = liveBackend as IEmbeddedRelayBackend;
+            if (relayBk != null) {
+                relayBk.Relay.ConfigureUpstream(upstreamHost, upstreamPort, !liveForwardToUpstream);
             }
             AddAudit("UPSTREAM", "GLOBAL", string.Format("Configured upstream endpoint {0}:{1} (mode={2})",
                 upstreamHost, upstreamPort, liveForwardToUpstream ? "LIVE_FORWARD" : "ZERO_EGRESS_TEST"));
@@ -385,37 +396,49 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         public bool ProbeUpstreamHealth() {
-            string host; int port;
-            lock (gate) { host = upstreamHost; port = upstreamPort; }
-            bool ok = false;
-            if (port > 0 && port != ReservedHostProxyPort) {
-                try {
-                    using (var tcp = new TcpClient()) {
-                        var ar = tcp.BeginConnect(host, port, null, null);
-                        if (ar.AsyncWaitHandle.WaitOne(700)) {
-                            tcp.EndConnect(ar);
-                            ok = true;
-                        }
-                    }
-                } catch { ok = false; }
+            var relayBk = liveBackend as IEmbeddedRelayBackend;
+            UpstreamProbeResult res;
+            if (relayBk != null) {
+                res = relayBk.Relay.ProbeUpstreamDetailed();
+            } else {
+                string host; int port; bool liveFwd; UpstreamHealthProbeConfig cfg;
+                lock (gate) { host = upstreamHost; port = upstreamPort; liveFwd = liveForwardUpstream; cfg = healthProbeConfig; }
+                if (cfg != null) {
+                    res = UpstreamProtocolProbe.ProbeProtocol(host, port, cfg);
+                } else if (liveFwd) {
+                    res = UpstreamProtocolProbe.ProbeProtocol(host, port, UpstreamHealthProbeConfig.CreateDefaultLiveHttps());
+                } else {
+                    res = UpstreamProtocolProbe.ProbeZeroEgressTcp(host, port, 700);
+                }
             }
+
+            bool ok = res.Ok;
             bool dropped = false;
+            var toRevokeLive = new List<SpaceId>();
             lock (gate) {
                 dropped = upstreamHealthy && !ok;
                 upstreamHealthy = ok;
+                lastUpstreamProbe = res;
                 if (!ok) {
-                    // Fail-Closed: automatically revoke active dynamic exceptions if upstream is unreachable!
+                    // Fail-Closed: automatically revoke active dynamic exceptions if upstream fails protocol probe!
                     foreach (SpaceId id in new[] { SpaceId.A, SpaceId.B }) {
                         if (states[id].State == SpaceNetworkState.ProxyOnline) {
+                            if (liveBackend != null) {
+                                toRevokeLive.Add(id);
+                            }
                             states[id].DynamicExceptionOpen = false;
+                            states[id].ProxyOwnerPid = 0;
                             states[id].State = SpaceNetworkState.FaultCutoff;
                             states[id].LastTransitionUtc = DateTime.UtcNow.ToString("o");
-                            states[id].LastNote = "Auto-cutoff: upstream unreachable (Static BLOCK intact)";
+                            states[id].LastNote = "Auto-cutoff (" + res.Reason + "): upstream unhealthy (Static BLOCK intact)";
                         }
                     }
                 }
             }
-            if (dropped) AddAudit("FAULT", "GLOBAL", "Upstream health lost -> fail-closed cutoff triggered on active spaces.");
+            foreach (var id in toRevokeLive) {
+                try { string ignored; liveBackend.RevokeProxyException(id, out ignored); } catch { }
+            }
+            if (dropped) AddAudit("FAULT", "GLOBAL", "Upstream protocol health lost (" + res.Reason + ") -> fail-closed cutoff triggered on active spaces.");
             Notify();
             return ok;
         }
@@ -714,6 +737,17 @@ namespace ClaudeStudio.ControlPlane {
                 { "reservedPort10810Touched", false },
                 { "desktopAclModified", false },
                 { "upstreamHealthy", upstreamHealthy },
+                { "upstreamProbeSanitized", new Dictionary<string, object> {
+                    { "ok", lastUpstreamProbe != null && lastUpstreamProbe.Ok },
+                    { "mode", lastUpstreamProbe != null ? lastUpstreamProbe.Mode : "uninitialized" },
+                    { "reason", lastUpstreamProbe != null ? lastUpstreamProbe.Reason : "" },
+                    { "elapsedMs", lastUpstreamProbe != null ? lastUpstreamProbe.ElapsedMs : 0 },
+                    { "tcpConnected", lastUpstreamProbe != null && lastUpstreamProbe.TcpConnected },
+                    { "connectStatusCode", lastUpstreamProbe != null ? lastUpstreamProbe.ConnectStatusCode : 0 },
+                    { "tlsAuthenticated", lastUpstreamProbe != null && lastUpstreamProbe.TlsAuthenticated },
+                    { "originStatusCode", lastUpstreamProbe != null ? lastUpstreamProbe.OriginStatusCode : 0 },
+                    { "utcChecked", lastUpstreamProbe != null ? lastUpstreamProbe.UtcChecked : "" }
+                }},
                 { "upstreamEndpointSanitized", upstreamPort > 0 ? ("127.0.0.1:" + upstreamPort) : "(unconfigured)" },
                 { "hostContinuous", hostContinuous },
                 { "hostWindowsNativeTimezone", nativeTz },

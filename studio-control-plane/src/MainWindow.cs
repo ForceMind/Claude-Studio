@@ -931,9 +931,13 @@ namespace ClaudeStudio.ControlPlane {
 
         public void RefreshTelemetryOnly() {
             string modeTag = engine.LiveForwardUpstream ? "实转发" : "零外网演练";
+            var lp = engine.LastUpstreamProbe;
+            string reasonTag = (!engine.UpstreamHealthy && lp != null && !string.IsNullOrEmpty(lp.Reason) && lp.Reason != "not-probed")
+                ? (" · " + lp.Reason)
+                : "";
             upstreamBadge.Text = engine.UpstreamHealthy
                 ? string.Format("● 上游在线 ({0}:{1} · {2})", engine.UpstreamHost, engine.UpstreamPort, modeTag)
-                : string.Format("● 上游离线 ({0}:{1} · {2})", engine.UpstreamHost, engine.UpstreamPort, modeTag);
+                : string.Format("● 上游离线 ({0}:{1} · {2}{3})", engine.UpstreamHost, engine.UpstreamPort, modeTag, reasonTag);
             upstreamBadge.Foreground = HexBrush(engine.UpstreamHealthy ? "#10B981" : "#F59E0B");
             hostBadge.Text = engine.HostContinuous ? "● 宿主网络在线" : "● 宿主网络异常";
             hostBadge.Foreground = HexBrush(engine.HostContinuous ? "#10B981" : "#EF4444");

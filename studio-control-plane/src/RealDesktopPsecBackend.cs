@@ -31,7 +31,7 @@ namespace ClaudeStudio.ControlPlane {
 
     // Production-grade Real Desktop 3-Layer PSEC 1.1 + 4 Static BLOCK WFP + Dynamic ProxyOwner + EmbeddedDualProxyRelay backend.
     // Directly integrates the verified Option A real official Claude Desktop dual-space launch chain into StudioEngine!
-    public sealed class RealDesktopPsecBackend : ISpaceRuntimeBackend {
+    public sealed class RealDesktopPsecBackend : ISpaceRuntimeBackend, IEmbeddedRelayBackend {
         sealed class Slot {
             public readonly object SlotGate = new object();
             public RealDesktopSpaceSpec Spec;
@@ -304,8 +304,9 @@ namespace ClaudeStudio.ControlPlane {
                 KillOwnerLocked(sl);
                 relay.HaltSpace(id, "re-arming");
 
-                if (!relay.ProbeUpstreamNow()) {
-                    note = "Upstream unhealthy (staying fail-closed)";
+                var probe = relay.ProbeUpstreamDetailed();
+                if (!probe.Ok) {
+                    note = "Upstream unhealthy (" + probe.Reason + "); staying fail-closed";
                     return false;
                 }
 

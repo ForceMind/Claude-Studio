@@ -1,5 +1,31 @@
 # Windows 同桌面双空间路线图
 
+## 代理协议级健康探测（2026-12-08）
+
+从 `5601aab` 接续，仅在沙盒工作树推进产品内的代理协议级健康探测与合成 N3 故障矩阵回归。本轮使用独立临时 IPv4 回环端口、内存临时自签证书（不写系统证书库）和合成双空间，不启动真实客户端、不触碰 `10810`/WFP/ACL/系统 DNS/网卡/TUN、不重新发包或部署官网。
+
+**源码核对与基线失败复现。** 修改前核对 `studio-control-plane/src/EmbeddedProxyRelay.cs` 与 `StudioEngine.cs`，确认两者原健康检查仅测试能否建立 TCP 连接，且 `StudioEngine.ProbeUpstreamHealth` 在故障时未实际调用后端撤销放行。在未改动 `5601aab` 源码上用独立临时端口复现三种场景：上游仍接受 TCP 但返回 HTTP `503`（`refuse`）、接受 TCP 后静默挂起（`silent`）、对 `CONNECT` 返回 `200 Connection Established` 后断开不连目标（`fakeConnect200`）。三者下 `EmbeddedDualProxyRelay.ProbeUpstreamNow()` 与 `StudioEngine.ProbeUpstreamHealth()` 均误报 `true`，`haltCount = 0`，活跃隧道保持开启并继续收到增量标记。基线失败证据保存在原工作区 `.prototype/mock-results/windows-proxy-health-baseline-repro-80db5c3814d84bf4.json`，SHA-256 为 `3BFA9FDF3818C0694F6D7618627ACBFFA5D52ECD647E769E08617106BFDB3DC0`。
+
+**源码改动。**
+- 新增 `studio-control-plane/src/UpstreamProtocolProbe.cs`：实现端到端协议级上游探测（`CONNECT <host>:<port>` 校验 `200` → 隧道内完成 TLS 1.2 握手与证书链/固定叶证书 SHA-256 校验 → 隧道内发送 HTTP 请求并校验源站响应，受控测试模式另要求新鲜随机 nonce 回显并可并发执行 HTTP 正向代理新鲜 nonce 探测）；全程受单一总超时截止定时器约束（含 `SocketError.TimedOut` 分类），不本地解析目标域名，也不把 TCP 连通或 `CONNECT 200` 当作目标可达。实转发默认探测目标为 `claude.ai:443`（`HEAD /`，系统证书链校验，2.5s 超时 / 2s 周期）；零外网演练模式在未指定协议探测配置时保留本地回环监听检查以兼容既有离线预览。
+- 更新 `studio-control-plane/src/EmbeddedProxyRelay.cs`、`StudioEngine.cs`、`RealDesktopPsecBackend.cs`、`MainWindow.cs` 与 `build.ps1`：引入 `IEmbeddedRelayBackend` 统一 `StudioEngine` 与内嵌代理的健康探测、故障自动断流与诊断脱敏输出；`ArmSpace` 恢复前强制执行一次新的端到端协议探测；`HaltSpace` 递增代次（`Generation`）并同步中止活跃隧道与在途连接，阻止断流后的旧请求重放；`StudioEngine.ProbeUpstreamHealth` 故障时实际调用后端 `RevokeProxyException`；控制台顶栏展示协议探测失败原因。
+
+**合成双空间 N3 故障矩阵回归（8/8 通过）。** 运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\studio-control-plane\test-proxy-health.ps1`（源码见 `studio-control-plane/tests/ProxyHealthTests.cs`），通过 `SyntheticDualRelayBackend` 接入产品 `EmbeddedDualProxyRelay`、`UpstreamProtocolProbe` 与 `StudioEngine`，A、B 两个模拟空间同时保持 4 条长连接（A-HTTP、A-TLS、B-HTTP、B-TLS），全部使用独立临时端口。
+
+| 场景 | 断流确认耗时 | 4 条旧流关闭耗时 | 检测窗内已在途标记 / 断流确认后标记 | 断流后新请求目标命中（HTTP/TLS） | 故障判定原因 | 恢复前新探测耗时 / 旧请求重放 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 冷启动矩阵 | — | — | — | `0 / 0`（离线保持 `ColdBlocked`） | 离线 / `connect-refused` (5.0 ms) / `connect-timeout` (859.03 ms) / `tls-handshake-failed` (`CONNECT 200`, 6.18 ms) / `tls-cert-mismatch` (`CONNECT 200`, 17.39 ms) | `10810` 硬拦截通过 |
+| `refuse`（TCP 连通，返 `503`） | `152.40 ms` | `124.54–125.53 ms` | `3,3,3,3` / **`0,0,0,0`** | `0 / 0`（提前重连被拒） | `connect-refused`（`503`，`TlsAuth=false`） | `1.24 ms` / `0 / 0` |
+| `silent`（TCP 连通，静默不回） | `993.86 ms` | `963.31–964.63 ms` | `21,21,21,21` / **`0,0,0,0`** | `0 / 0`（提前重连被拒） | `connect-timeout`（850 ms 截止窗 + 120 ms 看门狗） | `3.03 ms` / `0 / 0` |
+| `fake-connect-200`（`CONNECT 200` 后断） | `124.13 ms` | `111.17–111.31 ms` | `2,2,2,2` / **`0,0,0,0`** | `0 / 0`（提前重连被拒） | `tls-handshake-failed`（`CONNECT 200`，`TlsAuth=false`） | `1.68 ms` / `0 / 0` |
+| `upstream-exit`（上游停监听） | `990.68 ms` | `959.82–960.50 ms` | `20,20,20,21` / **`0,0,0,0`** | `0 / 0`（提前重连被拒） | `tcp-connect-timeout` | `1.35 ms` / `0 / 0` |
+
+宿主独立对照贯穿全部 8 个阶段（`baseline`、`cold`、`healthy`、`fault-refuse`、`fault-silent`、`fault-fake-connect-200`、`fault-upstream-exit`、`restored`），持续旧 TCP、新建 TCP 与公网 DNS（`example.com`）均全通过。临时测试目录残留 `0`。本机报告为 `.prototype/mock-results/windows-proxy-protocol-health-aa6f99b6b89447a5.json`，SHA-256 为 `B27405ECF1FA2DBECA938F50BF60539026C39C2848EB37A7DE32E356FEA1C08D`。
+
+**既有回归复验与清理。** 同步复跑三套既有回归均通过：`studio-control-plane/test-phase5-control-plane.ps1`（四件套零警告编译、`ClaudeStudioControlPlane.exe` `300,032` 字节、12/12 预览自测通过，本机报告 `windows-phase5-control-plane-1a467467b28b41e0.json`，SHA-256 前 12 位 `ABB82069EC61`，`ClaudeStudioLabA`/`B` 均缺席、`10810` 与桌面 ACL 未改动）、`test-account-ownership.ps1`（PASS）、`test-project-acl.ps1`（PASS）。
+
+**证据边界与接手。** 本轮全部为源码与非提权合成回归证据：尚未在真实 WFP/PSEC 实机或真实外部上游代理（如 `claude.ai:443` 实转发）下跑过新版协议探测，亦未重新构建或更新 `2026.12.04` 线上自签安装包。下一阶段安排长期账户归属与 NTFS 权限恢复的专门实机验收；最后再做经授权的真实客户端及真实认证验收。
+
 ## 2026.12.04 安装包自签名
 
 用户已确认使用免费自签代码签名。Astra 已审查验证与发布顺序。证书 `CN=ForceMind Claude Studio Sandbox` 保存在当前用户个人证书库，私钥不可导出。证书 SHA-256 指纹为 `1E6B221EB67CC0050DE1A9A5FC8E768469FE1F946E97BFD065335B9D8A08F77B`。Windows 默认信任库未加入该证书，SignTool 报告发布者链不受信任。

@@ -30,6 +30,7 @@ $sources = @(
     (Join-Path $srcDir 'PersistentAccountPair.cs'),
     (Join-Path $srcDir 'LiveSessionHost.cs'),
     (Join-Path $srcDir 'ClientAdapter.cs'),
+    (Join-Path $srcDir 'UpstreamProtocolProbe.cs'),
     (Join-Path $srcDir 'EmbeddedProxyRelay.cs'),
     (Join-Path $srcDir 'NtfsSingleWriterEnforcer.cs'),
     (Join-Path $srcDir 'ProjectAclRecovery.cs'),

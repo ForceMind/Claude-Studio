@@ -27,7 +27,7 @@
 - **纯 C# 独立生命周期引擎（`OfficialClaudeLocator.cs` / `SpaceAccountProvisioner.cs` / `LiveSessionHost.cs`）**：内置 MSIX 注册表定位、按版本缓存的只读 `app\` 暂存、Win32 `NetUserAdd`/`DeleteProfileW`/`NetUserDel` 本地标准用户管理（仅属 `Users` 组）、当前用户 DPAPI 本地密钥库（`vault.dat`）与自提权启动进度窗。
 - **全局顶栏 & 脱敏配置持久化（`StudioConfig.cs`）**：支持「零外网演练」与「转发至真实上游」一键切换，硬保护宿主保留端口 `10810`，`config.json` 绝不保存密码、Token 或私有代理认证。
 - **容器内 `claude://` OAuth 回调定向路由（`OAuthCallbackRouter.cs` + `l2_desktop_host.c`）**：严格校验 `claude://` 协议并经纯 `KERNEL32.dll` 第 2 层守卫原子 IPC 在目标空间精确 PSEC 1.1 容器内拉起回调承接进程，日志自动脱敏为 `[REDACTED]`。
-- **纯 C# 内嵌双空间代理与自动断流看门狗（`EmbeddedProxyRelay.cs`）**：A/B 独立 IPv4 回环入口（禁止子进程继承监听句柄），共享上游故障时实测 **`569.5 ms`** 内并行速杀双方 `ProxyOwner`、撤除动态 WFP 例外并自动切至 `FaultCutoff`。
+- **纯 C# 内嵌双空间代理与协议级健康探测（`UpstreamProtocolProbe.cs` + `EmbeddedProxyRelay.cs`）**：A/B 独立 IPv4 回环入口（禁止子进程继承监听句柄）；实转发模式执行端到端 `CONNECT` + TLS 1.2 证书校验 + 源站 HTTP 响应探测（不把 TCP 连通或 `CONNECT 200` 当作目标可达），故障时按代次同步中止活跃隧道与在途连接，恢复前强制通过新的端到端探测并防止旧请求重放。合成双空间 N3 故障矩阵回归（冷启动、拒转、静默、假 `CONNECT 200`、错误证书、上游退出与恢复）见 `test-proxy-health.ps1`。
 - **真实三层 PSEC 1.1 后端（`RealDesktopPsecBackend.cs`）& NTFS 单写者执行器（`NtfsSingleWriterEnforcer.cs`）**：完整支持实机项目单写者 `Modify`/`ReadAndExecute` 切换与 PSEC 挂载表同步。
 
 ## 构建与验收
@@ -51,6 +51,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 # 运行 12 项非提权自动化自测（含纯 C# 官方定位与 DPAPI 密钥库校验）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-phase5-control-plane.ps1
+
+# 运行双空间代理协议级健康探测与 N3 故障矩阵合成回归（含宿主 DNS/旧连接/新连接对照）
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-proxy-health.ps1
 
 # 运行 Phase 10 纯 C# 独立控制台直驱真实官方 Claude Desktop + 全量回滚实机验收
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-phase10-standalone-app.ps1

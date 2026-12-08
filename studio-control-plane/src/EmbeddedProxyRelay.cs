@@ -9,20 +9,31 @@ using System.Text;
 using System.Threading;
 
 namespace ClaudeStudio.ControlPlane {
+    public interface IEmbeddedRelayBackend {
+        EmbeddedDualProxyRelay Relay { get; }
+        event Action<SpaceId, string> AutomaticFaultCutoff;
+    }
+
     public sealed class ProxySpaceStats {
         public bool Admitting { get; set; }
         public int ActiveTunnels { get; set; }
         public long TotalConnections { get; set; }
+        public long Generation { get; set; }
         public string LastTarget { get; set; }
         public string HaltReason { get; set; }
+        public long LastHaltTimestamp { get; set; }
+        public string LastHaltUtc { get; set; }
+        public string LastProbeReason { get; set; }
+        public double LastProbeElapsedMs { get; set; }
     }
 
     // Pure-C# per-space IPv4 loopback HTTP/HTTPS CONNECT proxy relay embedded directly inside ClaudeStudioControlPlane.exe.
     // Zero Node.js or external runtime dependencies.
     // Supports:
     //   - Dedicated loopback entry port per space (127.0.0.1:Pa for A, 127.0.0.1:Pb for B)
-    //   - Continuous upstream TCP health monitor + ProxyOwner PID watchdog
-    //   - Instant fail-closed halt & forced close of all active tunnels on upstream fault or ProxyOwner exit
+    //   - Protocol-level end-to-end upstream health monitor (CONNECT + TLS + HTTP response; never TCP/CONNECT-200 alone)
+    //   - ProxyOwner PID watchdog
+    //   - Generation-fenced fail-closed halt & forced close of all active tunnels and in-flight sockets (no old-request replay)
     //   - Optional ZeroEgressTestMode (logs CONNECT and replies 502 without touching external internet)
     public sealed class EmbeddedDualProxyRelay : IDisposable {
         sealed class TunnelPair : IDisposable {
@@ -47,15 +58,21 @@ namespace ClaudeStudio.ControlPlane {
             public Thread AcceptThread;
             public readonly object Gate = new object();
             public bool Admitting;
+            public long Generation;
             public int OwnerPid;
             public long TotalConnections;
             public string LastTarget = "";
             public string HaltReason = "cold-blocked";
+            public long LastHaltTimestamp;
+            public string LastHaltUtc = "";
             public readonly HashSet<TunnelPair> Active = new HashSet<TunnelPair>();
+            public readonly HashSet<Socket> Pending = new HashSet<Socket>();
         }
 
         readonly object cfgGate = new object();
+        readonly object probeGate = new object();
         readonly Dictionary<SpaceId, SpaceEntry> entries = new Dictionary<SpaceId, SpaceEntry>();
+        readonly ManualResetEventSlim wakeWatchdog = new ManualResetEventSlim(false);
         readonly Thread watchThread;
         volatile bool disposed;
 
@@ -63,6 +80,8 @@ namespace ClaudeStudio.ControlPlane {
         int upstreamPort = 0;
         bool zeroEgressTestMode = false;
         bool upstreamHealthy = false;
+        UpstreamHealthProbeConfig customProbeConfig;
+        UpstreamProbeResult lastProbeResult = new UpstreamProbeResult { Ok = false, Mode = "uninitialized", Reason = "not-probed" };
 
         public event Action<SpaceId, string> SpaceHalted;
 
@@ -70,6 +89,7 @@ namespace ClaudeStudio.ControlPlane {
         public int PortB { get { return entries[SpaceId.B].Port; } }
         public bool UpstreamHealthy { get { lock (cfgGate) return upstreamHealthy; } }
         public bool ZeroEgressTestMode { get { lock (cfgGate) return zeroEgressTestMode; } }
+        public UpstreamProbeResult LastProbeResult { get { lock (cfgGate) return lastProbeResult; } }
 
         public EmbeddedDualProxyRelay(int portA, int portB) {
             entries[SpaceId.A] = StartEntry(SpaceId.A, portA);
@@ -94,6 +114,12 @@ namespace ClaudeStudio.ControlPlane {
             return e;
         }
 
+        public void ConfigureHealthProbe(UpstreamHealthProbeConfig config) {
+            lock (cfgGate) {
+                customProbeConfig = config;
+            }
+        }
+
         public void ConfigureUpstream(string host, int port, bool zeroEgressMode) {
             lock (cfgGate) {
                 upstreamHost = string.IsNullOrWhiteSpace(host) ? "127.0.0.1" : host.Trim();
@@ -103,23 +129,35 @@ namespace ClaudeStudio.ControlPlane {
             ProbeUpstreamNow();
         }
 
-        public bool ProbeUpstreamNow() {
-            string host; int port;
-            lock (cfgGate) { host = upstreamHost; port = upstreamPort; }
-            bool ok = false;
-            if (port > 0) {
-                try {
-                    using (var tcp = new TcpClient(AddressFamily.InterNetwork)) {
-                        var ar = tcp.BeginConnect(host, port, null, null);
-                        if (ar.AsyncWaitHandle.WaitOne(350)) {
-                            tcp.EndConnect(ar);
-                            ok = true;
-                        }
-                    }
-                } catch { ok = false; }
+        public UpstreamProbeResult ProbeUpstreamDetailed() {
+            lock (probeGate) {
+                string host; int port; bool zeroEgress; UpstreamHealthProbeConfig customCfg;
+                lock (cfgGate) {
+                    host = upstreamHost;
+                    port = upstreamPort;
+                    zeroEgress = zeroEgressTestMode;
+                    customCfg = customProbeConfig;
+                }
+
+                UpstreamProbeResult res;
+                if (customCfg != null) {
+                    res = UpstreamProtocolProbe.ProbeProtocol(host, port, customCfg);
+                } else if (zeroEgress) {
+                    res = UpstreamProtocolProbe.ProbeZeroEgressTcp(host, port, 350);
+                } else {
+                    res = UpstreamProtocolProbe.ProbeProtocol(host, port, UpstreamHealthProbeConfig.CreateDefaultLiveHttps());
+                }
+
+                lock (cfgGate) {
+                    upstreamHealthy = res.Ok;
+                    lastProbeResult = res;
+                }
+                return res;
             }
-            lock (cfgGate) { upstreamHealthy = ok; }
-            return ok;
+        }
+
+        public bool ProbeUpstreamNow() {
+            return ProbeUpstreamDetailed().Ok;
         }
 
         public bool ArmSpace(SpaceId id, int ownerPid, out string reason) {
@@ -127,17 +165,21 @@ namespace ClaudeStudio.ControlPlane {
                 reason = "ProxyOwner PID not alive";
                 return false;
             }
-            if (!ProbeUpstreamNow()) {
-                HaltSpace(id, "upstream-unhealthy");
-                reason = "Upstream unhealthy";
+            // Recovery gate: ALWAYS execute a fresh end-to-end probe before admitting traffic!
+            var probe = ProbeUpstreamDetailed();
+            if (!probe.Ok) {
+                HaltSpace(id, "upstream-unhealthy:" + probe.Reason);
+                reason = "Upstream unhealthy (" + probe.Reason + ")";
                 return false;
             }
             var e = entries[id];
             lock (e.Gate) {
+                e.Generation++;
                 e.OwnerPid = ownerPid;
                 e.Admitting = true;
                 e.HaltReason = "";
             }
+            wakeWatchdog.Set();
             reason = "armed";
             return true;
         }
@@ -148,10 +190,18 @@ namespace ClaudeStudio.ControlPlane {
             lock (e.Gate) {
                 wasAdmitting = e.Admitting;
                 e.Admitting = false;
+                e.Generation++;
                 e.OwnerPid = 0;
                 e.HaltReason = reason ?? "halted";
+                e.LastHaltTimestamp = Stopwatch.GetTimestamp();
+                e.LastHaltUtc = DateTime.UtcNow.ToString("o");
                 foreach (var p in e.Active) p.Dispose();
                 e.Active.Clear();
+                foreach (var s in e.Pending) {
+                    try { s.LingerState = new LingerOption(true, 0); } catch { }
+                    try { s.Dispose(); } catch { }
+                }
+                e.Pending.Clear();
             }
             if (wasAdmitting) {
                 var cb = SpaceHalted;
@@ -161,13 +211,20 @@ namespace ClaudeStudio.ControlPlane {
 
         public ProxySpaceStats GetStats(SpaceId id) {
             var e = entries[id];
+            UpstreamProbeResult lp;
+            lock (cfgGate) lp = lastProbeResult;
             lock (e.Gate) {
                 return new ProxySpaceStats {
                     Admitting = e.Admitting,
                     ActiveTunnels = e.Active.Count,
                     TotalConnections = e.TotalConnections,
+                    Generation = e.Generation,
                     LastTarget = e.LastTarget,
-                    HaltReason = e.HaltReason
+                    HaltReason = e.HaltReason,
+                    LastHaltTimestamp = e.LastHaltTimestamp,
+                    LastHaltUtc = e.LastHaltUtc,
+                    LastProbeReason = lp != null ? lp.Reason : "",
+                    LastProbeElapsedMs = lp != null ? lp.ElapsedMs : 0
                 };
             }
         }
@@ -179,7 +236,15 @@ namespace ClaudeStudio.ControlPlane {
             } catch { return false; }
         }
 
+        int GetWatchIntervalMs() {
+            lock (cfgGate) {
+                if (customProbeConfig != null && customProbeConfig.WatchIntervalMs > 0) return customProbeConfig.WatchIntervalMs;
+                return zeroEgressTestMode ? 150 : 2000;
+            }
+        }
+
         void WatchLoop() {
+            var sinceLastProbe = Stopwatch.StartNew();
             while (!disposed) {
                 try {
                     bool anyAdmitting;
@@ -187,19 +252,52 @@ namespace ClaudeStudio.ControlPlane {
                     if (!anyAdmitting) { lock (entries[SpaceId.B].Gate) anyAdmitting = entries[SpaceId.B].Admitting; }
 
                     if (anyAdmitting) {
-                        bool upOk = ProbeUpstreamNow();
+                        // Fast Owner-PID check every tick (~100ms)
                         foreach (SpaceId id in new[] { SpaceId.A, SpaceId.B }) {
                             var e = entries[id];
                             bool adm; int opid;
                             lock (e.Gate) { adm = e.Admitting; opid = e.OwnerPid; }
-                            if (!adm) continue;
-                            if (!upOk) HaltSpace(id, "upstream-unhealthy");
-                            else if (!IsPidAlive(opid)) HaltSpace(id, "exception-owner-exit");
+                            if (adm && !IsPidAlive(opid)) {
+                                HaltSpace(id, "exception-owner-exit");
+                            }
                         }
+
+                        // Re-check admitting after owner check
+                        lock (entries[SpaceId.A].Gate) anyAdmitting = entries[SpaceId.A].Admitting;
+                        if (!anyAdmitting) { lock (entries[SpaceId.B].Gate) anyAdmitting = entries[SpaceId.B].Admitting; }
+
+                        bool woken = wakeWatchdog.IsSet;
+                        int intervalMs = GetWatchIntervalMs();
+                        if (anyAdmitting && (woken || sinceLastProbe.ElapsedMilliseconds >= intervalMs)) {
+                            wakeWatchdog.Reset();
+                            // Snapshot generations before running protocol probe so a concurrent re-arm is not clobbered
+                            long genA, genB;
+                            bool admA, admB;
+                            lock (entries[SpaceId.A].Gate) { admA = entries[SpaceId.A].Admitting; genA = entries[SpaceId.A].Generation; }
+                            lock (entries[SpaceId.B].Gate) { admB = entries[SpaceId.B].Admitting; genB = entries[SpaceId.B].Generation; }
+
+                            var probe = ProbeUpstreamDetailed();
+                            sinceLastProbe.Restart();
+                            if (!probe.Ok) {
+                                string haltReason = "upstream-unhealthy:" + probe.Reason;
+                                HaltIfSameGeneration(SpaceId.A, admA, genA, haltReason);
+                                HaltIfSameGeneration(SpaceId.B, admB, genB, haltReason);
+                            }
+                        }
+                    } else {
+                        wakeWatchdog.Reset();
                     }
                 } catch { }
-                Thread.Sleep(150);
+                wakeWatchdog.Wait(100);
             }
+        }
+
+        void HaltIfSameGeneration(SpaceId id, bool wasAdmitting, long expectedGen, string reason) {
+            if (!wasAdmitting) return;
+            var e = entries[id];
+            bool stillSame;
+            lock (e.Gate) stillSame = e.Admitting && e.Generation == expectedGen;
+            if (stillSame) HaltSpace(id, reason);
         }
 
         void AcceptLoop(SpaceEntry e) {
@@ -233,14 +331,22 @@ namespace ClaudeStudio.ControlPlane {
 
         void HandleClient(SpaceEntry e, Socket client) {
             TunnelPair pair = null;
+            Socket upSock = null;
+            bool trackedClientPending = false;
             try {
                 client.NoDelay = true;
                 client.ReceiveTimeout = 6000;
                 client.SendTimeout = 6000;
 
-                bool adm; int opid;
-                lock (e.Gate) { adm = e.Admitting; opid = e.OwnerPid; }
+                bool adm; int opid; long gen;
+                lock (e.Gate) {
+                    adm = e.Admitting;
+                    opid = e.OwnerPid;
+                    gen = e.Generation;
+                    if (adm) { e.Pending.Add(client); trackedClientPending = true; }
+                }
                 if (!adm || !IsPidAlive(opid)) {
+                    if (adm) HaltSpace(e.Space, "exception-owner-exit");
                     SendQuickReply(client, "HTTP/1.1 503 Space Proxy Halted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                     client.Dispose();
                     return;
@@ -254,6 +360,11 @@ namespace ClaudeStudio.ControlPlane {
                     string target = parts.Length >= 2 ? parts[1] : "";
 
                     lock (e.Gate) {
+                        if (!e.Admitting || e.Generation != gen) {
+                            SendQuickReply(client, "HTTP/1.1 503 Space Proxy Halted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                            client.Dispose();
+                            return;
+                        }
                         e.TotalConnections++;
                         if (!string.IsNullOrEmpty(target)) e.LastTarget = target;
                     }
@@ -271,6 +382,7 @@ namespace ClaudeStudio.ControlPlane {
                         using (var probe = new TcpClient(AddressFamily.InterNetwork)) {
                             var ar = probe.BeginConnect(uHost, uPort, null, null);
                             if (!ar.AsyncWaitHandle.WaitOne(700)) {
+                                wakeWatchdog.Set();
                                 SendQuickReply(client, "HTTP/1.1 503 Local Test Upstream Offline\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                                 client.Dispose();
                                 return;
@@ -285,36 +397,57 @@ namespace ClaudeStudio.ControlPlane {
                     }
 
                     // Live forwarding mode: tunnel transparently to configured upstream HTTP proxy
-                    var upSock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                    upSock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
                     var connectAr = upSock.BeginConnect(uHost, uPort, null, null);
                     if (!connectAr.AsyncWaitHandle.WaitOne(2500)) {
-                        upSock.Dispose();
+                        upSock.Dispose(); upSock = null;
+                        wakeWatchdog.Set();
                         SendQuickReply(client, "HTTP/1.1 504 Upstream Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                         client.Dispose();
                         return;
                     }
-                    upSock.EndConnect(connectAr);
+                    try {
+                        upSock.EndConnect(connectAr);
+                    } catch {
+                        upSock.Dispose(); upSock = null;
+                        wakeWatchdog.Set();
+                        SendQuickReply(client, "HTTP/1.1 502 Upstream Connect Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        client.Dispose();
+                        return;
+                    }
 
                     pair = new TunnelPair(client, upSock);
+                    upSock = null;
                     lock (e.Gate) {
-                        if (!e.Admitting) { pair.Dispose(); return; }
+                        if (trackedClientPending) { e.Pending.Remove(client); trackedClientPending = false; }
+                        if (!e.Admitting || e.Generation != gen) {
+                            pair.Dispose();
+                            pair = null;
+                            return;
+                        }
                         e.Active.Add(pair);
                     }
 
                     byte[] rawHead = Encoding.ASCII.GetBytes(head);
-                    upSock.Send(rawHead, 0, rawHead.Length, SocketFlags.None);
-                    client.ReceiveTimeout = 0; client.SendTimeout = 15000;
-                    upSock.ReceiveTimeout = 0; upSock.SendTimeout = 15000;
+                    pair.Upstream.Send(rawHead, 0, rawHead.Length, SocketFlags.None);
+                    pair.Client.ReceiveTimeout = 0; pair.Client.SendTimeout = 15000;
+                    pair.Upstream.ReceiveTimeout = 0; pair.Upstream.SendTimeout = 15000;
 
-                    var tUp = new Thread(() => Pump(client, upSock, pair)) { IsBackground = true };
+                    var tUp = new Thread(() => Pump(pair.Client, pair.Upstream, pair)) { IsBackground = true };
                     tUp.Start();
-                    Pump(upSock, client, pair);
+                    Pump(pair.Upstream, pair.Client, pair);
                     tUp.Join(1500);
                 }
             } catch {
                 if (pair != null) pair.Dispose();
-                else { try { client.Dispose(); } catch { } }
+                else {
+                    if (upSock != null) { try { upSock.Dispose(); } catch { } }
+                    try { client.Dispose(); } catch { }
+                }
             } finally {
+                if (trackedClientPending) {
+                    lock (e.Gate) { e.Pending.Remove(client); }
+                }
                 if (pair != null) {
                     lock (e.Gate) { e.Active.Remove(pair); }
                     pair.Dispose();
@@ -344,10 +477,12 @@ namespace ClaudeStudio.ControlPlane {
 
         public void Dispose() {
             disposed = true;
+            try { wakeWatchdog.Set(); } catch { }
             foreach (SpaceId id in new[] { SpaceId.A, SpaceId.B }) {
                 HaltSpace(id, "disposed");
                 try { entries[id].Listener.Stop(); } catch { }
             }
+            try { wakeWatchdog.Dispose(); } catch { }
         }
     }
 }
