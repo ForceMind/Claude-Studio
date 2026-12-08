@@ -269,6 +269,8 @@ Windows SDK 10.0.28000.0 已通过隔离工具链预检。Electron 官方构建�
 
 Ninja 已开始实际编译。针对 `atldef.h` 缺失，使用本机 Visual Studio 清单中的 ATL 14.44.35208 头文件和 x86、x64 库，核对 VSIX 的 SHA-256 后解到隔离目录，原失败的 `atl_throw.cc` 已产出对象文件。针对 Chromium 的 WebUI ESLint 构建误用外层 Node 类型的问题，按 Chromium 锁文件补回 `undici-types` 7.18.2 的 43 个声明文件，其原失败目标已单独通过依赖校验。当前编译限制为 4 个逻辑处理器，并设置低于正常的进程优先级，后续重试限制为 4 个 Ninja 作业。已有 GitHub Actions 负责 macOS 和 Android。标准 GitHub Windows runner 的磁盘规格为 14 GB，低于 Chromium 官方要求的 100 GB 可用空间。Windows 原生编译阶段继续使用已验证的隔离工具链。 [现有 Actions](https://github.com/ForceMind/Claude-Studio/actions/runs/45338625613) · [GitHub runner 规格](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) · [Chromium Windows 构建要求](https://github.com/chromium/chromium/blob/main/docs/windows_build_instructions.md)
 
+Windows 重启中断了第一次全量编译。Ninja 的最后输出停在 11,687 个任务，系统关机事件和该次退出处于同一秒。重启后沿用同一个输出目录，单独复验此前失败的 network_anonymization_key Mojom 生成和 auth.mojom C++ 编译，两个目标均成功并产出文件。随后自动增量续编，实测进程限制为 4 个逻辑处理器且优先级低于正常。当前验收仍以续编生成的 Electron 二进制为准。
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |
