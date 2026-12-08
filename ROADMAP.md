@@ -279,6 +279,8 @@ Blink 联合类型生成器随后在 269 字符的目标路径失败。扫描生
 
 短路径续编时，TypeScript 编译器返回的真实路径与 GN 工作目录的短路径混用，Chromium 依赖校验误报了已存在的标准声明文件。隔离构建修补已统一路径比较。原 Autofill WebUI 构建命令复验生成了 JavaScript 和清单。正反对照确认已声明依赖被接受，未声明依赖继续被拒绝。修补已纳入本地 `local-chromium-windows-build.patch`，并沿用现有缓存继续四核编译。
 
+Electron 构建自身的类型检查随后同时加载了本地生成和上层应用依赖中两份相同的 Electron 声明。隔离 Electron 的构建配置已将这组模块名指向该 checkout 生成的声明。原命令复验通过，编译器的文件列表确认只加载一份 Electron 声明，主进程和渲染进程两个原构建目标也成功生成 JS 包。修补已保存为 `local-electron-build-types.patch`，完整构建继续使用原缓存与四核限制。
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |

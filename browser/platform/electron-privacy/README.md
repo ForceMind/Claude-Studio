@@ -24,6 +24,8 @@ Windows 上可以通过 `-OutputName` 指定 `out` 下的短目录名，默认�
 
 复用链接目录时，固定 DevTools 的 esbuild 需要将源码、生成目录和依赖记录统一到同一套路径。已有隔离 checkout 中的构建修补分别保存在 `.prototype/ep/local-chromium-windows-build.patch` 与 `.prototype/ep/local-devtools-build-path.patch`，对应 Chromium 源码根和 DevTools 子仓库。
 
+Electron 自身的类型检查修补单独保存在 `.prototype/ep/local-electron-build-types.patch`，对应 Electron 源码根。它将内部类型引用固定到该构建生成的声明文件。
+
 官方 Electron 可运行不加参数的合成测试。严格的原生模式必须收到原型二进制路径，缺少私有 Session 方法时退出失败。验收先覆盖账号 A/B 的首次读取、Worker 直接响应及缓存文档，再对已在运行的 Worker 切换设置、重启两次、在任何标签页打开前唤醒既有注册并核对读数。应用壳现在能在首次创建账号会话时提供原生选项，并在设置落盘后等待该账号的回执。已配置账号的原生回执失败时先断开该账号，既有账号资料仍可恢复。保持官方 Electron 时，应用自动沿用原有响应策略和 HTTP 过滤。旧版的 Worker、Cookie 与缓存均应保留。
 
 ## Windows 检查包和旧资料
