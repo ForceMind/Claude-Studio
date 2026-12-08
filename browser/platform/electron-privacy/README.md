@@ -2,7 +2,7 @@
 
 此目录保存独立实验补丁。固定 Electron 45.4.1 提交 `deaded07eebdfe9a3737884933b1acbe65971f64`，其 DEPS 选择 Chromium 156.0.8078.100 提交 `46876a0c2df3492ed67a8846950ba6d37170b58c`。应用本目录补丁前，先执行 Electron 自带的源码同步及补丁钩子。正常的 Windows 应用构建仍使用项目已固定的预编译 Electron。[Electron DEPS](https://raw.githubusercontent.com/electron/electron/v45.4.1/DEPS) · [Windows 构建说明](https://www.electronjs.org/docs/latest/development/build-instructions-windows/)
 
-固定版本的补丁已通过源码应用检查，官方源码同步和构建钩子已完成。Windows SDK 10.0.28000.0 的隔离工具链已通过预检，GN 成功生成编译图。原生运行、Windows 双包和旧资料迁移的状态见 [路线图](../../../ROADMAP.md#独立-electron-原型进度)。
+固定版本的补丁已在 Windows x64 实际编译和链接，隔离工具链使用 Windows SDK 10.0.28000.0。三轮严格原生合成测试通过。运行证据、内核校验和、Windows 检查包及旧资料迁移的状态见 [路线图](../../../ROADMAP.md#独立-electron-原型进度)。
 
 ## 策略路径
 
@@ -29,6 +29,8 @@ Electron 自身的类型检查修补单独保存在 `.prototype/ep/local-electro
 官方 Electron 可运行不加参数的合成测试。严格的原生模式必须收到原型二进制路径，缺少私有 Session 方法时退出失败。验收先覆盖账号 A/B 的首次读取、Worker 直接响应及缓存文档，再对已在运行的 Worker 切换设置、重启两次、在任何标签页打开前唤醒既有注册并核对读数。应用壳现在能在首次创建账号会话时提供原生选项，并在设置落盘后等待该账号的回执。已配置账号的原生回执失败时先断开该账号，既有账号资料仍可恢复。保持官方 Electron 时，应用自动沿用原有响应策略和 HTTP 过滤。旧版的 Worker、Cookie 与缓存均应保留。
 
 ## Windows 检查包和旧资料
+
+0.8.5 的便携和安装检查包均通过解包校验。0.8.2 合成资料经旧包播种，再由 0.8.5 原生候选迁移并重启复查。包路径、SHA-256 与具体检查见 [路线图](../../../ROADMAP.md#独立-electron-原型进度)。
 
 原生严格测试通过后，在 Chromium 的 `src` 目录构建官方 `electron:electron_dist_zip` 目标并把 `out/AccountPrivacy/dist.zip` 解到浏览器工作树内独立的 `.prototype/ep/distribution` 目录。从浏览器工作树根目录运行以下命令。实验包写入 `release/windows/native-checks`，按显式提供的二进制与运行库验包。
 

@@ -217,14 +217,16 @@ export class AccountNetwork {
 
   private async applyEnvironment(contents: WebContents, space: Space, bootstrap?: string): Promise<string | undefined> {
     let step = bootstrap ? '启动网页进程' : '连接网页进程';
+    const nativeClientHints = typeof space.session.setRestrictHighEntropyUserAgentHints === 'function';
     async function configure(): Promise<void> {
       if (bootstrap) {
-        // A local empty document starts the renderer and supplies its real client hints.
         await contents.loadFile(bootstrap);
-        space.agent ??= await contents.executeJavaScript(
-          'navigator.userAgentData?.getHighEntropyValues([' +
-          '"architecture","bitness","model","platformVersion","uaFullVersion","fullVersionList","wow64"])'
-        ) as AgentMetadata | undefined;
+        if (!nativeClientHints) {
+          space.agent ??= await contents.executeJavaScript(
+            'navigator.userAgentData?.getHighEntropyValues([' +
+            '"architecture","bitness","model","platformVersion","uaFullVersion","fullVersionList","wow64"])'
+          ) as AgentMetadata | undefined;
+        }
         contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
       }
       step = '连接网页进程';
@@ -233,7 +235,8 @@ export class AccountNetwork {
       step = '应用网页语言';
       const { uaFullVersion, ...metadata } = space.agent ?? {};
       await contents.debugger.sendCommand('Emulation.setUserAgentOverride', {
-        userAgent: contents.getUserAgent(),
+        // An empty override keeps the native User-Agent and client hints while setting the language.
+        userAgent: nativeClientHints ? '' : contents.getUserAgent(),
         acceptLanguage: space.languages.join(','),
         ...(space.agent ? { userAgentMetadata: { ...metadata, fullVersion: uaFullVersion } } : {})
       });

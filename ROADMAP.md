@@ -283,6 +283,14 @@ Electron 构建自身的类型检查随后同时加载了本地生成和上层�
 
 Chromium 渲染器编译时，内联的虚函数方法体触发了 Chromium 风格检查。现在将该方法体定义在 `.cc`，保留原有的线程安全读取。原始 Clang 命令分别复验成功，生成 `render_frame_impl.obj`、`render_thread_impl.obj` 和 `renderer_blink_platform_impl.obj`。修复已纳入项目 Chromium 补丁，并从同一输出缓存继续四核编译。
 
+2026-12-08，Windows 原生编译及链接完成。Electron 45.4.1、Chromium 156.0.8078.100。原生可执行文件 SHA-256 为 `F15D5D4767C1F59904CE67003A7797342F6854F9194751A4607A4F1D944A934A`，官方分发目标生成的 `dist.zip` 为 `0E60DEFE21DE37F275C2D097CD3532A0D7353F3F54A834ECBA16599629FD3F2C`，解出的内核与验收二进制一致。应用初始化原生会话时，CDP 仅传语言设置并保留内核实际提供的 Client Hints，修复了受限账号启动时因读取不到完整元数据而发生的配置失败。
+
+严格原生合成回归通过三轮。同代理下 A 标准与 B 受限的 Worker、直接生成页面和缓存页面分别读到 3 项与 0 项。站点跨源委派下保持该差异，站点拒绝时两边均为 0 项。对已运行的 Worker 实时互换策略得到 A 3→0、B 0→3。完成两次冷启动后，原有 Worker 可在打开标签前唤醒，仍按 A 0 项、B 3 项读取。HTTP 对照使用相同合成请求显式携带三项头，应用过滤后标准账号保留三项，受限账号归零，共享邮箱保留三项。当前 Electron 的自然协商在夹具中两种模式都没发出这三项头。TypeScript 检查通过，`npm test` 99 项通过，1 项跳过。原始证据保存于 `.prototype/ep/prototype-native-results.jsonl` 和 `.prototype/ep/native-post-link.stdout.log`。
+
+Windows 0.8.5 两个实验检查包均已通过解包验收，核对内嵌内核代码、运行资源、应用入口和图标。便携版位于 `release/windows/native-checks/0.8.5/portable/ClaudeBrowser.exe`，SHA-256 为 `A53CB57B23D99212762949B49A2B6041D73702B475A399AB5DDC9D77C48B7025`。安装版位于 `release/windows/native-checks/0.8.5/installer/ClaudeBrowser-Setup.exe`，SHA-256 为 `2A4738FD63CCE467D02A750B89169CFE2E038837C5F6C2958F02F8367BF9EC29`。0.8.2 用官方 Electron 写入两个账号和共享邮箱的合成登录标记。0.8.5 原生候选首次打开及再次启动通过，核对原有账号、登录标记、活动标签、邮箱关联和 B 的新设置。迁移夹具退出后清理独立临时资料。两个检查包未签名、未发布，未替换本机安装，真实站点和正式安装升级链未验收。
+
+仓库现有平台 Actions 有 macOS、Android 作业。常规应用校验和基于预编译内核的打包可以安排为独立 Windows Actions 作业。全量 Windows 内核构建需要达到 Chromium 可用磁盘要求的独立 runner。本轮编译阶段已结束，未配置新的 GitHub 工作流或 runner。
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |
