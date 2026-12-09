@@ -379,6 +379,21 @@ Windows 合成生产主入口在同一主框架连续切换 40 个不同路径�
 
 源码 `6816540` 的 [Windows CI 第 2 次作业](https://github.com/ForceMind/Claude-Studio/actions/runs/48292848865/job/148265715164) 通过 TypeScript、106 项 Node 测试（另 1 项跳过）、官方内核合成账号测试、安装版与便携版验包和 0.8.2 迁移重启。[第 1 次作业](https://github.com/ForceMind/Claude-Studio/actions/runs/48292848865/job/148264534547) 在清理合成验签 EXE 时遇到 EPERM，同一提交在新 runner 上成功。成功作业中，真实切换的状态发布与命令完成 P50 分别为 0.031 和 15.190 ms，重复选择为 0.016 和 0.021 ms。云端磁盘与本机分别计量。[0.8.5 双包检查产物](https://github.com/ForceMind/Claude-Studio/actions/runs/48292848865/artifacts/16277433285) 按现有策略保留 3 天。
 
+#### 页面加载的界面状态推送
+
+在两次 GitHub 托管 Windows x64 作业中，用官方 Electron 45.4.1、临时资料和只返回合成 HTML 的回环代理，各预热一次，再在同一已挂载标签依次加载 9 个地址，保持环境卡关闭。主进程统计 `shell:state` 的发送次数，真实壳界面通过 preload 订阅计数，逐次核对收发一致。首个样本在两个版本中均观察到加载开始、主文档导航、标题更新和加载结束四个 Chromium 事件。以下时间为每次作业内 9 次加载的中位数。[基线 bc54927](https://github.com/ForceMind/Claude-Studio/actions/runs/48297749273/job/148281543494) · [优化 3737825](https://github.com/ForceMind/Claude-Studio/actions/runs/48298792227/job/148285228535)
+
+| 每次加载 | 优化前 | 优化后 |
+| --- | ---: | ---: |
+| 界面实际收到的状态消息 | 6 条（9 次共 54 条） | 3 条（9 次共 27 条） |
+| 加载范围内相邻、内容完全相同的快照 | 0 条 | 0 条 |
+| 主进程累计执行 `webContents.send` | 0.3294 ms | 0.1608 ms |
+| 从界面发起导航到收到目标地址、标题和完成状态 | 18.6 ms | 18.5 ms |
+
+基线会在新导航开始前发送旧页面，Chromium 的加载开始事件还可能读回尚未提交的旧地址。现在已挂载标签直接发布目标地址和加载状态，普通页面字段相同时省去一次推送。标题、前进后退状态、加载完成及错误仍可立即发布。环境卡打开时继续处理原生页面就绪变化。IPC 发送次数减半，发送耗时约降 51%。两个作业用了不同的 runner 实例，端到端 0.1 ms 的差值不足以判断加载变快。未测真实站点、屏幕绘制或冷启动。
+
+Windows CI 已通过 TypeScript、107 项 Node 测试（另 1 项跳过）、合成账号回归、安装版与便携版验包、0.8.2 迁移重启。首次基线尝试因测试结束时临时验签 EXE 仍被占用而中断，测试目录清理加入有限重试后，基线和优化作业均通过。[回环测量脚本](browser/tests/check-page-publish.cjs) · [Windows 双包检查产物](https://github.com/ForceMind/Claude-Studio/actions/runs/48298792227/artifacts/16281222619)
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |
