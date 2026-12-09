@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -85,28 +85,44 @@ if (packaging) {
   const { Arch, Platform, build: packageApp } = await import('electron-builder');
   const { verifyPackage, sha256: hashFile } = await import('./verify-package.mjs');
   const { version } = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+  const checksRoot = path.join('release', 'windows', nativeElectronDist ? 'native-checks' : 'checks', version);
   const targets = buildAll ? [false, true] : [installer];
   for (const isInstaller of targets) {
-    const installerMarkerFile = path.join(tempRoot, installedMarker);
-    if (isInstaller) await writeFile(installerMarkerFile, 'installed\n');
-    const output = checkOnly ? path.join('release', 'windows', nativeElectronDist ? 'native-checks' : 'checks',
-      version, isInstaller ? 'installer' : 'portable') :
+    const prepackaged = buildAll && isInstaller ? path.join(root, checksRoot, 'portable', 'win-unpacked') : undefined;
+    const installerMarkerFile = prepackaged ? path.join(prepackaged, 'resources', installedMarker) : path.join(tempRoot, installedMarker);
+    if (isInstaller && !prepackaged) await writeFile(installerMarkerFile, 'installed\n');
+    const output = checkOnly ? path.join(checksRoot, isInstaller ? 'installer' : 'portable') :
       isInstaller ? (release ? 'release/windows/stable/installer' : 'release/windows/installer') :
       (release ? 'release/windows/stable' : 'release');
-    await packageApp({ projectDir: root, targets: Platform.WINDOWS.createTarget([isInstaller ? 'nsis' : 'portable'], Arch.x64), publish: 'never',
-      config: {
-        directories: { output },
-        ...(nativeElectronDist ? { electronDist: nativeElectronDist } : {}),
-        ...(isInstaller ? { extraResources: [{ from: installerMarkerFile, to: installedMarker }] } : {}),
-        ...(release ? {
-          forceCodeSigning: true, electronFuses: releaseFuses, win: { signExecutable: true },
-          async beforePack({ packager }) {
-            if (!await packager.signIf(verifierFile)) throw new Error('正式包需要先签名 Windows 安装助手。');
-            release.verifierHash = sha256(await readFile(verifierFile));
-            await bundleMain();
-          }
-        } : {})
-      } });
+    // The portable target above has finished archiving and verification before the marker is added.
+    const marker = prepackaged ? await open(installerMarkerFile, 'wx') : undefined;
+    try {
+      if (marker) {
+        try {
+          await marker.writeFile('installed\n');
+        } finally {
+          await marker.close();
+        }
+        console.log('NSIS reuses ' + path.relative(root, prepackaged));
+      }
+      await packageApp({ projectDir: root, targets: Platform.WINDOWS.createTarget([isInstaller ? 'nsis' : 'portable'], Arch.x64), publish: 'never',
+        prepackaged,
+        config: {
+          directories: { output },
+          ...(nativeElectronDist ? { electronDist: nativeElectronDist } : {}),
+          ...(isInstaller && !prepackaged ? { extraResources: [{ from: installerMarkerFile, to: installedMarker }] } : {}),
+          ...(release ? {
+            forceCodeSigning: true, electronFuses: releaseFuses, win: { signExecutable: true },
+            async beforePack({ packager }) {
+              if (!await packager.signIf(verifierFile)) throw new Error('正式包需要先签名 Windows 安装助手。');
+              release.verifierHash = sha256(await readFile(verifierFile));
+              await bundleMain();
+            }
+          } : {})
+        } });
+    } finally {
+      if (marker) await rm(installerMarkerFile);
+    }
 
     const artifact = path.join(root, output, isInstaller ? 'ClaudeBrowser-Setup.exe' : 'ClaudeBrowser.exe');
     const hash = await verifyPackage(artifact, { installer: isInstaller, verifierHash: release?.verifierHash,
