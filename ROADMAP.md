@@ -297,7 +297,7 @@ Windows 0.8.5 两个实验检查包均已通过解包验收，核对内嵌内核
 
 预编译模式用仓库变量 `WINDOWS_NATIVE_CI_INPUT` 提供 `archiveSha256` 与 `engineSha256`，用 Actions 密钥 `WINDOWS_NATIVE_DOWNLOAD_URL` 提供短时下载地址。两项要同时设置，缺失一项或哈希错误会在测试与打包前失败。仓库变量 `WINDOWS_CI_UPLOAD_EXES` 设为 `true` 后，验收成功的未签名 EXE 在 Actions 保留 3 天。检查包不会写入正式 Releases 或更新清单。首轮验收已用本批原生 ZIP 完成，临时 Release 草稿、ZIP 附件与下载设置已清理。常规 Windows 检查包上传保持启用，产物各保留 3 天。
 
-2026-12-08，首个云端运行中，原生安装交接夹具在 runner 默认临时目录设置下触发 `UNSAFE_PATH`。将测试临时目录明确放到 runner 用户目录下的固定磁盘后，沿用原生安全断言复验通过。成功运行的源码为 `6ae1d0f`，任务验证 Electron 45.4.1 ZIP 与 EXE 的原有 SHA-256，TypeScript 与 99 项 Node 测试通过，1 项跳过。三轮原生合成测试、0.8.2 旧资料迁移和重启检查均通过。云端直接打包已编好的内核。 [Windows Actions 运行](https://github.com/ForceMind/Claude-Studio/actions/runs/48219890530)
+2026-12-08，首个云端运行中，原生安装交接夹具在 runner 默认临时目录设置下触发 `UNSAFE_PATH`。将测试临时目录明确放到 runner 用户目录下的固定磁盘后，沿用原生安全断言复验通过。成功运行的源码为 `6ae1d0f`，任务验证 Electron 45.4.1 ZIP 与 EXE 的原有 SHA-256，TypeScript 与 99 项 Node 测试通过，1 项跳过。三轮原生合成测试、0.8.2 旧资料迁移和重启检查均通过。云端直接打包已编好的内核。 [预编译内核运行](https://github.com/ForceMind/Claude-Studio/actions/runs/48219890530/job/148017067541)
 
 | GitHub Actions 0.8.5 检查包 | 字节数 | SHA-256 |
 | --- | ---: | --- |
@@ -305,6 +305,15 @@ Windows 0.8.5 两个实验检查包均已通过解包验收，核对内嵌内核
 | `ClaudeBrowser-Setup.exe` | 154417475 | `f349c11dc996f0adb762b67e9a15da74bcb799f55d66e04973896d119b5f7b30` |
 
 两个 EXE 均通过解包验收。Actions 产物 `16245356586` 含两份未签名检查包，归档 SHA-256 为 `265af7979e3d4482755cada010855257285d65042204377fe6d8ca7a774bca1c`。 [下载 Actions 产物](https://github.com/ForceMind/Claude-Studio/actions/runs/48219890530/artifacts/16245356586)
+
+清理临时原生输入后，使用同一代码提交重跑常规路径。日志确认下载项目锁定的官方 Electron 45.4.1。TypeScript、99 项 Node 测试、三轮合成浏览器回归及 0.8.2 资料迁移和重启检查均通过，1 项 Node 测试按平台跳过。官方内核组中的受限账号普通页面读到 0 项，Service Worker 自身、直接生成页面和缓存页面仍读到 3 项。独立原生内核覆盖这些 Worker 入口。 [官方内核运行](https://github.com/ForceMind/Claude-Studio/actions/runs/48219890530/job/148024665528)
+
+| 常规 Windows 0.8.5 检查包 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `ClaudeBrowser.exe` | 110513900 | `d6db9eff0c64dc902a1c89d2c13db570db672309c447c625f9a20180762d77ad` |
+| `ClaudeBrowser-Setup.exe` | 121474916 | `2ad778458e472d2b72258079646af3e71c42b175ecd3bc4a58f6e6362201e95e` |
+
+两份常规未签名检查包均通过解包验收。Actions 产物 `16246297616` 保留 3 天，归档 SHA-256 为 `e09e68761f89906df34200730cccc8616d4a3ed3715b419faadaec4024cdbe46`。 [下载常规双包](https://github.com/ForceMind/Claude-Studio/actions/runs/48219890530/artifacts/16246297616)
 
 ### 必须通过的验收
 
