@@ -31,15 +31,30 @@ if ($Engine) {
       $inputHashes.engineSha256 -notmatch '^[A-Fa-f0-9]{64}$') {
     throw 'Prebuilt mode requires valid archiveSha256 and engineSha256.'
   }
-  $downloadUrl = $env:NATIVE_DOWNLOAD_URL.Trim()
-  [Uri]$uri = $null
-  if (![Uri]::TryCreate($downloadUrl, [UriKind]::Absolute, [ref]$uri) -or
-      $uri.Scheme -ne 'https' -or $uri.Host -ne 'release-assets.githubusercontent.com' -or !$uri.IsDefaultPort) {
-    throw 'Expected a temporary HTTPS URL from GitHub Release Assets.'
+  $downloadUrls = $env:NATIVE_DOWNLOAD_URL.Trim() -split '\r?\n'
+  if ($downloadUrls.Count -gt 16) { throw 'Expected at most 16 ordered archive parts.' }
+  foreach ($downloadUrl in $downloadUrls) {
+    [Uri]$uri = $null
+    if (![Uri]::TryCreate($downloadUrl, [UriKind]::Absolute, [ref]$uri) -or $uri.UserInfo -or
+        $uri.Scheme -ne 'https' -or $uri.Host -ne 'release-assets.githubusercontent.com' -or !$uri.IsDefaultPort) {
+      throw 'Expected a temporary HTTPS URL from GitHub Release Assets for every archive part.'
+    }
+    if ($env:GITHUB_ACTIONS -eq 'true') { Write-Host "::add-mask::$($downloadUrl.Replace('%', '%25'))" }
   }
 
   $zip = Join-Path $scratch.FullName 'electron-dist.zip'
-  & curl.exe --silent --fail --retry 3 --max-time 180 --output $zip $downloadUrl
+  $part = Join-Path $scratch.FullName 'electron-dist.part'
+  $archive = [IO.File]::Create($zip)
+  try {
+    foreach ($downloadUrl in $downloadUrls) {
+      & curl.exe --silent --fail --retry 3 --max-time 180 --output $part $downloadUrl
+      $stream = [IO.File]::OpenRead($part)
+      try { $stream.CopyTo($archive) } finally { $stream.Dispose() }
+    }
+  } finally {
+    $archive.Dispose()
+    if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
+  }
   Assert-Sha256 $zip $inputHashes.archiveSha256
   $dist = Join-Path $scratch.FullName 'dist'
   Expand-Archive -LiteralPath $zip -DestinationPath $dist
