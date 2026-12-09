@@ -354,7 +354,7 @@ TypeScript、101 项通过 / 1 项跳过的 Node 测试、官方内核三轮合�
 
 **剩余瓶颈（待后续排期）**：
 - **已实测**：`state.ts:saveState` 每次导航/切标签在主线程同步 `writeFileSync(..., { flush: true })`（本机 NVMe p50 2.71 ms / max 4.68 ms，机械盘或高 I/O 下更明显）；主窗口 `win.ready-to-show` 占冷启动大头（属 Chromium 首个渲染/GPU 进程冷启动开销）。
-- **源码定位 / 待实测**：`publish()` 在高频加载事件中未做微任务合并；`switchAccount()` 每次同步重建原生 `Menu`；安装版与便携版现已共用一份 `win-unpacked`，两种 EXE 在验包时各自完整解压 solid `app-64.7z`。
+- **源码定位 / 待实测**：`publish()` 在高频加载事件中未做微任务合并；`switchAccount()` 每次同步重建原生 `Menu`；安装版与便携版现已共用一份 `win-unpacked`，两种 EXE 各自完整解压并验证 `app-64.7z`，便携验包已与安装包构建重叠。
 
 #### 同文档导航状态保存
 
@@ -430,6 +430,29 @@ Windows CI 通过 TypeScript、107 项 Node 测试（另 1 项跳过）、实际
 | --- | ---: | --- |
 | `portable/ClaudeBrowser.exe` | 112587217 | `32339a36b070d60f74a030bae4aeda01a49f1a0af9644f7b377a690ed6c54d1a` |
 | `installer/ClaudeBrowser-Setup.exe` | 121954877 | `8645429507c0597490bbb4789a7ac5f29d9302acfa4da34ef84b4fd40033d173` |
+
+#### Windows 双包独立解包校验
+
+基线用官方 Electron 45.4.1 构建 0.8.5 两份检查 EXE。在同一 Windows x64 runner 上，从两个 EXE 各自提取 `app-64.7z`，对同一对归档测三轮并取双包墙钟时间中位数。便携版用固实归档，安装版用非固实归档。[基线 CI 与逐轮计时](https://github.com/ForceMind/Claude-Studio/actions/runs/48354942954/job/148485445454) · [对照脚本](browser/tests/compare-package-extraction.mjs)
+
+| 双包解包对照 | 三轮中位数 |
+| --- | ---: |
+| 串行完整解压 | 10.18 秒 |
+| 仅提取需要的成员 | 9.17 秒 |
+| 全归档完整性检查后提取需要的成员 | 19.11 秒 |
+| 两份归档并行完整解压 | 5.41 秒 |
+
+只提取指定成员省约 1 秒，但其余成员缺少完整性检查。保留完整性检查再提取需要的成员会增加一次数据遍历。实际优化保留两次独立完整解压：便携 EXE 定稿后，7-Zip 在自己的临时目录验包，同时 NSIS 从 `win-unpacked` 生成安装 EXE。安装 EXE 定稿后使用另一份临时目录验包。双包步骤等待两个结果和清理完成，有失败即停止产物上传。
+
+| 实际 Windows CI 流水线 | 串行 `c08df81` | 重叠 `facfc33` |
+| --- | ---: | ---: |
+| 便携版独立完整解压 | 5.00 秒 | 6.54 秒 |
+| 安装版独立完整解压 | 5.23 秒 | 4.86 秒 |
+| 双包构建、验包及生成 SHA-256 清单 | 112 秒 | 93 秒 |
+
+优化作业中，安装 EXE 开始构建后约 7.61 秒，便携包才验完。两次作业运行在不同 runner，双包整步的 19 秒差距还包含压缩等阶段的波动。单次归档解压耗时未下降，收益来自流水线重叠。[优化后 CI 和验包日志](https://github.com/ForceMind/Claude-Studio/actions/runs/48356271438/job/148490243002)
+
+两个最终 EXE 各自通过外层 PE、归档完整性、内嵌内核、ASAR 应用入口、渲染资源、版本标记与文件哈希验证。Windows CI 通过类型检查、107 项 Node 测试（另 1 项跳过）、回环页面与菜单测试和 0.8.2 资料迁移重启。[双包与 SHA-256 清单](https://github.com/ForceMind/Claude-Studio/actions/runs/48356271438/artifacts/16311735845)
 
 ### 必须通过的验收
 
