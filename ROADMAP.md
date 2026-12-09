@@ -315,6 +315,8 @@ Windows 0.8.5 两个实验检查包均已通过解包验收，核对内嵌内核
 
 两份常规未签名检查包均通过解包验收。Actions 产物 `16246297616` 保留 3 天，归档 SHA-256 为 `e09e68761f89906df34200730cccc8616d4a3ed3715b419faadaec4024cdbe46`。 [下载常规双包](https://github.com/ForceMind/Claude-Studio/actions/runs/48219890530/artifacts/16246297616)
 
+产物命名与校验清单在官方、实验两种模式的合成夹具中验证通过。2026-12-08 的云端运行验证了官方内核产物 `windows-x64-checks-official-electron-0.8.5-1`。从 GitHub 实际上传的 ZIP 核对两个 EXE 的相对路径、大小和 `SHA256SUMS.txt`，清单内两项 SHA-256 与验包日志一致。实验内核的新产物命名本轮用合成夹具验证，原生内核的完整实际验收见前述记录。 [Actions 日志](https://github.com/ForceMind/Claude-Studio/actions/runs/48223377707/job/148028904522) · [下载检查包](https://github.com/ForceMind/Claude-Studio/actions/runs/48223377707/artifacts/16247610107)
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |
