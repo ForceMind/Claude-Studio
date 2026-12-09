@@ -336,21 +336,25 @@ Windows 0.8.5 两个实验检查包均已通过解包验收，核对内嵌内核
    - `verify-package.mjs` 将内外 PE `.text` 哈希及 9 项运行时资源校验改为 `Promise.all` 并行执行，所有断言保持不变。
    - CI 缓存 `.electron-builder-cache` 与校验过 SHA-256 的 0.8.2 迁移种子 `app.asar`。
 
-在相同 GitHub 托管 `windows-2025` runner 与官方 Electron 45.4.1 下，首次冷缓存实测对照（基线 [48223377707](https://github.com/ForceMind/Claude-Studio/actions/runs/48223377707/job/148028904522) → 优化后 [48239342908](https://github.com/ForceMind/Claude-Studio/actions/runs/48239342908/job/148082259801)）：
+在相同 GitHub 托管 `windows-2025` runner 与官方 Electron 45.4.1 下，实测对照（基线 [48223377707](https://github.com/ForceMind/Claude-Studio/actions/runs/48223377707/job/148028904522) → 冷缓存 [48239342908](https://github.com/ForceMind/Claude-Studio/actions/runs/48239342908/job/148082259801) → 热缓存 [48284472726](https://github.com/ForceMind/Claude-Studio/actions/runs/48284472726/job/148235331093)）：
 
-| 指标 | 优化前 | 优化后（冷缓存） | 变化 |
-| --- | ---: | ---: | ---: |
-| 双包构建与验包（`Build and verify`） | 188.0s | 104.0s | -84.0s（-44.7%） |
-| 便携包 7z 压缩段 | 114.8s | 53.3s | -61.5s（-53.6%） |
-| 安装包 NSIS 压缩段 | 41.3s | 28.2s | -13.1s（-31.7%） |
-| CI 作业总耗时 | 282.0s | 174.0s | -108.0s（-38.3%） |
-| 检查包体积（便携 / 安装） | 110.5 MB / 121.5 MB | 112.6 MB / 121.9 MB | +1.87% / +0.38% |
+| 指标 | 优化前 | 优化后（冷缓存） | 优化后（热缓存） | 累计变化 |
+| --- | ---: | ---: | ---: | ---: |
+| 双包构建与验包（`Build and verify`） | 188.0s | 104.0s | 96.0s | -92.0s（-48.9%） |
+| 0.8.2 迁移与重启验证 | 13.0s | 10.0s | 2.0s | -11.0s（-84.6%） |
+| CI 作业总耗时 | 282.0s | 174.0s | 157.0s | -125.0s（-44.3%） |
+| 检查包体积（便携 / 安装） | 110.5 MB / 121.5 MB | 112.6 MB / 121.9 MB | 112.6 MB / 121.9 MB | +1.87% / +0.38% |
 
-TypeScript、100 项通过 / 1 项跳过的 Node 测试、官方内核三轮合成隐私回归、双包解包校验及 0.8.2 资料迁移与重启检查均在本机及 CI 通过。本轮未触及原生内核 C++ 补丁与正式发布签名链路。
+**第二轮应用运行优化（提交 `662a24c`）**：
+1. **冷启动预挂载首标签（`browser/shell/main.ts`）**：`createWindow()` 发起 `win.loadFile(html)` 后，若已配置代理端口立即调用 `void mount(account, selected())`，使首标签的本地 relay 连接、Chromium 渲染进程启动、`profile-empty.html` 引导与 CDP 初始化与主窗口启动并行，但不提前发起外部 `loadURL()`。本机真实启动 `dist-app/main.cjs` 测得“进程启动 → 首标签首个 HTTP 请求到达回环代理”耗时从优化前 `[377.5, 412.0, 465.3] ms`（中位数 **412.0 ms**）降至优化后 `[266.5, 268.7, 270.2, 270.3, 289.6] ms`（中位数 **270.2 ms，-141.8 ms / -34.4%**）。
+2. **主窗口视图布局去重（`browser/shell/main.ts`）**：在 `LiveTab` 缓存上次应用的 `visible` 与 `bounds`，`layout()` 仅在可见性或矩形实际变化时调用 `setVisible()` / `setBounds()`，消除高频标题与加载事件下的冗余跨进程视图调用；新增单元测试覆盖（`npm test` 现为 101 通过、1 跳过）。
+3. **实测无收益未改项**：`network.ts:applyEnvironment()` 中 `Emulation.setUserAgentOverride`（0.5 ms）与 `Emulation.setTimezoneOverride`（0.1 ms）在真实 Electron 45.4.1 上串行总计仅 0.6 ms（并行 2.2 ms），无收益故保留原串行实现。
+
+TypeScript、101 项通过 / 1 项跳过的 Node 测试、官方内核三轮合成隐私回归、双包解包校验及 0.8.2 资料迁移与重启检查均在本机及 CI（[48284472726](https://github.com/ForceMind/Claude-Studio/actions/runs/48284472726/job/148235331093)）通过。本轮未触及原生内核 C++ 补丁与正式发布签名链路。
 
 **剩余瓶颈（待后续排期）**：
-- **已实测**：`state.ts:saveState` 每次导航/切标签在主线程同步 `writeFileSync(..., { flush: true })`（本机 NVMe p50 2.71 ms / max 4.68 ms，机械盘或高 I/O 下更明显），后续可评估防抖异步落盘并在退出前同步刷盘。
-- **源码定位 / 待实测**：冷启动时 `network.connect()` 须等到 `win.once('ready-to-show')` 后才启动，且 `applyEnvironment()` 串行执行 `loadFile(emptyPage)` 与两条 CDP 命令；`publish()` 在高频加载事件中未做微任务合并；`switchAccount()` 每次重建原生菜单；安装版与便携版在 CI 中仍各自打包一份 `win-unpacked` 并在验包时全量解压 solid `app-64.7z`。
+- **已实测**：`state.ts:saveState` 每次导航/切标签在主线程同步 `writeFileSync(..., { flush: true })`（本机 NVMe p50 2.71 ms / max 4.68 ms，机械盘或高 I/O 下更明显）；主窗口 `win.ready-to-show` 占冷启动大头（属 Chromium 首个渲染/GPU 进程冷启动开销）。
+- **源码定位 / 待实测**：`publish()` 在高频加载事件中未做微任务合并；`switchAccount()` 每次同步重建原生 `Menu`；安装版与便携版在 CI 中仍各自打包一份 `win-unpacked` 并在验包时全量解压 solid `app-64.7z`。
 
 ### 必须通过的验收
 
