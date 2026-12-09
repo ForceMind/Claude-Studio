@@ -1,0 +1,114 @@
+name: Windows checks and packages
+
+on:
+  push:
+    branches: [claude-browser]
+    paths:
+      - '.github/workflows/windows-ci.yml'
+      - 'browser/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
+      - 'LICENSE'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/claude-browser'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.1'
+          cache: npm
+
+      - name: Resolve pinned engine input
+        id: engine
+        env:
+          NATIVE_INPUT: ${{ vars.WINDOWS_NATIVE_CI_INPUT }}
+          NATIVE_DOWNLOAD_URL: ${{ secrets.WINDOWS_NATIVE_DOWNLOAD_URL }}
+        run: ./browser/platform/windows-ci-input.ps1 -Engine
+
+      - name: Install dependencies
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm.cmd ci
+          npm.cmd run setup
+
+      - name: Check types and run tests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm.cmd run typecheck
+          npm.cmd test
+
+      - name: Run synthetic account privacy tests
+        env:
+          NATIVE_EXE: ${{ steps.engine.outputs.executable }}
+        run: |
+          if ($env:NATIVE_EXE) {
+            node browser/tests/check-client-hint-runtime.mjs --native-privacy "--electron=$env:NATIVE_EXE"
+          } else {
+            node browser/tests/check-client-hint-runtime.mjs
+          }
+
+      - name: Build and verify portable and installer
+        id: packages
+        env:
+          NATIVE_EXE: ${{ steps.engine.outputs.executable }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric app version.' }
+          $native = @()
+          $kind = 'checks'
+          if ($env:NATIVE_EXE) {
+            $native = @("--native-electron-dist=$([IO.Path]::GetDirectoryName($env:NATIVE_EXE))")
+            $kind = 'native-checks'
+          }
+          node browser/build.mjs --package --check-only @native
+          node browser/build.mjs --package --installer --check-only @native
+          $root = "release/windows/$kind/$version"
+          $installer = "$root/installer/ClaudeBrowser-Setup.exe"
+          $portable = "$root/portable/ClaudeBrowser.exe"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "portable=$portable" >> $env:GITHUB_OUTPUT
+          "installer=$installer" >> $env:GITHUB_OUTPUT
+          "### Windows x64 $version ($kind)" >> $env:GITHUB_STEP_SUMMARY
+          foreach ($path in $portable, $installer) {
+            $file = Get-Item -LiteralPath $path
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+            "- $($file.Name) · $($file.Length) bytes · SHA-256 $hash" >> $env:GITHUB_STEP_SUMMARY
+          }
+
+      - name: Verify old account data migration and restart
+        env:
+          NATIVE_EXE: ${{ steps.engine.outputs.executable }}
+          CURRENT_VERSION: ${{ steps.packages.outputs.version }}
+        run: |
+          ./browser/platform/windows-ci-input.ps1 -MigrationSeed
+          $native = @()
+          if ($env:NATIVE_EXE) { $native = @("--native-electron=$env:NATIVE_EXE") }
+          node browser/tests/check-client-hint-upgrade.mjs 0.8.2 $env:CURRENT_VERSION @native
+
+      - name: Upload verified Windows check packages
+        if: vars.WINDOWS_CI_UPLOAD_EXES == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-checks-${{ steps.packages.outputs.version }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.packages.outputs.portable }}
+            ${{ steps.packages.outputs.installer }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3

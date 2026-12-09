@@ -58,3 +58,7 @@
 开发环境需要 Windows x64 和 Node.js 22.18 或更新版本。在浏览器工作树运行 `npm.cmd ci`、`npm.cmd run setup` 和 `npm.cmd run build`。构建先在 `release/` 生成便携包，解包验证后更新根目录 `ClaudeBrowser.exe`。便携版可用 `npm.cmd run verify:package` 复核根目录的包。安装版用 npm.cmd run build:installer 构建到 release/windows/installer，可用 npm.cmd run verify:package -- --installer 复核。安装版构建和便携版更新策略分开。给打包命令附加 -- --check-only 可生成独立检查包到 release/windows/checks/<version>/，适合只检查代码和包内容。
 
 `npm.cmd run typecheck` 检查 Electron 和 React 代码的类型。`npm.cmd test` 使用合成地址、临时设置和回环代理验证账户、导航恢复及代理故障。EXE 校验直接读取包内的 x64 内核、入口和渲染资源。公开官网本轮采用静态检查，桌面应用的自签升级另有合成会话实测。代理端口可连接仅表示 TCP 监听正常。实际站点登录、语言和时区读数、DNS 代发及宿主联网对照见[浏览器分支路线图](ROADMAP.md#浏览器原型分支)。
+
+### Windows GitHub Actions
+
+`claude-browser` 的应用源码、依赖或工作流变更会触发 Windows x64 合成测试、两种检查包和 0.8.2 合成资料迁移。常规 CI 下载项目固定的官方 Electron。预编译实验内核的输入和验收证据见 [Windows CI 接手](ROADMAP.md#windows-github-actions)。

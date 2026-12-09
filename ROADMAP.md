@@ -291,6 +291,12 @@ Windows 0.8.5 两个实验检查包均已通过解包验收，核对内嵌内核
 
 仓库现有平台 Actions 有 macOS、Android 作业。常规应用校验和基于预编译内核的打包可以安排为独立 Windows Actions 作业。全量 Windows 内核构建需要达到 Chromium 可用磁盘要求的独立 runner。本轮编译阶段已结束，未配置新的 GitHub 工作流或 runner。
 
+### Windows GitHub Actions
+
+使用 `claude-browser` 中的 [Windows 工作流](.github/workflows/windows-ci.yml)。源码、依赖和工作流变更触发 GitHub 托管 Windows x64 作业。常规运行使用锁定的官方 Electron。预编译模式从短时 GitHub Release 附件 URL 下载 ZIP，比较 ZIP 和内核的 SHA-256，再用指定内核运行严格原生合成测试及两种检查包。标准作业还包括 TypeScript、Node 测试和 0.8.2 合成资料迁移。旧版入口从已发布便携包提取并核验哈希，迁移使用临时资料与回环代理。
+
+预编译模式用仓库变量 `WINDOWS_NATIVE_CI_INPUT` 提供 `archiveSha256` 与 `engineSha256`，用 Actions 密钥 `WINDOWS_NATIVE_DOWNLOAD_URL` 提供短时下载地址。两项要同时设置，缺失一项或哈希错误会在测试与打包前失败。仓库变量 `WINDOWS_CI_UPLOAD_EXES` 设为 `true` 后，验收成功的未签名 EXE 在 Actions 保留 3 天。检查包不会写入正式 Releases 或更新清单。首轮在现有 Windows 原生 ZIP 上完成后清理临时草稿与 CI 输入设置。
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |
