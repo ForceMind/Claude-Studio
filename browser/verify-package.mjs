@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, open, readFile, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { extractFile, listPackage } from '@electron/asar';
 import { NtExecutable, NtExecutableResource, Resource } from 'resedit';
 import { installedMarker } from './shell/windows-edition.ts';
@@ -12,8 +13,11 @@ import { installedMarker } from './shell/windows-edition.ts';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const sevenZip = path.join(root, 'node_modules', 'electron-winstaller', 'vendor', '7z-x64.exe');
 
-function archive(args) {
-  return execFileSync(sevenZip, args, { cwd: root, encoding: 'utf8', windowsHide: true });
+const execute = promisify(execFile);
+
+async function archive(args) {
+  const { stdout } = await execute(sevenZip, args, { cwd: root, encoding: 'utf8', windowsHide: true });
+  return stdout;
 }
 
 export async function sha256(file, options) {
@@ -94,16 +98,16 @@ export async function verifyPackage(exe, { installer = false, verifierHash, elec
   await mkdir(tempRoot, { recursive: true });
   const scratch = await mkdtemp(path.join(tempRoot, 'verify-package-'));
   try {
-    const listing = archive(['l', '-slt', exe]);
+    const listing = await archive(['l', '-slt', exe]);
     assert.match(listing, /Type = Nsis/i, 'NSIS archive');
     const nestedArchive = listing.split(/\r?\n/).map(line => line.match(/^Path = (.+\.7z)$/i)?.[1])
       .find(name => name && /(?:^|[\\/])app-64\.7z$/i.test(name));
     assert.ok(nestedArchive, 'x64 app payload in Windows EXE');
-    archive(['e', '-y', '-bsp0', '-o' + scratch, exe, nestedArchive]);
+    await archive(['e', '-y', '-bsp0', '-o' + scratch, exe, nestedArchive]);
     const payload = path.join(scratch, 'app-64.7z');
     const unpacked = path.join(scratch, 'app');
     const extractionStart = performance.now();
-    archive(['x', '-y', '-bsp0', '-o' + unpacked, payload]);
+    await archive(['x', '-y', '-bsp0', '-o' + unpacked, payload]);
     console.log(path.basename(exe) + ' app-64.7z full extraction: ' + (performance.now() - extractionStart).toFixed(1) + ' ms');
     const engine = path.join(unpacked, 'ClaudeBrowser.exe');
     const reference = electronExecutable ?? path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe');

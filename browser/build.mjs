@@ -86,15 +86,14 @@ if (packaging) {
   const { verifyPackage, sha256: hashFile } = await import('./verify-package.mjs');
   const { version } = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
   const checksRoot = path.join('release', 'windows', nativeElectronDist ? 'native-checks' : 'checks', version);
-  const targets = buildAll ? [false, true] : [installer];
-  for (const isInstaller of targets) {
+  async function packageEdition(isInstaller) {
     const prepackaged = buildAll && isInstaller ? path.join(root, checksRoot, 'portable', 'win-unpacked') : undefined;
     const installerMarkerFile = prepackaged ? path.join(prepackaged, 'resources', installedMarker) : path.join(tempRoot, installedMarker);
     if (isInstaller && !prepackaged) await writeFile(installerMarkerFile, 'installed\n');
     const output = checkOnly ? path.join(checksRoot, isInstaller ? 'installer' : 'portable') :
       isInstaller ? (release ? 'release/windows/stable/installer' : 'release/windows/installer') :
       (release ? 'release/windows/stable' : 'release');
-    // The portable target above has finished archiving and verification before the marker is added.
+    // The portable EXE is finalized before the shared application directory gets the installation marker.
     const marker = prepackaged ? await open(installerMarkerFile, 'wx') : undefined;
     try {
       if (marker) {
@@ -124,9 +123,13 @@ if (packaging) {
       if (marker) await rm(installerMarkerFile);
     }
 
-    const artifact = path.join(root, output, isInstaller ? 'ClaudeBrowser-Setup.exe' : 'ClaudeBrowser.exe');
-    const hash = await verifyPackage(artifact, { installer: isInstaller, verifierHash: release?.verifierHash,
-      electronExecutable: nativeElectronDist ? path.join(nativeElectronDist, 'electron.exe') : undefined });
+    return path.join(root, output, isInstaller ? 'ClaudeBrowser-Setup.exe' : 'ClaudeBrowser.exe');
+  }
+
+  const electronExecutable = nativeElectronDist && path.join(nativeElectronDist, 'electron.exe');
+
+  async function verifyEdition(artifact, isInstaller) {
+    const hash = await verifyPackage(artifact, { installer: isInstaller, verifierHash: release?.verifierHash, electronExecutable });
     if (release) {
       if (!release.verifierHash) throw new Error('正式包缺少签名安装助手。');
       const { verifyWindowsArtifact } = await import('./platform/windows-artifact.mjs');
@@ -161,5 +164,18 @@ if (packaging) {
       const installed = await updateLocalLauncher(artifact, hash);
       if (installed) console.log('本机已更新：' + installed);
     }
+  }
+
+  if (buildAll) {
+    const portable = await packageEdition(false);
+    // Verification reads the finalized EXE into its own scratch directory, while NSIS reads win-unpacked.
+    const results = await Promise.allSettled([
+      verifyEdition(portable, false),
+      packageEdition(true).then(artifact => verifyEdition(artifact, true))
+    ]);
+    const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
+    if (failures.length) throw new AggregateError(failures, 'Windows 双包构建或校验失败。');
+  } else {
+    await verifyEdition(await packageEdition(installer), installer);
   }
 }
