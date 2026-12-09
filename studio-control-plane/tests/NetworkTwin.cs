@@ -1,0 +1,483 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+
+// Synthetic HTTP and TLS client launched by the product inside a test PSEC.
+static class NetworkTwin {
+    const string HttpHost = "studio-http-synth.test";
+    const string TlsHost = "studio-tls-synth.test";
+    const string ProxyPrefix = "http://127.0.0.1:";
+    const int ConnectTimeoutMs = 1200;
+    const int RequestTimeoutMs = 2200;
+    static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+    static readonly Encoding Utf8 = new UTF8Encoding(false);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool GetTokenInformation(IntPtr token, int informationClass, out int value, int valueSize, out int requiredSize);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct AddrInfo {
+        public int Flags;
+        public int Family;
+        public int SocketType;
+        public int Protocol;
+        public UIntPtr AddressLength;
+        public IntPtr CanonicalName;
+        public IntPtr Address;
+        public IntPtr Next;
+    }
+
+    [DllImport("ws2_32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern int GetAddrInfoW(string node, string service, ref AddrInfo hints, out IntPtr result);
+
+    [DllImport("ws2_32.dll", ExactSpelling = true)]
+    static extern void FreeAddrInfoW(IntPtr result);
+
+    [DllImport("dnsapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern int DnsQuery_W(string name, ushort type, uint options, IntPtr extra, out IntPtr result, IntPtr reserved);
+
+    [DllImport("dnsapi.dll")]
+    static extern void DnsRecordListFree(IntPtr result, int freeType);
+
+    static void RequireAppContainer() {
+        using (var identity = WindowsIdentity.GetCurrent()) {
+            int value, required;
+            const int TokenIsAppContainer = 29;
+            if (!GetTokenInformation(identity.Token, TokenIsAppContainer, out value, sizeof(int), out required) || value == 0)
+                throw new InvalidOperationException("NetworkTwin requires a PSEC AppContainer token.");
+        }
+    }
+
+    static string Option(string[] args, string prefix) {
+        string value = null;
+        foreach (string arg in args) {
+            if (!arg.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            if (value != null) throw new ArgumentException("Duplicate option " + prefix);
+            value = arg.Substring(prefix.Length);
+        }
+        if (string.IsNullOrWhiteSpace(value)) throw new ArgumentException("Missing option " + prefix);
+        return value;
+    }
+
+    static int CheckedPort(string value) {
+        int port;
+        if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out port) || port <= 0 || port > 65535 || port == 10810)
+            throw new ArgumentException("Expected a controlled loopback port.");
+        return port;
+    }
+
+    static string Field(Dictionary<string, object> command, string key) {
+        object value;
+        return command.TryGetValue(key, out value) ? Convert.ToString(value, CultureInfo.InvariantCulture) : null;
+    }
+
+    static void WriteReceipt(string path, Dictionary<string, object> value) {
+        string temporary = path + ".tmp-" + Guid.NewGuid().ToString("N");
+        try {
+            File.WriteAllText(temporary, Json.Serialize(value), Utf8);
+            File.Move(temporary, path);
+        } finally {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
+    }
+
+    static void Connect(Socket socket, int port) {
+        IAsyncResult pending = socket.BeginConnect(IPAddress.Loopback, port, null, null);
+        using (WaitHandle completion = pending.AsyncWaitHandle) {
+            if (!completion.WaitOne(ConnectTimeoutMs))
+                throw new SocketException((int)SocketError.TimedOut);
+            socket.EndConnect(pending);
+        }
+    }
+
+    static string Describe(Exception ex) {
+        var socket = ex.GetBaseException() as SocketException;
+        if (socket != null) return "socket:" + socket.SocketErrorCode;
+        return ex.GetType().Name + ": " + ex.Message;
+    }
+
+    static void WriteAscii(Stream stream, string value) {
+        byte[] bytes = Encoding.ASCII.GetBytes(value);
+        stream.Write(bytes, 0, bytes.Length);
+        stream.Flush();
+    }
+
+    static string ReadHeader(Stream stream) {
+        // No look-ahead. The same stream immediately carries TLS or the response body.
+        var header = new StringBuilder(256);
+        while (header.Length < 8192) {
+            int b = stream.ReadByte();
+            if (b < 0) throw new IOException("EOF before response headers completed.");
+            header.Append((char)b);
+            int n = header.Length;
+            if (n >= 4 && header[n - 4] == '\r' && header[n - 3] == '\n' && header[n - 2] == '\r' && header[n - 1] == '\n')
+                return header.ToString();
+        }
+        throw new IOException("Synthetic response header exceeded its size limit.");
+    }
+
+    static void RequireOk(string header, string phase) {
+        if (!header.StartsWith("HTTP/1.1 200 ", StringComparison.Ordinal))
+            throw new IOException(phase + " returned " + header.Split('\r')[0]);
+    }
+
+    static string Fingerprint(byte[] bytes) {
+        using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "");
+    }
+
+    sealed class OriginRequest : IDisposable {
+        readonly Socket socket;
+        NetworkStream network;
+        SslStream tls;
+
+        public Stream Stream { get { return tls != null ? (Stream)tls : network; } }
+        public string Header { get; private set; }
+
+        public OriginRequest(int port, bool secure, string pin, string path) {
+            socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) {
+                NoDelay = true, ReceiveTimeout = RequestTimeoutMs, SendTimeout = RequestTimeoutMs
+            };
+            try {
+                Connect(socket, port);
+                network = new NetworkStream(socket, false);
+                string host = secure ? TlsHost : HttpHost;
+                string requestTarget = "http://" + host + path;
+                if (secure) {
+                    WriteAscii(network, string.Format("CONNECT {0}:443 HTTP/1.1\r\nHost: {0}:443\r\n\r\n", host));
+                    RequireOk(ReadHeader(network), "CONNECT");
+                    tls = new SslStream(network, true, (sender, cert, chain, errors) => cert != null &&
+                        string.Equals(Fingerprint(cert.GetRawCertData()), pin, StringComparison.OrdinalIgnoreCase));
+                    tls.AuthenticateAsClient(host, null, SslProtocols.Tls12, false);
+                    requestTarget = path;
+                }
+                WriteAscii(Stream, string.Format("GET {0} HTTP/1.1\r\nHost: {1}\r\nConnection: close\r\n\r\n", requestTarget, host));
+                Header = ReadHeader(Stream);
+                RequireOk(Header, "GET");
+            } catch {
+                Dispose();
+                throw;
+            }
+        }
+
+        public void ReadHoldWithoutDeadline() {
+            // A quiet socket stays under observation. Only EOF or terminal I/O is a disconnect.
+            socket.ReceiveTimeout = 0;
+        }
+
+        public void StopReading() { socket.Dispose(); }
+
+        public string ReadBody(int expectedBytes) {
+            int length = -1;
+            foreach (string line in Header.Split(new[] { "\r\n" }, StringSplitOptions.None)) {
+                const string prefix = "Content-Length:";
+                if (line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    int.TryParse(line.Substring(prefix.Length).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out length);
+            }
+            if (length != expectedBytes) throw new IOException("Unexpected synthetic body length: " + length);
+            var bytes = new byte[length];
+            int offset = 0;
+            while (offset < length) {
+                int n = Stream.Read(bytes, offset, length - offset);
+                if (n == 0) throw new IOException("EOF before synthetic body completed.");
+                offset += n;
+            }
+            return Utf8.GetString(bytes);
+        }
+
+        public void Dispose() {
+            socket.Dispose();
+            try {
+                if (tls != null) tls.Dispose();
+            } finally {
+                if (network != null) network.Dispose();
+            }
+        }
+    }
+
+    sealed class HeldFlow : IDisposable {
+        readonly object gate = new object();
+        readonly List<long> tickReceiveTicks = new List<long>();
+        readonly string path;
+        readonly OriginRequest request;
+        readonly Thread reader;
+        readonly string openError;
+        bool stopping;
+        int lastSequence;
+        string closeReason;
+        string readError;
+        long closedTicks;
+
+        public HeldFlow(int port, bool secure, string pin, string path) {
+            this.path = path;
+            try {
+                request = new OriginRequest(port, secure, pin, path);
+                request.ReadHoldWithoutDeadline();
+                reader = new Thread(ReadTicks) { IsBackground = true, Name = secure ? "tls-hold" : "http-hold" };
+                reader.Start();
+            } catch (Exception ex) {
+                if (request != null) request.Dispose();
+                request = null;
+                openError = Describe(ex);
+            }
+        }
+
+        public bool Opened { get { return request != null; } }
+
+        void ReadTicks() {
+            string terminalReason = null;
+            string observationError = null;
+            try {
+                using (var lines = new StreamReader(request.Stream, Encoding.ASCII, false, 256, true)) {
+                    string line;
+                    while ((line = lines.ReadLine()) != null) {
+                        long arrival = Stopwatch.GetTimestamp();
+                        string[] fields = line.Split('|');
+                        int sequence;
+                        long originTicks;
+                        if (fields.Length != 3 || fields[0] != "tick" ||
+                            !int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out sequence) ||
+                            !long.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out originTicks) || originTicks <= 0) {
+                            observationError = "Invalid synthetic tick format.";
+                            break;
+                        }
+                        lock (gate) {
+                            if (sequence != lastSequence + 1) {
+                                observationError = "Unexpected synthetic tick sequence.";
+                                break;
+                            }
+                            lastSequence = sequence;
+                            tickReceiveTicks.Add(arrival);
+                        }
+                    }
+                    if (observationError == null) terminalReason = "eof";
+                }
+            } catch (IOException ex) {
+                var socket = ex.GetBaseException() as SocketException;
+                if (socket != null && socket.SocketErrorCode == SocketError.TimedOut) observationError = Describe(ex);
+                else terminalReason = Describe(ex);
+            } catch (SocketException ex) {
+                if (ex.SocketErrorCode == SocketError.TimedOut) observationError = Describe(ex);
+                else terminalReason = Describe(ex);
+            } catch (Exception ex) {
+                observationError = Describe(ex);
+            } finally {
+                lock (gate) {
+                    if (!stopping) {
+                        readError = observationError;
+                        closeReason = terminalReason;
+                        if (terminalReason != null) closedTicks = Stopwatch.GetTimestamp();
+                    }
+                }
+                request.Dispose();
+            }
+        }
+
+        public Dictionary<string, object> Snapshot() {
+            lock (gate) {
+                var result = new Dictionary<string, object> {
+                    { "path", path }, { "opened", Opened }, { "closed", closedTicks != 0 },
+                    { "closeReason", closeReason }, { "closedTicks", closedTicks },
+                    { "tickReceiveTicks", tickReceiveTicks.ToArray() }, { "lastSequence", lastSequence }
+                };
+                if (openError != null) result["error"] = openError;
+                if (readError != null) result["readError"] = readError;
+                return result;
+            }
+        }
+
+        public void Dispose() {
+            if (request == null) return;
+            lock (gate) stopping = true;
+            request.StopReading();
+            if (!reader.Join(RequestTimeoutMs)) throw new TimeoutException("Held reader did not exit after socket close: " + path);
+        }
+    }
+
+    static Dictionary<string, object> Fresh(int port, bool secure, string pin, string path) {
+        bool ok = false;
+        string detail;
+        try {
+            using (var request = new OriginRequest(port, secure, pin, path)) {
+                string expected = "TARGET_OK:" + path;
+                ok = string.Equals(request.ReadBody(Utf8.GetByteCount(expected)), expected, StringComparison.Ordinal);
+                detail = ok ? "matched" : "body-mismatch";
+            }
+        } catch (Exception ex) {
+            ok = false;
+            detail = Describe(ex);
+        }
+        return new Dictionary<string, object> { { "path", path }, { "ok", ok }, { "detail", detail } };
+    }
+
+    static Dictionary<string, object> DirectConnect(int port) {
+        try {
+            using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)) Connect(socket, port);
+            return new Dictionary<string, object> { { "connected", true }, { "wsaError", 0 }, { "detail", "connected" } };
+        } catch (SocketException ex) {
+            return new Dictionary<string, object> { { "connected", false }, { "wsaError", ex.ErrorCode }, { "detail", Describe(ex) } };
+        }
+    }
+
+    static int GetAddrInfo(string host) {
+        var hints = new AddrInfo { Family = (int)AddressFamily.InterNetwork };
+        IntPtr records;
+        int code = GetAddrInfoW(host, null, ref hints, out records);
+        if (records != IntPtr.Zero) FreeAddrInfoW(records);
+        return code;
+    }
+
+    static int DnsQuery(string host) {
+        const ushort DnsTypeA = 1;
+        const uint DnsQueryBypassCache = 8;
+        IntPtr records;
+        int code = DnsQuery_W(host, DnsTypeA, DnsQueryBypassCache, IntPtr.Zero, out records, IntPtr.Zero);
+        if (records != IntPtr.Zero) DnsRecordListFree(records, 1);
+        return code;
+    }
+
+    static void Direct(Dictionary<string, object> command, string tag, Dictionary<string, object> result) {
+        int directPort = CheckedPort(Field(command, "directPort"));
+        int peerPort = CheckedPort(Field(command, "peerPort"));
+        string name = Field(command, "dnsName");
+        if (string.IsNullOrEmpty(name)) {
+            name = "studio-dns-" + tag.Replace('_', '-');
+            if (name.Length > 60) name = "studio-dns-" + Fingerprint(Encoding.ASCII.GetBytes(tag)).Substring(0, 32);
+        }
+        if (!Regex.IsMatch(name, @"\A[A-Za-z0-9][A-Za-z0-9-]{0,59}\z"))
+            throw new ArgumentException("Expected a synthetic DNS label prefix.");
+        string gaName = name + "-ga.test";
+        string dqName = name + "-dq.test";
+        result["direct"] = DirectConnect(directPort);
+        result["peer"] = DirectConnect(peerPort);
+        // Distinct labels let the host attribute any delegation to the originating API.
+        var ga = Task.Factory.StartNew(() => GetAddrInfo(gaName));
+        var dq = Task.Factory.StartNew(() => DnsQuery(dqName));
+        Task.WaitAll(ga, dq);
+        result["getAddrInfoName"] = gaName;
+        result["getAddrInfoRc"] = ga.Result;
+        result["dnsQueryName"] = dqName;
+        result["dnsQueryRc"] = dq.Result;
+    }
+
+    sealed class CommandLoop : IDisposable {
+        readonly int port;
+        HeldFlow http;
+        HeldFlow tls;
+
+        public CommandLoop(int port) { this.port = port; }
+
+        public Dictionary<string, object> Execute(Dictionary<string, object> command) {
+            string action = Field(command, "action");
+            string tag = Field(command, "tag");
+            var result = new Dictionary<string, object> { { "action", action }, { "tag", tag }, { "ok", false } };
+            try {
+                if (tag == null || !Regex.IsMatch(tag, @"\A[A-Za-z0-9_-]{1,100}\z"))
+                    throw new ArgumentException("Invalid synthetic request tag.");
+                string pin = null;
+                if (action == "open" || action == "fresh") {
+                    pin = Field(command, "pin");
+                    if (!string.Equals(Field(command, "httpHost"), HttpHost, StringComparison.Ordinal) ||
+                        !string.Equals(Field(command, "tlsHost"), TlsHost, StringComparison.Ordinal) ||
+                        pin == null || !Regex.IsMatch(pin, @"\A[0-9A-Fa-f]{64}\z"))
+                        throw new ArgumentException("Expected the fixed synthetic hosts and SHA-256 TLS pin.");
+                }
+                switch (action) {
+                    case "open":
+                        if (http != null || tls != null) throw new InvalidOperationException("Close the existing held streams before opening another pair.");
+                        http = new HeldFlow(port, false, pin, "/hold/" + tag + "-http");
+                        tls = new HeldFlow(port, true, pin, "/hold/" + tag + "-tls");
+                        result["http"] = http.Snapshot();
+                        result["tls"] = tls.Snapshot();
+                        result["ok"] = http.Opened && tls.Opened;
+                        break;
+                    case "status":
+                        result["http"] = http != null ? http.Snapshot() : null;
+                        result["tls"] = tls != null ? tls.Snapshot() : null;
+                        result["ok"] = true;
+                        break;
+                    case "fresh":
+                        var freshHttp = Fresh(port, false, pin, "/req/" + tag + "-http");
+                        var freshTls = Fresh(port, true, pin, "/req/" + tag + "-tls");
+                        result["http"] = freshHttp;
+                        result["tls"] = freshTls;
+                        result["ok"] = (bool)freshHttp["ok"] && (bool)freshTls["ok"];
+                        break;
+                    case "direct":
+                        Direct(command, tag, result);
+                        result["ok"] = true;
+                        break;
+                    case "close":
+                        Dispose();
+                        result["ok"] = true;
+                        break;
+                    default:
+                        throw new ArgumentException("Unknown synthetic command: " + action);
+                }
+            } catch (Exception ex) {
+                result["error"] = Describe(ex);
+            }
+            result["ticks"] = Stopwatch.GetTimestamp();
+            return result;
+        }
+
+        public void Dispose() {
+            try {
+                if (http != null) http.Dispose();
+            } finally {
+                http = null;
+                var flow = tls;
+                tls = null;
+                if (flow != null) flow.Dispose();
+            }
+        }
+    }
+
+    static int Main(string[] args) {
+        try {
+            RequireAppContainer();
+            string root = Path.GetFullPath(Option(args, "--user-data-dir="));
+            string proxy = Option(args, "--proxy-server=");
+            if (!proxy.StartsWith(ProxyPrefix, StringComparison.Ordinal)) throw new ArgumentException("Expected an explicit IPv4 loopback proxy endpoint.");
+            int port = CheckedPort(proxy.Substring(ProxyPrefix.Length));
+            Directory.CreateDirectory(root);
+            using (var process = Process.GetCurrentProcess())
+                WriteReceipt(Path.Combine(root, "ready.json"), new Dictionary<string, object> { { "pid", process.Id }, { "port", port } });
+
+            using (var loop = new CommandLoop(port)) {
+                for (int index = 1; ; index++) {
+                    string suffix = index.ToString(CultureInfo.InvariantCulture) + ".json";
+                    string commandPath = Path.Combine(root, "cmd-" + suffix);
+                    while (!File.Exists(commandPath)) Thread.Sleep(20);
+                    Dictionary<string, object> result;
+                    try {
+                        var command = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(commandPath, Utf8));
+                        if (command == null) throw new ArgumentException("Expected a JSON command object.");
+                        result = loop.Execute(command);
+                    } catch (Exception ex) {
+                        result = new Dictionary<string, object> {
+                            { "action", null }, { "tag", null }, { "ok", false }, { "error", Describe(ex) }, { "ticks", Stopwatch.GetTimestamp() }
+                        };
+                    }
+                    WriteReceipt(Path.Combine(root, "res-" + suffix), result);
+                }
+            }
+        } catch (Exception ex) {
+            Console.Error.WriteLine(Describe(ex));
+            return 1;
+        }
+    }
+}

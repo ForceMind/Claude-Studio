@@ -1,9 +1,14 @@
 [CmdletBinding()]
 param(
-    [string]$OutDir = ''
+    [string]$OutDir = '',
+    [switch]$IncludeIntegrationReceipts
 )
 $ErrorActionPreference = 'Stop'
 if (!$OutDir) { $OutDir = Join-Path $PSScriptRoot 'bin' }
+if ($IncludeIntegrationReceipts -and
+    ([IO.Path]::GetFullPath($OutDir).TrimEnd('\') -ieq (Join-Path $PSScriptRoot 'bin'))) {
+    throw 'Use a separate output directory for the instrumented integration build.'
+}
 
 $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $wpfDir = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\WPF'
@@ -46,6 +51,10 @@ $sources = @(
     (Join-Path $mockDir 'windows-lab-wfp.cs'),
     (Join-Path $mockDir 'windows-lab-wfp-container.cs')
 )
+
+if ($IncludeIntegrationReceipts) {
+    $sources += Join-Path $PSScriptRoot 'tests\LabWfpManifest.cs'
+}
 
 $args = @(
     '/nologo',

@@ -55,6 +55,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-phase5-control-pl
 # 运行双空间代理协议级健康探测与 N3 故障矩阵合成回归（含宿主 DNS/旧连接/新连接对照）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-proxy-health.ps1
 
+# A 方案实机联调。在取得本轮管理员授权后，从 studio-control-plane 目录执行。
+# bin 使用新目录，reports 使用独立空目录，均位于当前工作树的忽略目录。
+$run = Join-Path (Split-Path $PWD.Path -Parent) ('.prototype\proxy-health-' + [guid]::NewGuid().ToString('N'))
+$reports = [IO.Directory]::CreateDirectory((Join-Path $run 'reports')).FullName
+$bin = Join-Path $run 'bin'
+.\build-real-proxy-health.ps1 -OutDir $bin
+.\test-real-proxy-health.ps1 -BinDir $bin -ReportDir $reports
+
 # 运行方式 1 长期账户归属与临时 NTFS 权限恢复实机验收（需 UAC，结束自动全量清理）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-real-ownership-and-acl.ps1
 

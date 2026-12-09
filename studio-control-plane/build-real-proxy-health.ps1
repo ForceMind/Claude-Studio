@@ -1,0 +1,16 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$OutDir)
+$ErrorActionPreference = 'Stop'
+$OutDir = [IO.Path]::GetFullPath($OutDir)
+if (Test-Path -LiteralPath $OutDir) { throw 'Supply a new directory for the simulator and instrumented build.' }
+& (Join-Path $PSScriptRoot 'build.ps1') -OutDir $OutDir -IncludeIntegrationReceipts
+$csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$tests = Join-Path $PSScriptRoot 'tests'
+$refs = @('/reference:System.Web.Extensions.dll', '/reference:System.Security.dll')
+& $csc /nologo /platform:x64 /target:winexe /optimize+ @refs "/out:$OutDir\NetworkTwin.exe" (Join-Path $tests 'NetworkTwin.cs')
+if ($LASTEXITCODE -ne 0) { throw 'Network simulator compilation failed.' }
+& $csc /nologo /platform:x64 /target:library /optimize+ @refs "/reference:$OutDir\ClaudeStudioControlPlane.exe" "/out:$OutDir\RealProxyIntegration.dll" (Join-Path $tests 'ProxyHealthTests.cs') (Join-Path $tests 'RealProxyIntegration.cs')
+if ($LASTEXITCODE -ne 0) { throw 'Integration runner compilation failed.' }
+foreach ($file in 'StudioLayer1Psec.exe','StudioLayer2DesktopHost.exe','StudioProxyOwner.exe','NetworkTwin.exe','RealProxyIntegration.dll','ClaudeStudioControlPlane.exe') {
+    Get-FileHash -LiteralPath (Join-Path $OutDir $file) -Algorithm SHA256 | Select-Object Hash,@{n='Name';e={$file}}
+}

@@ -1,0 +1,86 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Web.Script.Serialization;
+
+namespace ClaudeStudio.ControlPlane {
+    // Compiled only into the integration test build. The caller owns the ACL lease
+    // and supplies an administrator-protected directory for these receipts.
+    public sealed partial class RealDesktopPsecBackend {
+        readonly string labManifestDirectory;
+
+        public RealDesktopPsecBackend(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, string helperBinDir,
+            string upstreamHost, int upstreamPort, bool zeroEgress, UpstreamHealthProbeConfig probe,
+            string manifestDirectory)
+            : this(a, b, helperBinDir, upstreamHost, upstreamPort, zeroEgress,
+                ValidateLabConfig(upstreamHost, upstreamPort, probe, manifestDirectory)) {
+            labManifestDirectory = manifestDirectory;
+        }
+
+        static UpstreamHealthProbeConfig ValidateLabConfig(string host, int port,
+            UpstreamHealthProbeConfig probe, string directory) {
+            if (host != "127.0.0.1" || port == 10810 || probe == null ||
+                probe.TargetHost != "studio-tls-synth.test" || probe.HttpTargetHost != "studio-http-synth.test" ||
+                !Directory.Exists(directory) || Directory.GetFileSystemEntries(directory).Length != 0)
+                throw new InvalidOperationException("Invalid loopback fixture or manifest directory.");
+            return probe;
+        }
+
+        public sealed class LabRuleReceipt {
+            public string Space { get; set; }
+            public Guid Sublayer { get; set; }
+            public Guid[] Keys { get; set; }
+            public string ContainerSid { get; set; }
+            public ushort Port { get; set; }
+            public ushort Weight { get; set; }
+        }
+
+        partial void RecordLabRulesBeforeInstall(SpaceId space, Slot slot) {
+            if (labManifestDirectory == null) return;
+            var record = new LabRuleReceipt { Space = space.ToString(), Sublayer = slot.WfpSub,
+                Keys = slot.WfpKeys, ContainerSid = slot.ContainerSid, Port = (ushort)slot.ProxyPort,
+                Weight = slot.WfpWeight };
+            string destination = Path.Combine(labManifestDirectory, space + ".json");
+            // InstallStatic runs only after the complete receipt has been flushed and renamed.
+            byte[] bytes = Encoding.UTF8.GetBytes(json.Serialize(record));
+            using (var f = new FileStream(destination + ".new", FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                f.Write(bytes, 0, bytes.Length);
+                f.Flush(true);
+            }
+            File.Move(destination + ".new", destination);
+        }
+
+        static LabRuleReceipt ReadLabReceipt(string directory, SpaceId id) {
+            var record = new JavaScriptSerializer().Deserialize<LabRuleReceipt>(
+                File.ReadAllText(Path.Combine(directory, id + ".json"), Encoding.UTF8));
+            if (record == null || record.Space != id.ToString() || record.Keys == null ||
+                record.Keys.Length != 5 || record.Sublayer == Guid.Empty || record.Port == 10810 ||
+                string.IsNullOrEmpty(record.ContainerSid) || !record.ContainerSid.StartsWith("S-1-15-2-", StringComparison.Ordinal))
+                throw new InvalidDataException("Invalid WFP lab receipt.");
+            return record;
+        }
+
+        public static bool VerifyLabRules(string directory, SpaceId space, bool exceptionOpen) {
+            var r = ReadLabReceipt(directory, space);
+            StudioLabWfp.VerifyStatic(r.Sublayer, r.Keys, r.ContainerSid, r.Port, r.Weight, exceptionOpen);
+            return true;
+        }
+
+        public static void RecoverLabRules(string directory) {
+            foreach (var space in new[] { SpaceId.A, SpaceId.B }) {
+                if (!File.Exists(Path.Combine(directory, space + ".json"))) continue;
+                var r = ReadLabReceipt(directory, space);
+                try {
+                    StudioLabWfp.VerifyStaticAbsent(r.Sublayer, r.Keys, r.ContainerSid, r.Port);
+                } catch (IOException) {
+                    // RemoveStatic checks the full identity and membership of surviving
+                    // filters inside one transaction; it refuses a live dynamic exception.
+                    StudioLabWfp.RemoveStatic(r.Sublayer, r.Keys, r.ContainerSid, r.Port, r.Weight);
+                }
+                StudioLabWfp.VerifyStaticAbsent(r.Sublayer, r.Keys, r.ContainerSid, r.Port);
+                if (StudioLabWfp.CountFiltersReferencingPackage(r.ContainerSid) != 0)
+                    throw new IOException("Residual PSEC filters for the lab identity.");
+            }
+        }
+    }
+}

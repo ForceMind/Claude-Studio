@@ -5,6 +5,7 @@ using System.IO;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -19,11 +20,11 @@ using ClaudeStudio.ControlPlane;
 static class ProxyHealthTests {
     static readonly double TicksPerMs = Stopwatch.Frequency / 1000.0;
 
-    static double ElapsedMs(long startTicks, long endTicks) {
+    internal static double ElapsedMs(long startTicks, long endTicks) {
         return Math.Round((endTicks - startTicks) / TicksPerMs, 2);
     }
 
-    static X509Certificate2 CreateEphemeralSelfSignedCert(string dnsName) {
+    internal static X509Certificate2 CreateEphemeralSelfSignedCert(string dnsName) {
         using (var rsa = RSA.Create(2048)) {
             var req = new CertificateRequest("CN=" + dnsName, rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             var san = new SubjectAlternativeNameBuilder();
@@ -46,7 +47,7 @@ static class ProxyHealthTests {
     }
 
     // Controlled synthetic HTTP & HTTPS targets recording every hit with monotonic timestamp and path/nonce.
-    sealed class ControlledTarget : IDisposable {
+    internal sealed class ControlledTarget : IDisposable {
         readonly TcpListener listener;
         readonly X509Certificate2 tlsCert;
         readonly object gate = new object();
@@ -193,7 +194,9 @@ static class ProxyHealthTests {
     //   serve | refuse | silent | fake-connect-200 | wrong-cert | stopped (listener closed)
     // Note: in refuse/silent/fake-connect-200 modes, already-established tunnels stay open on the upstream side
     // so that ONLY the product relay watchdog's protocol probe can detect the fault and tear down old streams!
-    sealed class ControlledUpstreamProxy : IDisposable {
+    internal sealed class ControlledUpstreamProxy : IDisposable {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
         readonly int httpTargetPort;
         readonly int tlsTargetPort;
         readonly int wrongCertTlsPort;
@@ -221,6 +224,13 @@ static class ProxyHealthTests {
         public void StartListening(int requestedPort = 0) {
             if (listenerRunning) return;
             listener = new TcpListener(IPAddress.Loopback, requestedPort > 0 ? requestedPort : Port);
+            // A ProxyOwner child uses redirected stdio. With an inheritable socket
+            // that child can keep the listening port alive after listener.Stop().
+            if (!SetHandleInformation(listener.Server.Handle, 1, 0)) {
+                int error = Marshal.GetLastWin32Error();
+                listener.Stop();
+                throw new System.ComponentModel.Win32Exception(error, "Seal synthetic upstream listener");
+            }
             listener.Server.ExclusiveAddressUse = true;
             listener.Start(64);
             Port = ((IPEndPoint)listener.LocalEndpoint).Port;
@@ -585,7 +595,7 @@ static class ProxyHealthTests {
     }
 
     // Independent Host Continuity Control (persistent old TCP + fresh new TCP + live public DNS)
-    sealed class HostContinuityMonitor : IDisposable {
+    internal sealed class HostContinuityMonitor : IDisposable {
         readonly TcpListener listener;
         readonly TcpClient oldClient;
         readonly TcpClient oldServer;

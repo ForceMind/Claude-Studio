@@ -31,7 +31,7 @@ namespace ClaudeStudio.ControlPlane {
 
     // Production-grade Real Desktop 3-Layer PSEC 1.1 + 4 Static BLOCK WFP + Dynamic ProxyOwner + EmbeddedDualProxyRelay backend.
     // Directly integrates the verified Option A real official Claude Desktop dual-space launch chain into StudioEngine!
-    public sealed class RealDesktopPsecBackend : ISpaceRuntimeBackend, IEmbeddedRelayBackend {
+    public sealed partial class RealDesktopPsecBackend : ISpaceRuntimeBackend, IEmbeddedRelayBackend {
         sealed class Slot {
             public readonly object SlotGate = new object();
             public RealDesktopSpaceSpec Spec;
@@ -74,7 +74,11 @@ namespace ClaudeStudio.ControlPlane {
         public string BackendModeLabel { get { return "Live 3-Layer PSEC 1.1 + WFP + Embedded Proxy Mode (Option B)"; } }
 
         public RealDesktopPsecBackend(RealDesktopSpaceSpec specA, RealDesktopSpaceSpec specB, string helperBinDir,
-            string upstreamHost, int upstreamPort, bool zeroEgressTestMode) {
+            string upstreamHost, int upstreamPort, bool zeroEgressTestMode)
+            : this(specA, specB, helperBinDir, upstreamHost, upstreamPort, zeroEgressTestMode, null) { }
+
+        RealDesktopPsecBackend(RealDesktopSpaceSpec specA, RealDesktopSpaceSpec specB, string helperBinDir,
+            string upstreamHost, int upstreamPort, bool zeroEgressTestMode, UpstreamHealthProbeConfig probeConfig) {
             binDir = helperBinDir;
             layer1TemplateExe = Path.Combine(binDir, "StudioLayer1Psec.exe");
             layer2TemplateExe = Path.Combine(binDir, "StudioLayer2DesktopHost.exe");
@@ -84,16 +88,20 @@ namespace ClaudeStudio.ControlPlane {
             }
 
             if (projectAcl.HasPending) {
+                if (probeConfig != null) throw new InvalidOperationException("Project ACL recovery is pending.");
                 using (RegistryAclReceipts.Claim()) projectAcl.RestoreAll();
             }
 
             relay = new EmbeddedDualProxyRelay(0, 0);
+            if (probeConfig != null) relay.ConfigureHealthProbe(probeConfig);
             relay.ConfigureUpstream(upstreamHost, upstreamPort, zeroEgressTestMode);
             relay.SpaceHalted += OnRelayHaltedSpace;
 
             slots[SpaceId.A] = new Slot { Spec = specA, ProxyPort = relay.PortA };
             slots[SpaceId.B] = new Slot { Spec = specB, ProxyPort = relay.PortB };
         }
+
+        partial void RecordLabRulesBeforeInstall(SpaceId space, Slot slot);
 
         public string[] GetAllObservedContainerSids() {
             lock (gate) {
@@ -271,6 +279,7 @@ namespace ClaudeStudio.ControlPlane {
                 sl.WfpKeys = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
                 using (var wfp = StudioLabWfp.CreateStaticGuard()) {
                     sl.WfpWeight = wfp.PrepareStatic(sl.WfpSub, sl.WfpKeys, sl.ContainerSid, (ushort)sl.ProxyPort, l2Exe);
+                    RecordLabRulesBeforeInstall(id, sl);
                     wfp.InstallStatic(sl.WfpSub, sl.WfpKeys, sl.ContainerSid, (ushort)sl.ProxyPort, l2Exe, sl.WfpWeight);
                     sl.WfpInstalled = true;
                 }
