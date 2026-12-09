@@ -362,6 +362,8 @@ Windows 合成生产主入口在同一主框架连续切换 40 个不同路径�
 
 从首个同文档路径变化起安排 100 ms 后保存，后续变化共用一次写入。新建或选择标签、正常关窗和更新退出准备会提前同步刷盘。恢复文件继续使用既有格式、URL 脱敏和原子替换。进程被强杀或断电时，尚未刷盘的同文档路径会恢复到上一次成功保存的位置。普通跨文档导航与用户命令保留同步保存成本。合成用例见 [production-shell.test.mjs](browser/tests/production-shell.test.mjs)。
 
+源码提交 `b91acad` 在官方 Electron 45.4.1 的 [Windows Actions](https://github.com/ForceMind/Claude-Studio/actions/runs/48287597844/job/148246325301) 验收通过。TypeScript 通过，Node 测试 103 通过、1 跳过、0 失败。runner 的 40 次同文档事件累计 0.57 ms，合并为 1 次写盘。合成账号隐私、0.8.2 迁移重启、安装版与便携版解包检查均通过。[0.8.5 检查包](https://github.com/ForceMind/Claude-Studio/actions/runs/48287597844/artifacts/16275497097) 按既有策略保留 3 天。后续可单独测量普通切标签时的同步写盘和加载事件的状态推送成本。
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |
