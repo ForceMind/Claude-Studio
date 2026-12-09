@@ -326,6 +326,32 @@ Windows 0.8.5 两个实验检查包均已通过解包验收，核对内嵌内核
 
 实际下载 ZIP `windows-x64-checks-experimental-electron-0.8.5-1` 包含以上两个 EXE 和根目录 `SHA256SUMS.txt`。归档目录的路径和大小与验包结果一致，清单两项哈希逐项匹配 runner 检查结果。产物 ID `16252560073`，ZIP SHA-256 为 `dd39ab66d978c212bdc510cc6bbb1b160419ab0efeb8fef92a894e2b387aa6f4`，保留 3 天。临时草稿、下载输入和本机分片均已清理。 [下载实验双包](https://github.com/ForceMind/Claude-Studio/actions/runs/48235550255/artifacts/16252560073)
 
+### Windows 性能与 CI 链路首轮优化
+
+2026-12-08（提交 `59750c7`），在保持原有跨进程契约、资料格式与正式发布包压缩策略不变的前提下，落地两项可复现、可独立评审的优化：
+
+1. **同端口代理健康探测共享（`browser/relay.mjs`）**：原实现为每个账号和共享邮箱空间各自启动每秒 1 次的 TCP `net.connect` 探测，N 个活跃空间空闲时按 O(N) 放大本地连接与唤醒。现按 `(port, interval)` 复用单个上游探测器并引用计数清理，保留掉线断流与恢复广播语义。本机 5 空间空闲 3.2 秒实测：上游探测连接由 **15 次降至 3 次（-80%）**；新增共享探活与掉线广播单元测试（`npm test` 现为 100 通过、1 跳过）。
+2. **Windows CI 检查包构建、缓存与并行验包（`browser/build.mjs`、`browser/verify-package.mjs`、`browser/platform/windows-ci-input.ps1`、`.github/workflows/windows-ci.yml`）**：
+   - `build.mjs` 新增 `--all` 仅编译一次 `dist-app/` 依次打验便携与安装检查包；仅在 `--check-only` 无签名检查包且未显式覆盖时使用 7-Zip `-mx=5`（正式签名包保持默认 `-mx=9`）。
+   - `verify-package.mjs` 将内外 PE `.text` 哈希及 9 项运行时资源校验改为 `Promise.all` 并行执行，所有断言保持不变。
+   - CI 缓存 `.electron-builder-cache` 与校验过 SHA-256 的 0.8.2 迁移种子 `app.asar`。
+
+在相同 GitHub 托管 `windows-2025` runner 与官方 Electron 45.4.1 下，首次冷缓存实测对照（基线 [48223377707](https://github.com/ForceMind/Claude-Studio/actions/runs/48223377707/job/148028904522) → 优化后 [48239342908](https://github.com/ForceMind/Claude-Studio/actions/runs/48239342908/job/148082259801)）：
+
+| 指标 | 优化前 | 优化后（冷缓存） | 变化 |
+| --- | ---: | ---: | ---: |
+| 双包构建与验包（`Build and verify`） | 188.0s | 104.0s | -84.0s（-44.7%） |
+| 便携包 7z 压缩段 | 114.8s | 53.3s | -61.5s（-53.6%） |
+| 安装包 NSIS 压缩段 | 41.3s | 28.2s | -13.1s（-31.7%） |
+| CI 作业总耗时 | 282.0s | 174.0s | -108.0s（-38.3%） |
+| 检查包体积（便携 / 安装） | 110.5 MB / 121.5 MB | 112.6 MB / 121.9 MB | +1.87% / +0.38% |
+
+TypeScript、100 项通过 / 1 项跳过的 Node 测试、官方内核三轮合成隐私回归、双包解包校验及 0.8.2 资料迁移与重启检查均在本机及 CI 通过。本轮未触及原生内核 C++ 补丁与正式发布签名链路。
+
+**剩余瓶颈（待后续排期）**：
+- **已实测**：`state.ts:saveState` 每次导航/切标签在主线程同步 `writeFileSync(..., { flush: true })`（本机 NVMe p50 2.71 ms / max 4.68 ms，机械盘或高 I/O 下更明显），后续可评估防抖异步落盘并在退出前同步刷盘。
+- **源码定位 / 待实测**：冷启动时 `network.connect()` 须等到 `win.once('ready-to-show')` 后才启动，且 `applyEnvironment()` 串行执行 `loadFile(emptyPage)` 与两条 CDP 命令；`publish()` 在高频加载事件中未做微任务合并；`switchAccount()` 每次重建原生菜单；安装版与便携版在 CI 中仍各自打包一份 `win-unpacked` 并在验包时全量解压 solid `app-64.7z`。
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |
