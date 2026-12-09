@@ -54,7 +54,7 @@ before(async () => {
 });
 
 after(async () => {
-  if (scratch) await rm(scratch, { recursive: true, force: true });
+  if (scratch) await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
 });
 
 test('非 Windows x64 环境禁止构建或验证，不选择弱化替代工具', { skip: supported }, async () => {
