@@ -50,6 +50,18 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           npm.cmd run typecheck
+          # Install handoff fixtures require canonical paths on a local fixed drive.
+          $defaultTemp = [IO.Path]::GetTempPath()
+          $defaultDrive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($defaultTemp))
+          Write-Host "Default runner temp: $defaultTemp ($($defaultDrive.DriveType))"
+          $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
+          $testTemp = Join-Path $localAppData "Temp\claude-ci-$env:GITHUB_RUN_ID"
+          $testDrive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($testTemp))
+          if ($testDrive.DriveType -ne 'Fixed') { throw 'The install tests require a local fixed drive.' }
+          [void](New-Item -ItemType Directory -Path $testTemp -Force)
+          $env:TMP = $testTemp
+          $env:TEMP = $testTemp
+          Write-Host "Install fixtures on fixed drive: $testTemp"
           npm.cmd test
 
       - name: Run synthetic account privacy tests
