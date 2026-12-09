@@ -26,8 +26,10 @@ async function runParent() {
     const { defaults } = await import('../settings.mjs');
     await fs.writeFile(path.join(data, 'settings.json'), JSON.stringify({ ...defaults, port: proxy.address().port }));
     const id = randomUUID();
+    const second = randomUUID();
     await fs.writeFile(path.join(data, 'window-state.json'), JSON.stringify({ version: 1, workspaces: {
-      A: { tabs: [{ id, url: origin + '/page/0' }], active: id, closed: [] }
+      A: { tabs: [{ id, url: origin + '/page/0' }], active: id, closed: [] },
+      B: { tabs: [{ id: second, url: origin + '/page/0' }], active: second, closed: [] }
     } }));
     const child = spawn(process.env.NATIVE_EXE || require('electron'),
       ['--user-data-dir=' + path.join(data, 'electron'), __filename], {
@@ -118,6 +120,7 @@ async function runElectron() {
   const median = key => results.map(row => row[key]).sort((a, b) => a - b)[4];
   console.log('Page publish samples:', JSON.stringify(results));
   console.log('Page publish medians:', JSON.stringify(Object.fromEntries(Object.keys(results[0]).map(key => [key, median(key)]))));
+  await require('./check-account-menu.cjs')(win);
   app.quit();
 }
 
