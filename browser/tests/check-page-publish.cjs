@@ -1,0 +1,128 @@
+// Run with Node after building dist-app. The upstream proxy only serves local fixture HTML.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const origin = 'http://publish.test';
+
+async function runParent() {
+  const fs = require('node:fs/promises');
+  const { randomUUID } = require('node:crypto');
+  const { spawn } = require('node:child_process');
+  const proxy = require('node:http').createServer((req, res) => {
+    const match = /^http:\/\/publish\.test\/page\/(\d+)$/.exec(req.url);
+    if (!match) return res.writeHead(404).end();
+    res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
+    res.end('<!doctype html><title>Page ' + match[1] + '</title><link rel="icon" href="data:,"><p>Fixture</p>');
+  });
+  proxy.on('connect', (_req, socket) => socket.destroy());
+  const parent = path.resolve('.prototype');
+  await fs.mkdir(parent, { recursive: true });
+  const data = await fs.mkdtemp(path.join(parent, 'page-publish-'));
+  try {
+    await new Promise((resolve, reject) => {
+      proxy.once('error', reject);
+      proxy.listen(0, '127.0.0.1', resolve);
+    });
+    const { defaults } = await import('../settings.mjs');
+    await fs.writeFile(path.join(data, 'settings.json'), JSON.stringify({ ...defaults, port: proxy.address().port }));
+    const id = randomUUID();
+    await fs.writeFile(path.join(data, 'window-state.json'), JSON.stringify({ version: 1, workspaces: {
+      A: { tabs: [{ id, url: origin + '/page/0' }], active: id, closed: [] }
+    } }));
+    const child = spawn(process.env.NATIVE_EXE || require('electron'),
+      ['--user-data-dir=' + path.join(data, 'electron'), __filename], {
+        env: { ...process.env, CLAUDE_BROWSER_DATA_DIR: data }, stdio: 'inherit', timeout: 60000
+      });
+    const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
+    assert.equal(code, 0, 'page publish probe');
+  } finally {
+    proxy.closeAllConnections();
+    proxy.close();
+    assert.equal(path.dirname(data), parent);
+    await fs.rm(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
+  }
+}
+
+// Runs in the trusted shell renderer. Count messages delivered by the preload bridge.
+async function measureLoad(url, title) {
+  const api = window.claudeBrowser;
+  const started = performance.now();
+  let count = 0;
+  let loadingSeen = false;
+  let ready;
+  const done = new Promise(resolve => { ready = resolve; });
+  let completedMs;
+  const unsubscribe = api.subscribe(state => {
+    const page = state.tabs.find(item => item.id === state.active);
+    count++;
+    if (page.loading) loadingSeen = true;
+    if (page.url === url && page.title === title && page.loading === false && completedMs === undefined) {
+      completedMs = performance.now() - started;
+      ready();
+    }
+  });
+  try {
+    const error = await api.send({ type: 'navigate', url });
+    if (error) throw new Error(error);
+    await done;
+    await new Promise(resolve => setTimeout(resolve, 50)); // Include trailing messages outside the completion time.
+    return { count, loadingSeen, completedMs };
+  } finally {
+    unsubscribe();
+  }
+}
+
+async function runElectron() {
+  const { app, BrowserWindow } = require('electron');
+  const { isDeepStrictEqual } = require('node:util');
+  const events = ['did-start-loading', 'did-navigate', 'page-title-updated', 'did-stop-loading'];
+  let sample;
+  app.on('web-contents-created', (_, contents) => {
+    for (const event of events) contents.on(event, () => { if (sample) sample.events.push(event); });
+  });
+  require('../../dist-app/main.cjs');
+  let win;
+  for (let attempt = 0; attempt < 250; attempt++) {
+    win = BrowserWindow.getAllWindows()[0];
+    const ready = win && await win.webContents.executeJavaScript(
+      'window.claudeBrowser?.read().then(s => s.tabs.some(p => p.title === "Page 0" && p.loading === false))'
+    ).catch(() => false);
+    if (ready) break;
+    await delay(40);
+    win = undefined;
+  }
+  assert.ok(win, 'warm loopback page did not finish');
+  const contents = win.webContents;
+  const send = contents.send.bind(contents);
+  contents.send = (channel, ...args) => {
+    const start = performance.now();
+    send(channel, ...args);
+    const elapsed = performance.now() - start;
+    if (channel === 'shell:state' && sample) {
+      sample.states.push(args[0]);
+      sample.sendMs += elapsed;
+    }
+  };
+  const results = [];
+  for (let i = 1; i <= 9; i++) {
+    sample = { states: [], events: [], sendMs: 0 };
+    const view = await contents.executeJavaScript('(' + measureLoad.toString() + ')(' +
+      JSON.stringify(origin + '/page/' + i) + ',' + JSON.stringify('Page ' + i) + ')');
+    assert.equal(view.count, sample.states.length);
+    assert.ok(view.loadingSeen, 'renderer must see loading');
+    const duplicates = sample.states.filter((state, n, list) => n && isDeepStrictEqual(state, list[n - 1])).length;
+    results.push({ count: view.count, duplicates, sendMs: sample.sendMs, completedMs: view.completedMs });
+    if (i === 1) console.log('Page load events:', sample.events.join(', '));
+    sample = undefined;
+  }
+  const median = key => results.map(row => row[key]).sort((a, b) => a - b)[4];
+  console.log('Page publish samples:', JSON.stringify(results));
+  console.log('Page publish medians:', JSON.stringify(Object.fromEntries(Object.keys(results[0]).map(key => [key, median(key)]))));
+  app.quit();
+}
+
+if (process.versions.electron) {
+  runElectron().catch(error => { console.error(error); require('electron').app.exit(1); });
+} else {
+  runParent().catch(error => { console.error(error); process.exitCode = 1; });
+}

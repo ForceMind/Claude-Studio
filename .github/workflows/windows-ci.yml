@@ -119,6 +119,11 @@ jobs:
           "installer=$root/$installer" >> $env:GITHUB_OUTPUT
           "checksum=$checksum" >> $env:GITHUB_OUTPUT
 
+      - name: Measure page load state messages
+        env:
+          NATIVE_EXE: ${{ steps.engine.outputs.executable }}
+        run: node browser/tests/check-page-publish.cjs
+
       - name: Verify old account data migration and restart
         env:
           NATIVE_EXE: ${{ steps.engine.outputs.executable }}
