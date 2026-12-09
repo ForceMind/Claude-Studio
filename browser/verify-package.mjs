@@ -102,7 +102,9 @@ export async function verifyPackage(exe, { installer = false, verifierHash, elec
     archive(['e', '-y', '-bsp0', '-o' + scratch, exe, nestedArchive]);
     const payload = path.join(scratch, 'app-64.7z');
     const unpacked = path.join(scratch, 'app');
+    const extractionStart = performance.now();
     archive(['x', '-y', '-bsp0', '-o' + unpacked, payload]);
+    console.log(path.basename(exe) + ' app-64.7z full extraction: ' + (performance.now() - extractionStart).toFixed(1) + ' ms');
     const engine = path.join(unpacked, 'ClaudeBrowser.exe');
     const reference = electronExecutable ?? path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe');
     const [bundledPE, referencePE] = await Promise.all([peInfo(engine), peInfo(reference), verifyIcon(engine, expectedIcon)]);

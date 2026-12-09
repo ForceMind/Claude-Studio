@@ -119,6 +119,12 @@ jobs:
           "installer=$root/$installer" >> $env:GITHUB_OUTPUT
           "checksum=$checksum" >> $env:GITHUB_OUTPUT
 
+      - name: Compare independent Windows payload extraction
+        env:
+          PORTABLE_EXE: ${{ steps.packages.outputs.portable }}
+          INSTALLER_EXE: ${{ steps.packages.outputs.installer }}
+        run: node browser/tests/compare-package-extraction.mjs "$env:PORTABLE_EXE" "$env:INSTALLER_EXE"
+
       - name: Measure page load state messages
         env:
           NATIVE_EXE: ${{ steps.engine.outputs.executable }}
