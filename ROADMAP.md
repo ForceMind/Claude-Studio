@@ -317,6 +317,15 @@ Windows 0.8.5 两个实验检查包均已通过解包验收，核对内嵌内核
 
 产物命名与校验清单在官方、实验两种模式的合成夹具中验证通过。2026-12-08 的云端运行验证了官方内核产物 `windows-x64-checks-official-electron-0.8.5-1`。从 GitHub 实际上传的 ZIP 核对两个 EXE 的相对路径、大小和 `SHA256SUMS.txt`，清单内两项 SHA-256 与验包日志一致。实验内核的新产物命名本轮用合成夹具验证，原生内核的完整实际验收见前述记录。 [Actions 日志](https://github.com/ForceMind/Claude-Studio/actions/runs/48223377707/job/148028904522) · [下载检查包](https://github.com/ForceMind/Claude-Studio/actions/runs/48223377707/artifacts/16247610107)
 
+2026-12-08，实验内核的新版 Windows Actions 双包验收通过。单次上传中断后，将已编译的 Electron 45.4.1 ZIP 按原字节顺序分成八片。GitHub 逐片核对大小与 SHA-256。Windows runner 重组后匹配原 ZIP 及内核 EXE 的原有 SHA-256，再运行 TypeScript、99 项通过及 1 项跳过的 Node 测试、三轮严格原生合成回归和 0.8.2 资料迁移与重启检查。本机仅处理、校验和上传现有 ZIP。 [实验内核运行](https://github.com/ForceMind/Claude-Studio/actions/runs/48235550255/job/148069609901)
+
+| 实验 Windows 0.8.5 检查包的归档路径 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `portable/ClaudeBrowser.exe` | 140845046 | `9ebd83f052a2195fbd3e104b3c867b8dc25085d24918b3a3b5b1acef5f90726c` |
+| `installer/ClaudeBrowser-Setup.exe` | 154417477 | `77a16820896152c5495807376c2d29171cdca2161261e16a9739e6ed7b4066e3` |
+
+实际下载 ZIP `windows-x64-checks-experimental-electron-0.8.5-1` 包含以上两个 EXE 和根目录 `SHA256SUMS.txt`。归档目录的路径和大小与验包结果一致，清单两项哈希逐项匹配 runner 检查结果。产物 ID `16252560073`，ZIP SHA-256 为 `dd39ab66d978c212bdc510cc6bbb1b160419ab0efeb8fef92a894e2b387aa6f4`，保留 3 天。临时草稿、下载输入和本机分片均已清理。 [下载实验双包](https://github.com/ForceMind/Claude-Studio/actions/runs/48235550255/artifacts/16252560073)
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |
