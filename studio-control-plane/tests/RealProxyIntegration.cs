@@ -32,16 +32,19 @@ public static class RealProxyIntegration {
     }
 
     public static bool Run(RealDesktopSpaceSpec specA, RealDesktopSpaceSpec specB,
-        string binDir, string manifestDir, string reportDir) {
+        string binDir, string manifestDir, string reportDir, bool upstreamExitOnly = false) {
         if (!Directory.Exists(reportDir)) throw new DirectoryNotFoundException("Missing lab report directory.");
         string reportPath = Path.Combine(reportDir, "real-proxy-integration.json");
         string localFailurePath = Path.Combine(reportDir, "real-proxy-integration.failure.local.json");
         if (File.Exists(reportPath) || File.Exists(localFailurePath))
             throw new IOException("Use a new lab report directory.");
 
+        string[] faults = upstreamExitOnly ? new[] { "upstream-exit" } :
+            new[] { "refuse", "silent", "fake-connect-200", "wrong-cert", "upstream-exit" };
         var matrix = new Matrix(manifestDir);
         var report = new Fields {
             { "utcStarted", DateTime.UtcNow.ToString("o") },
+            { "selectedFaults", faults },
             { "windowsVersion", Environment.OSVersion.Version.ToString() },
             { "healthProbe", new { timeoutMs = ProbeTimeoutMs, watchdogIntervalMs = ProbeIntervalMs,
                 cutoffDeadlineMs = CutoffDeadlineMs, mode = "synthetic HTTP and pinned TLS over loopback upstream" } },
@@ -61,7 +64,7 @@ public static class RealProxyIntegration {
                     using (var tls = new ControlledTarget(ProxyHealthTests.CreateEphemeralSelfSignedCert(TlsHost)))
                     using (var wrongTls = new ControlledTarget(ProxyHealthTests.CreateEphemeralSelfSignedCert(TlsHost)))
                     using (var upstream = new ControlledUpstreamProxy(http.Port, tls.Port, wrongTls.Port, HttpHost, TlsHost)) {
-                        matrix.Exercise(specA, specB, binDir, http, tls, wrongTls, upstream, host);
+                        matrix.Exercise(specA, specB, binDir, http, tls, wrongTls, upstream, host, faults);
                     }
                 } finally {
                     matrix.Checks["host-after-rollback"] = host.CheckStage("after-rollback");
@@ -150,7 +153,7 @@ public static class RealProxyIntegration {
 
         public void Exercise(RealDesktopSpaceSpec specA, RealDesktopSpaceSpec specB, string binDir,
             ControlledTarget http, ControlledTarget tls, ControlledTarget wrongTls,
-            ControlledUpstreamProxy upstream, HostContinuityMonitor host) {
+            ControlledUpstreamProxy upstream, HostContinuityMonitor host, string[] faults) {
             this.http = http;
             this.tls = tls;
             this.wrongTls = wrongTls;
@@ -176,7 +179,7 @@ public static class RealProxyIntegration {
                 CheckDirect("healthy", healthy);
                 Require("host-healthy", host.CheckStage("healthy"));
 
-                foreach (var fault in new[] { "refuse", "silent", "fake-connect-200", "wrong-cert", "upstream-exit" })
+                foreach (var fault in faults)
                     FaultAndRecover(upstream, fault);
             } finally {
                 if (backend != null) Rollback();

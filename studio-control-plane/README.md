@@ -62,6 +62,7 @@ $reports = [IO.Directory]::CreateDirectory((Join-Path $run 'reports')).FullName
 $bin = Join-Path $run 'bin'
 .\build-real-proxy-health.ps1 -OutDir $bin
 .\test-real-proxy-health.ps1 -BinDir $bin -ReportDir $reports
+# 如仅获准补测上游停止监听，在上一条命令末尾追加 -UpstreamExitOnly。
 
 # 运行方式 1 长期账户归属与临时 NTFS 权限恢复实机验收（需 UAC，结束自动全量清理）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-real-ownership-and-acl.ps1

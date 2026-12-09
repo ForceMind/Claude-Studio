@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$BinDir,
     [Parameter(Mandatory)][string]$ReportDir,
+    [switch]$UpstreamExitOnly,
     [Parameter(DontShow)][ValidatePattern('^[a-f0-9]{32}$')][string]$RunId,
     [Parameter(DontShow)][ValidatePattern('^S-1-[0-9-]+$')][string]$InitiatingSid
 )
@@ -39,6 +40,7 @@ if (!$isAdmin) {
     $psExe = Join-Path $PSHOME 'powershell.exe'
     $elevatedArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -BinDir "{1}" -ReportDir "{2}" -RunId {3} -InitiatingSid {4}' -f `
         $PSCommandPath, $BinDir.TrimEnd('\'), $ReportDir.TrimEnd('\'), $RunId, $hostSid
+    if ($UpstreamExitOnly) { $elevatedArgs += ' -UpstreamExitOnly' }
     $child = Start-Process -FilePath $psExe -ArgumentList $elevatedArgs -Verb RunAs -WindowStyle Hidden -PassThru
     try {
         $child.WaitForExit()
@@ -219,7 +221,8 @@ try {
     }
     $controlPlane = [Reflection.Assembly]::LoadFrom((Join-Path $BinDir 'ClaudeStudioControlPlane.exe'))
     $integration = [Reflection.Assembly]::LoadFrom((Join-Path $BinDir 'RealProxyIntegration.dll'))
-    [void]$integration.GetType('RealProxyIntegration', $true).GetMethod('Run')
+    $runMethod = $integration.GetType('RealProxyIntegration', $true).GetMethod('Run')
+    if (!$runMethod -or $runMethod.GetParameters().Count -ne 6) { throw 'Rebuild the simulator test runner before running.' }
     $backendType = $controlPlane.GetType('ClaudeStudio.ControlPlane.RealDesktopPsecBackend', $true)
     if (!$backendType.GetMethod('RecoverLabRules', [type[]]@([string]))) { throw 'Expected the test-build WFP recovery entry point.' }
     $flags = [Reflection.BindingFlags]'NonPublic,Static'
@@ -366,7 +369,7 @@ public static class StudioProxyLabHostIo {
         throw 'An existing preview directory uses this controller PID.'
     }
     $backendEntered = $true
-    $report.integrationPassed = [RealProxyIntegration]::Run($specs['A'], $specs['B'], $BinDir, $manifestDir, $ReportDir)
+    $report.integrationPassed = [RealProxyIntegration]::Run($specs['A'], $specs['B'], $BinDir, $manifestDir, $ReportDir, $UpstreamExitOnly.IsPresent)
 } catch {
     $report.error = $_.Exception.ToString()
 } finally {
