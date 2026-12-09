@@ -65,6 +65,7 @@ let win: BrowserWindow | undefined;
 let productionUpdates: ProductionUpdates | undefined;
 let updatePolicyInvalid = false;
 let settings: Settings;
+let menuProfiles: Settings['profiles'] | undefined;
 let saved: Saved;
 let account: Account = 'A';
 let resettingAccount: Account | undefined;
@@ -1003,7 +1004,7 @@ function appMenu(): MenuItemConstructorOptions[] {
 function accountMenu(): MenuItemConstructorOptions[] {
   return [
     ...Object.keys(settings.profiles).map(id => ({
-      label: accountLabel(id), type: 'radio' as const, checked: id === account,
+      id: 'switch-account-' + id, label: accountLabel(id), type: 'radio' as const, checked: id === account,
       accelerator: id === 'A' ? 'Ctrl+Alt+1' : id === 'B' ? 'Ctrl+Alt+2' : undefined,
       click: menuAction({ type: 'account', id })
     })),
@@ -1016,7 +1017,15 @@ function accountMenu(): MenuItemConstructorOptions[] {
 
 function refreshMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(appMenu()));
+  menuProfiles = settings.profiles;
   win?.setMenuBarVisibility(false);
+}
+
+function syncAccountMenu(): void {
+  const item = menuProfiles === settings.profiles
+    ? Menu.getApplicationMenu()?.getMenuItemById('switch-account-' + account) : null;
+  if (!item) refreshMenu();
+  else if (!item.checked) item.checked = true;
 }
 
 function switchAccount(id: Account): void {
@@ -1026,7 +1035,7 @@ function switchAccount(id: Account): void {
   claudeLink = undefined;
   win.setTitle(accountLabel() + ' · Claude Browser');
   panel = null;
-  refreshMenu();
+  syncAccountMenu();
   showTab(id, selected(), undefined, !environmentOpen);
 }
 
@@ -1063,7 +1072,11 @@ async function dispatch(command: Command): Promise<void> {
   const leavesSettings = commandsLeavingSettings.has(command.type) ||
     (command.type === 'settings' && (!command.open || panel === 'add-account')) ||
     ((command.type === 'environment' || command.type === 'mail-picker') && command.open);
-  if (leavesSettings && !await confirmSettingsDiscard()) return;
+  if (leavesSettings && !await confirmSettingsDiscard()) {
+    // A native radio item can already be checked before the user cancels the switch.
+    if (command.type === 'account' && !closing) syncAccountMenu();
+    return;
+  }
   if (closing || !win || win.isDestroyed()) return;
   const tab = selected();
   const page = live.get(tab.id)?.view.webContents;

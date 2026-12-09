@@ -167,7 +167,11 @@ async function start(t, release, {
     app, session, powerMonitor: new EventEmitter(), BrowserWindow: Window, WebContentsView: View,
     screen: { getAllDisplays: () => [] },
     ipcMain: { handle: (name, fn) => handlers.set(name, fn), on: (name, fn) => events.set(name, fn) },
-    Menu: { buildFromTemplate: entries => entries, setApplicationMenu: entries => { menu = entries; } },
+    Menu: {
+      buildFromTemplate: entries => entries,
+      setApplicationMenu: entries => { menu = entries; },
+      getApplicationMenu: () => ({ getMenuItemById: id => menu.flatMap(item => item.submenu).find(item => item.id === id) })
+    },
     dialog: {
       showErrorBox: (_, message) => assert.fail(message),
       async showMessageBox(parent, options) {
@@ -269,6 +273,7 @@ async function start(t, release, {
     installedRoot, window: currentWindow, menu: () => menu.find(item => item.label === '更新').submenu, proxy: () => proxy,
     send: command => handlers.get('shell:command')(trusted(), command),
     state: () => handlers.get('shell:read')(trusted()),
+    accountItems: () => menu.find(item => item.label === '账户').submenu.filter(item => item.type === 'radio'),
     clear, prompts, pages, attached, stateWrites: () => stateWrites
   };
 }
@@ -551,6 +556,8 @@ test('移除当前账号后切到剩余账号，取消与最后一个账号规�
   assert.equal(await shell.send({ type: 'create-account',
     profile: { name: '测试账号', language: 'en-US', zone: 'system', mail: '' } }), undefined);
   const generated = shell.state().account;
+  assert.deepEqual(shell.accountItems().map(item => item.label), ['账户 A', '账户 B', '测试账号']);
+  assert.equal(shell.accountItems().find(item => item.checked).id, 'switch-account-' + generated);
   await shell.send({ type: 'account', id: 'A' });
   await shell.send({ type: 'account-remove', id: 'A' });
   assert.deepEqual(shell.clear, []);
@@ -559,6 +566,7 @@ test('移除当前账号后切到剩余账号，取消与最后一个账号规�
   assert.deepEqual(shell.clear, ['persist:account-A']);
   assert.equal(await shell.send({ type: 'account-remove', id: generated }), undefined);
   assert.deepEqual(shell.clear, ['persist:account-A', 'persist:account-' + generated]);
+  assert.deepEqual(shell.accountItems().map(item => [item.label, item.checked]), [['账户 B', true]]);
   assert.match(await shell.send({ type: 'account-remove', id: 'B' }), /至少/);
   assert.equal(shell.prompts.length, 3);
   assert.deepEqual(Object.keys((await loadSettings(shell.user)).profiles), ['B']);

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { setTimeout: delay } = require('node:timers/promises');
 
 module.exports = async function measureAccountMenu(win) {
-  const { Menu } = require('electron');
+  const { Menu, dialog } = require('electron');
   const shell = code => win.webContents.executeJavaScript(code);
   const switchTo = id => shell(`(async () => {
     const start = performance.now();
@@ -54,6 +54,8 @@ module.exports = async function measureAccountMenu(win) {
       samples.push(await switchTo(id));
       check(id);
     }
+    assert.equal(builds, 0, 'switching warmed accounts must reuse the installed menu');
+    assert.equal(installs, 0, 'switching accounts must not reinstall the application menu');
     samples.sort((a, b) => a - b);
     console.log('Account switch menu:', JSON.stringify({
       switches: samples.length, builds, installs, buildMs, installMs, commandP50Ms: (samples[19] + samples[20]) / 2
@@ -62,4 +64,38 @@ module.exports = async function measureAccountMenu(win) {
     Menu.buildFromTemplate = build;
     Menu.setApplicationMenu = install;
   }
+
+  const dispatch = async command => assert.equal(await shell('window.claudeBrowser.send(' + JSON.stringify(command) + ')'), undefined);
+  const state = () => shell('window.claudeBrowser.read()');
+  const installed = Menu.getApplicationMenu();
+  const b = radios().find(item => item.accelerator === 'Ctrl+Alt+2');
+  b.click({}, win, win.webContents);
+  for (let i = 0; i < 100 && (await state()).account !== 'B'; i++) await delay(10);
+  assert.equal((await state()).account, 'B');
+  assert.equal(Menu.getApplicationMenu(), installed);
+  check('B');
+
+  await dispatch({ type: 'account-order', id: 'B', direction: -1 });
+  assert.deepEqual(radios().map(item => item.label), ['账户 B', '账户 A']);
+  check('B');
+  const profile = (await state()).settings.profiles.B;
+  await dispatch({ type: 'settings', open: true });
+  for (let i = 0; i < 100 && !await shell('!!document.querySelector("form.settings-card")'); i++) await delay(10);
+  await shell('window.claudeBrowser.markSettingsDirty(true)');
+  const confirm = dialog.showMessageBox;
+  let asked = 0;
+  try {
+    dialog.showMessageBox = async () => { asked++; return { response: 0 }; };
+    radios().find(item => item.label === '账户 A').click({}, win, win.webContents);
+    await dispatch({ type: 'settings', open: true }); // Queued after the native click.
+    assert.equal(asked, 1);
+    assert.equal((await state()).account, 'B');
+    check('B');
+  } finally {
+    dialog.showMessageBox = confirm;
+  }
+  await dispatch({ type: 'save', id: 'B', port: (await state()).settings.port, profile: { ...profile, name: 'Menu fixture' } });
+  assert.deepEqual(radios().map(item => [item.label, item.checked, item.accelerator]), [
+    ['Menu fixture', true, 'Ctrl+Alt+2'], ['账户 A', false, 'Ctrl+Alt+1']
+  ]);
 };
