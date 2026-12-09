@@ -77,6 +77,7 @@ let claudeLink: { id: string; source: Account; tabId: string; mailboxId: string;
 let environmentOpen = false;
 let notice: string | undefined;
 let closing = false;
+let navigationSaveTimer: NodeJS.Timeout | undefined;
 let queued: Promise<unknown> = Promise.resolve();
 
 const network = new AccountNetwork(publish);
@@ -251,19 +252,30 @@ function publish(): void {
   win.webContents.send('shell:state', snapshot());
 }
 
+function flushState(): void {
+  clearTimeout(navigationSaveTimer);
+  navigationSaveTimer = undefined;
+  saveState(root, saved);
+}
+
 function persist(): void {
   try {
-    saveState(root, saved);
+    flushState();
   } catch {
-    notice = '无法保存标签和窗口状态。请检查应用目录的写入权限。';
+    notify('无法保存标签和窗口状态。请检查应用目录的写入权限。');
   }
+}
+
+// Anchor the deadline at the first event so continuous SPA navigation still reaches disk.
+function scheduleNavigationSave(): void {
+  navigationSaveTimer ??= setTimeout(persist, 100);
 }
 
 function prepareUpdateExit(): Promise<void> {
   return serialize(async () => {
     if (!win || win.isDestroyed() || closing) throw new Error('应用窗口已经开始关闭。');
     saved.bounds = { ...win.getNormalBounds(), maximized: win.isMaximized() };
-    saveState(root, saved);
+    flushState();
     await network.flushStorage();
     if (closing) throw new Error('应用窗口已经开始关闭。');
   });
@@ -470,14 +482,15 @@ function constructTab(owner: Account, tab: Tab, space: Space, guest?: WebContent
     });
     publish();
   }
-  function navigated(url: string): void {
-    if (live.get(tab.id) !== entry || contents.isDestroyed()) return;
+  function navigated(url: string, sameDocument = false): void {
+    if (closing || live.get(tab.id) !== entry || contents.isDestroyed()) return;
     if (tab.mailboxId && isClaudeSite(url)) { update(); return; }
     const clean = entry.handoff ? restorableHandoffURL(url) : restorableURL(url);
     if (tab.mailboxId) entry.lastMailboxPage = clean === url && webURL(url)?.protocol === 'https:' ? clean : undefined;
     if (clean && clean !== tab.url) {
       tab.url = clean;
-      persist();
+      if (sameDocument) scheduleNavigationSave();
+      else persist();
     }
     update({ error: undefined });
   }
@@ -494,7 +507,7 @@ function constructTab(owner: Account, tab: Tab, space: Space, guest?: WebContent
     title: entry.handoff ? 'Claude' : title.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 180)
   }));
   contents.on('did-navigate', (_event, url) => navigated(url));
-  contents.on('did-navigate-in-page', (_event, url, mainFrame) => { if (mainFrame) navigated(url); });
+  contents.on('did-navigate-in-page', (_event, url, mainFrame) => { if (mainFrame) navigated(url, true); });
   contents.on('did-fail-load', (_event, code, description, url, mainFrame) => {
     if (mainFrame && code !== -3 && !(tab.mailboxId && isClaudeSite(url))) update({ loading: false, error: '网页加载失败（' + description + '）。' });
   });

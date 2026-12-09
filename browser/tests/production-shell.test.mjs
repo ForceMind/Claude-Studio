@@ -49,7 +49,7 @@ async function until(condition) {
 }
 
 async function start(t, release, {
-  port = 30202, decisions = [], failClear, fakePages = false, installed, savedSettings = defaults, failSettingsSave, applyNativeHints
+  port = 30202, decisions = [], failClear, fakePages = false, installed, savedSettings = defaults, failSettingsSave, failStateSave, applyNativeHints
 } = {}) {
   const parent = path.resolve(tmpdir());
   const root = await mkdtemp(path.join(parent, 'claude-production-shell-'));
@@ -82,6 +82,7 @@ async function start(t, release, {
   const clear = [];
   const prompts = [];
   const pages = [];
+  let stateWrites = 0;
   const attached = new Set();
   const app = Object.assign(new EventEmitter(), {
     isPackaged: true, commandLine: { appendSwitch() {} }, enableSandbox() {}, requestSingleInstanceLock: () => true,
@@ -235,6 +236,14 @@ async function start(t, release, {
     if (id === 'electron') return electron;
     if (id === 'native-hints-fixture') return applyNativeHints ?? (() => {});
     const native = nativeRequire(id);
+    if (id === 'node:fs') return {
+      ...native,
+      renameSync(from, to) {
+        if (to === path.join(user, 'window-state.json') && failStateSave?.()) throw new Error('synthetic write failure');
+        native.renameSync(from, to);
+        if (to === path.join(user, 'window-state.json')) stateWrites++;
+      }
+    };
     if (id !== 'node:fs/promises' || !failSettingsSave) return native;
     return {
       ...native,
@@ -256,7 +265,7 @@ async function start(t, release, {
     installedRoot, window: currentWindow, menu: () => menu.find(item => item.label === '更新').submenu, proxy: () => proxy,
     send: command => handlers.get('shell:command')(trusted(), command),
     state: () => handlers.get('shell:read')(trusted()),
-    clear, prompts, pages, attached
+    clear, prompts, pages, attached, stateWrites: () => stateWrites
   };
 }
 
@@ -720,4 +729,67 @@ test('冷启动预挂载首标签但不提前导航，高频页面更新不重�
   assert.equal(view.boundsCalls, boundsBefore + 1, '打开环境卡宽度变化时重新布局');
   await shell.send({ type: 'environment', open: false });
   assert.equal(view.boundsCalls, boundsBefore + 2, '关闭环境卡宽度恢复时重新布局');
+});
+
+test('同文档连续导航合并保存，新建标签和关窗立即保存最新恢复地址', windows, async t => {
+  const shell = await start(t, null, { fakePages: true });
+  await until(() => shell.pages.length === 1);
+  const firstId = shell.state().active;
+  const page = shell.pages[0].webContents;
+  const navigate = index => {
+    page.url = 'https://example.test/read/' + index + '?token=synthetic-secret#part';
+    page.emit('did-navigate-in-page', {}, page.url, true);
+  };
+  const file = path.join(shell.user, 'window-state.json');
+  async function checkSaved(index) {
+    const raw = await readFile(file, 'utf8');
+    assert.doesNotMatch(raw, /synthetic-secret|#part/);
+    const a = JSON.parse(raw).workspaces.A;
+    assert.equal(a.tabs.find(tab => tab.id === firstId).url, 'https://example.test/read/' + index);
+    return a;
+  }
+
+  const before = shell.stateWrites();
+  const started = performance.now();
+  for (let i = 1; i <= 40; i++) navigate(i);
+  const elapsed = performance.now() - started;
+  await until(() => shell.stateWrites() > before);
+  t.diagnostic('40 same-document navigations: ' + elapsed.toFixed(2) + ' ms in event handlers, ' +
+    (shell.stateWrites() - before) + ' durable writes');
+  await checkSaved(40);
+  assert.equal(shell.stateWrites() - before, 1);
+
+  navigate(41);
+  await shell.send({ type: 'new' });
+  assert.equal((await checkSaved(41)).active, shell.state().active);
+  navigate(42); // The source tab is now in the background.
+  await shell.send({ type: 'select', id: firstId });
+  assert.equal((await checkSaved(42)).active, firstId);
+  navigate(43);
+  assert.equal(shell.window.close(), true);
+  await checkSaved(43);
+  const writesAtClose = shell.stateWrites();
+  await setTimeout(200);
+  assert.equal(shell.stateWrites(), writesAtClose);
+});
+
+test('延迟保存失败保留上次可恢复状态，下一次导航可重试', windows, async t => {
+  let fail = false;
+  const shell = await start(t, null, { fakePages: true, failStateSave: () => fail });
+  await until(() => shell.pages.length === 1);
+  await shell.send({ type: 'navigate', url: 'https://example.test/original' });
+  const page = shell.pages[0].webContents;
+  const savedURL = () => loadState(shell.user).workspaces.A.tabs[0].url;
+  assert.equal(savedURL(), 'https://example.test/original');
+  fail = true;
+  page.url = 'https://example.test/changed';
+  page.emit('did-navigate-in-page', {}, page.url, true);
+  await until(() => shell.state().notice?.includes('无法保存标签'));
+  assert.equal(savedURL(), 'https://example.test/original');
+  fail = false;
+  const before = shell.stateWrites();
+  page.url = 'https://example.test/recovered';
+  page.emit('did-navigate-in-page', {}, page.url, true);
+  await until(() => shell.stateWrites() > before);
+  assert.equal(savedURL(), page.url);
 });
