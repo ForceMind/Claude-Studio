@@ -52,6 +52,8 @@ type LiveTab = {
   recoveringMailboxPage?: boolean;
   space: Space;
   view: WebContentsView;
+  visible?: boolean;
+  bounds?: { x: number; y: number; width: number; height: number };
   cachedMute?: boolean;
   page: Page;
   requested?: string;
@@ -156,11 +158,20 @@ function layout(): void {
       if (!network.canReuse(pageSpace(entry.account, entry.mailboxId), entry.space)) closedPages.discard(id);
       continue;
     }
-    entry.view.setVisible(!pageOverlay() && id === workspace().active && !!entry.requested &&
-      !entry.startingNativeNavigation && !entry.page.error && !failures.has(id));
+    const nextVisible = !pageOverlay() && id === workspace().active && !!entry.requested &&
+      !entry.startingNativeNavigation && !entry.page.error && !failures.has(id);
+    if (entry.visible !== nextVisible) {
+      entry.visible = nextVisible;
+      entry.view.setVisible(nextVisible);
+    }
     if (id === workspace().active) {
-      const pageWidth = width - (environmentVisible() ? environmentWidth : 0);
-      entry.view.setBounds({ x: 0, y: shellHeight, width: Math.max(pageWidth, 1), height: Math.max(height - shellHeight, 1) });
+      const pageWidth = Math.max(width - (environmentVisible() ? environmentWidth : 0), 1);
+      const pageHeight = Math.max(height - shellHeight, 1);
+      const prev = entry.bounds;
+      if (!prev || prev.width !== pageWidth || prev.height !== pageHeight) {
+        entry.bounds = { x: 0, y: shellHeight, width: pageWidth, height: pageHeight };
+        entry.view.setBounds(entry.bounds);
+      }
     }
   }
   for (const [popup, info] of popups) {
@@ -429,7 +440,7 @@ function constructTab(owner: Account, tab: Tab, space: Space, guest?: WebContent
   view.setVisible(false);
   view.setBackgroundColor('#ffffff');
   win!.contentView.addChildView(view);
-  const entry: LiveTab = { account: owner, mailboxId: tab.mailboxId, handoff: handoffTargets.has(tab.id), space, view, page: {} };
+  const entry: LiveTab = { account: owner, mailboxId: tab.mailboxId, handoff: handoffTargets.has(tab.id), space, view, visible: false, page: {} };
   live.set(tab.id, entry);
   configureRemote(contents, owner, space, tab.id, tab.mailboxId);
   function update(patch: Page = {}): void {
@@ -716,6 +727,7 @@ function closeTab(id: string, owner = account, remember = true): void {
   space.tabs.splice(index, 1);
   if (remember) space.closed = [tab, ...space.closed].slice(0, 12);
   if (retain && entry && contents && win) {
+    entry.visible = false;
     entry.view.setVisible(false);
     entry.cachedMute = contents.isAudioMuted();
     contents.setAudioMuted(true);
@@ -740,6 +752,7 @@ function restoreTab(): void {
     if (win && entry?.cachedMute !== undefined && contents && !contents.isDestroyed() &&
         !contents.isLoadingMainFrame() && cacheablePageURL(contents.getURL()) && network.canReuse(pageSpace(account, tab.mailboxId), entry.space)) {
       win.contentView.addChildView(entry.view);
+      entry.bounds = undefined;
       contents.setAudioMuted(entry.cachedMute);
       entry.cachedMute = undefined;
     } else closeView(tab.id);
@@ -1250,6 +1263,8 @@ function createWindow(): void {
     dialog.showErrorBox('Claude Browser', '应用界面文件无法加载。请重新获取完整的应用包。');
     app.quit();
   });
+  // Overlap initial space connection and tab preparation with shell window startup.
+  if (settings.port) void mount(account, selected());
 }
 
 async function pickInstalledData(localRoot: string): Promise<boolean> {

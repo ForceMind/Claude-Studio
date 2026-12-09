@@ -154,11 +154,13 @@ async function start(t, release, {
         close() { this.destroyed = true; this.emit('destroyed'); }
       });
       this.webContents = contents;
+      this.visibleCalls = 0;
+      this.boundsCalls = 0;
       pages.push(this);
     }
     setBackgroundColor() {}
-    setVisible() {}
-    setBounds() {}
+    setVisible() { this.visibleCalls++; }
+    setBounds() { this.boundsCalls++; }
   }
   const electron = {
     app, session, powerMonitor: new EventEmitter(), BrowserWindow: Window, WebContentsView: View,
@@ -633,8 +635,8 @@ test('邮箱 Claude 链接只在明确确认的账号打开一次，取消和切
   const shell = await start(t, null, { fakePages: true, savedSettings: { ...defaults, mailboxes: { [mailboxId]: mailbox } } });
   await shell.send({ type: 'mailbox-open', owner: 'A', id: mailboxId });
   const aMail = shell.state().active;
-  await until(() => shell.pages[0]?.webContents.url === mailbox.url);
-  const mail = shell.pages[0].webContents;
+  await until(() => shell.pages.some(view => view.webContents.url === mailbox.url));
+  const mail = shell.pages.find(view => view.webContents.url === mailbox.url).webContents;
   await shell.send({ type: 'environment', open: true });
   assert.equal(shell.state().environment.page.state, 'mailbox');
   await shell.send({ type: 'check-exit', id: 'A', tabId: aMail });
@@ -697,4 +699,25 @@ test('邮箱 Claude 链接只在明确确认的账号打开一次，取消和切
   await shell.send({ type: 'claude-link', id: full });
   assert.equal(shell.state().active, aMail);
   assert.equal(shell.pages.some(view => view.webContents.url === url + '-full'), false);
+});
+
+test('冷启动预挂载首标签但不提前导航，高频页面更新不重复调用视图布局', windows, async t => {
+  const shell = await start(t, null, { fakePages: true });
+  await until(() => shell.pages.length === 1);
+  const view = shell.pages[0];
+  assert.equal(view.webContents.loads, 0, '窗口就绪前仅预挂载会话与渲染器，不提前发起外部导航');
+  await shell.send({ type: 'navigate', url: 'https://example.test/page' });
+  await until(() => view.webContents.loads === 1);
+  const visibleBefore = view.visibleCalls;
+  const boundsBefore = view.boundsCalls;
+  view.webContents.emit('page-title-updated', {}, 'Title 1');
+  view.webContents.emit('page-title-updated', {}, 'Title 2');
+  view.webContents.emit('did-start-loading');
+  view.webContents.emit('did-stop-loading');
+  assert.equal(view.visibleCalls, visibleBefore, '可见性未变化时不重复 setVisible');
+  assert.equal(view.boundsCalls, boundsBefore, '尺寸未变化时不重复 setBounds');
+  await shell.send({ type: 'environment', open: true });
+  assert.equal(view.boundsCalls, boundsBefore + 1, '打开环境卡宽度变化时重新布局');
+  await shell.send({ type: 'environment', open: false });
+  assert.equal(view.boundsCalls, boundsBefore + 2, '关闭环境卡宽度恢复时重新布局');
 });
