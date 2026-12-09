@@ -295,7 +295,7 @@ Windows 0.8.5 两个实验检查包均已通过解包验收，核对内嵌内核
 
 使用 `claude-browser` 中的 [Windows 工作流](.github/workflows/windows-ci.yml)。源码、依赖和工作流变更触发 GitHub 托管 Windows x64 作业。常规运行使用锁定的官方 Electron。预编译模式从短时 GitHub Release 附件 URL 下载 ZIP，比较 ZIP 和内核的 SHA-256，再用指定内核运行严格原生合成测试及两种检查包。标准作业还包括 TypeScript、Node 测试和 0.8.2 合成资料迁移。旧版入口从已发布便携包提取并核验哈希，迁移使用临时资料与回环代理。
 
-预编译模式用仓库变量 `WINDOWS_NATIVE_CI_INPUT` 提供 `archiveSha256` 与 `engineSha256`，用 Actions 密钥 `WINDOWS_NATIVE_DOWNLOAD_URL` 提供短时下载地址。两项要同时设置，缺失一项或哈希错误会在测试与打包前失败。仓库变量 `WINDOWS_CI_UPLOAD_EXES` 设为 `true` 后，验收成功的未签名 EXE 在 Actions 保留 3 天。检查包不会写入正式 Releases 或更新清单。首轮验收已用本批原生 ZIP 完成，临时 Release 草稿、ZIP 附件与下载设置已清理。常规 Windows 检查包上传保持启用，产物各保留 3 天。
+预编译模式用仓库变量 `WINDOWS_NATIVE_CI_INPUT` 提供 `archiveSha256` 与 `engineSha256`，用 Actions 密钥 `WINDOWS_NATIVE_DOWNLOAD_URL` 提供短时下载地址。两项要同时设置，缺失一项或哈希错误会在测试与打包前失败。仓库变量 `WINDOWS_CI_UPLOAD_EXES` 设为 `true` 后，验收成功的未签名 EXE 在 Actions 保留 3 天。检查包不会写入正式 Releases 或更新清单。首轮验收已用本批原生 ZIP 完成，临时 Release 草稿、ZIP 附件与下载设置已清理。常规 Windows 检查包上传保持启用，产物各保留 3 天。 产物名含 `official-electron` 或 `experimental-electron`，用于识别构建采用的内核。下载 ZIP 解压后，可用根目录的 `SHA256SUMS.txt` 核对安装版和便携版。
 
 2026-12-08，首个云端运行中，原生安装交接夹具在 runner 默认临时目录设置下触发 `UNSAFE_PATH`。将测试临时目录明确放到 runner 用户目录下的固定磁盘后，沿用原生安全断言复验通过。成功运行的源码为 `6ae1d0f`，任务验证 Electron 45.4.1 ZIP 与 EXE 的原有 SHA-256，TypeScript 与 99 项 Node 测试通过，1 项跳过。三轮原生合成测试、0.8.2 旧资料迁移和重启检查均通过。云端直接打包已编好的内核。 [预编译内核运行](https://github.com/ForceMind/Claude-Studio/actions/runs/48219890530/job/148017067541)
 

@@ -84,24 +84,31 @@ jobs:
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric app version.' }
           $native = @()
           $kind = 'checks'
+          $engine = 'official-electron'
           if ($env:NATIVE_EXE) {
             $native = @("--native-electron-dist=$([IO.Path]::GetDirectoryName($env:NATIVE_EXE))")
             $kind = 'native-checks'
+            $engine = 'experimental-electron'
           }
           node browser/build.mjs --package --check-only @native
           node browser/build.mjs --package --installer --check-only @native
           $root = "release/windows/$kind/$version"
-          $installer = "$root/installer/ClaudeBrowser-Setup.exe"
-          $portable = "$root/portable/ClaudeBrowser.exe"
-          "version=$version" >> $env:GITHUB_OUTPUT
-          "portable=$portable" >> $env:GITHUB_OUTPUT
-          "installer=$installer" >> $env:GITHUB_OUTPUT
-          "### Windows x64 $version ($kind)" >> $env:GITHUB_STEP_SUMMARY
-          foreach ($path in $portable, $installer) {
-            $file = Get-Item -LiteralPath $path
-            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
-            "- $($file.Name) · $($file.Length) bytes · SHA-256 $hash" >> $env:GITHUB_STEP_SUMMARY
+          $portable = 'portable/ClaudeBrowser.exe'
+          $installer = 'installer/ClaudeBrowser-Setup.exe'
+          $checksum = "$root/SHA256SUMS.txt"
+          "### Windows x64 $version ($engine)" >> $env:GITHUB_STEP_SUMMARY
+          $lines = foreach ($relativePath in $portable, $installer) {
+            $file = Get-Item -LiteralPath "$root/$relativePath"
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "- $relativePath · $($file.Length) bytes · SHA-256 $hash" >> $env:GITHUB_STEP_SUMMARY
+            "$hash  $relativePath"
           }
+          Set-Content -LiteralPath $checksum -Value (($lines -join "`n") + "`n") -Encoding ascii -NoNewline
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "engine=$engine" >> $env:GITHUB_OUTPUT
+          "portable=$root/$portable" >> $env:GITHUB_OUTPUT
+          "installer=$root/$installer" >> $env:GITHUB_OUTPUT
+          "checksum=$checksum" >> $env:GITHUB_OUTPUT
 
       - name: Verify old account data migration and restart
         env:
@@ -117,10 +124,11 @@ jobs:
         if: vars.WINDOWS_CI_UPLOAD_EXES == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-x64-checks-${{ steps.packages.outputs.version }}-${{ github.run_attempt }}
+          name: windows-x64-checks-${{ steps.packages.outputs.engine }}-${{ steps.packages.outputs.version }}-${{ github.run_attempt }}
           path: |
             ${{ steps.packages.outputs.portable }}
             ${{ steps.packages.outputs.installer }}
+            ${{ steps.packages.outputs.checksum }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
