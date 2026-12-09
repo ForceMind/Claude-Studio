@@ -12,7 +12,7 @@ import { address, environmentWidth, home, linkedTabMode, maxTabs, profileName, r
 import { configuredPageEnvironment, decodePageEnvironment } from './environment';
 import { isClaudeSite, mailboxSpaceKey, restorableHandoffURL, transferableClaudeURL } from './mailbox-route';
 import type { Account, Command, Destination, Mailbox, Page, PageCheck, Profile, Saved, Settings, SettingsPanelKind, ShellState, Tab } from './model';
-import { initialWorkspace, insertLinkedTab, loadState, makeTab, saveState } from './state';
+import { initialWorkspace, insertLinkedTab, loadState, makeTab, saveState, saveTabSelection } from './state';
 import { cacheablePageURL, ClosedPages } from './closed-pages';
 import { createProductionUpdates } from './production-updates';
 import type { ProductionUpdates } from './production-updates';
@@ -77,6 +77,9 @@ let claudeLink: { id: string; source: Account; tabId: string; mailboxId: string;
 let environmentOpen = false;
 let notice: string | undefined;
 let closing = false;
+let stateWriteRevision = 0;
+let stateWriteSucceeded = false;
+const stateWriteError = '无法保存标签和窗口状态。请检查应用目录的写入权限。';
 let navigationSaveTimer: NodeJS.Timeout | undefined;
 let queued: Promise<unknown> = Promise.resolve();
 
@@ -252,17 +255,37 @@ function publish(): void {
   win.webContents.send('shell:state', snapshot());
 }
 
-function flushState(): void {
+function beginStateWrite(): number {
   clearTimeout(navigationSaveTimer);
   navigationSaveTimer = undefined;
+  stateWriteSucceeded = false;
+  return ++stateWriteRevision;
+}
+
+function flushState(): void {
+  beginStateWrite();
   saveState(root, saved);
+  stateWriteSucceeded = true;
+}
+
+// Commands are serialized, but native navigation and window close can checkpoint during the write.
+async function persistTabSelection(): Promise<void> {
+  const revision = beginStateWrite();
+  const isCurrent = () => revision === stateWriteRevision;
+  try {
+    await saveTabSelection(root, saved, isCurrent);
+    if (isCurrent()) stateWriteSucceeded = true;
+  } catch {
+    if (isCurrent()) throw new Error(stateWriteError);
+  }
+  if (!stateWriteSucceeded) throw new Error(stateWriteError);
 }
 
 function persist(): void {
   try {
     flushState();
   } catch {
-    notify('无法保存标签和窗口状态。请检查应用目录的写入权限。');
+    notify(stateWriteError);
   }
 }
 
@@ -1118,12 +1141,15 @@ async function dispatch(command: Command): Promise<void> {
       chooseClaudeLink(command.id, command.target);
       break;
     case 'new': addTab(account); break;
-    case 'select':
-      workspace().active = tabById(command.id).id;
+    case 'select': {
+      const next = tabById(command.id);
+      const needsSave = next.id !== tab.id || !stateWriteSucceeded || navigationSaveTimer !== undefined;
+      workspace().active = next.id;
       panel = null;
-      persist();
       showTab();
+      if (needsSave) await persistTabSelection();
       break;
+    }
     case 'close': closeTab(command.id); break;
     case 'restore': restoreTab(); break;
     case 'pin': {

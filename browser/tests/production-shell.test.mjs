@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -49,7 +49,7 @@ async function until(condition) {
 }
 
 async function start(t, release, {
-  port = 30202, decisions = [], failClear, fakePages = false, installed, savedSettings = defaults, failSettingsSave, failStateSave, applyNativeHints
+  port = 30202, decisions = [], failClear, fakePages = false, installed, savedSettings = defaults, failSettingsSave, failStateSave, afterSelectionWrite, applyNativeHints
 } = {}) {
   const parent = path.resolve(tmpdir());
   const root = await mkdtemp(path.join(parent, 'claude-production-shell-'));
@@ -244,11 +244,15 @@ async function start(t, release, {
         if (to === path.join(user, 'window-state.json')) stateWrites++;
       }
     };
-    if (id !== 'node:fs/promises' || !failSettingsSave) return native;
+    if (id !== 'node:fs/promises' || (!failSettingsSave && !afterSelectionWrite)) return native;
     return {
       ...native,
+      async writeFile(file, ...args) {
+        await native.writeFile(file, ...args);
+        if (path.dirname(file) === user && file.endsWith('.tmp')) await afterSelectionWrite?.();
+      },
       async rename(from, to) {
-        if (to === path.join(user, 'settings.json') && failSettingsSave()) {
+        if (to === path.join(user, 'settings.json') && failSettingsSave?.()) {
           throw Object.assign(new Error('synthetic settings save failure'), { code: 'EACCES' });
         }
         return native.rename(from, to);
@@ -792,4 +796,95 @@ test('延迟保存失败保留上次可恢复状态，下一次导航可重试',
   page.emit('did-navigate-in-page', {}, page.url, true);
   await until(() => shell.stateWrites() > before);
   assert.equal(savedURL(), page.url);
+});
+
+test('切标签与重复选择的显示耗时和原子写盘次数', windows, async t => {
+  const shell = await start(t, null, { fakePages: true });
+  const first = shell.state().active;
+  await shell.send({ type: 'new' });
+  const second = shell.state().active;
+  await until(() => shell.pages.length === 2);
+  for (const repeated of [false, true]) {
+    const writes = shell.stateWrites();
+    const shown = [];
+    const completed = [];
+    for (let i = 0; i < 40; i++) {
+      const id = repeated || i % 2 ? second : first;
+      let firstPublish;
+      const start = performance.now();
+      shell.window.webContents.send = (channel, state) => {
+        if (channel === 'shell:state' && state.active === id) firstPublish ??= performance.now();
+      };
+      await shell.send({ type: 'select', id });
+      const end = performance.now();
+      assert.ok(firstPublish !== undefined);
+      shown.push(firstPublish - start);
+      completed.push(end - start);
+      assert.equal(loadState(shell.user).workspaces.A.active, id);
+    }
+    const median = times => {
+      times.sort((a, b) => a - b);
+      return (times[19] + times[20]) / 2;
+    };
+    const count = shell.stateWrites() - writes;
+    t.diagnostic((repeated ? 'repeat' : 'switch') + ' x40: writes=' + count +
+      ', publish p50=' + median(shown).toFixed(3) + ' ms, command p50=' + median(completed).toFixed(3) + ' ms');
+    assert.equal(count, repeated ? 0 : 40);
+  }
+});
+
+test('选中标签写盘挂起时导航与关窗可立即保存，旧写不能覆盖', windows, async t => {
+  const gate = Promise.withResolvers();
+  let staged = false;
+  const shell = await start(t, null, { fakePages: true, afterSelectionWrite: () => {
+    staged = true;
+    return gate.promise;
+  } });
+  const first = shell.state().active;
+  await shell.send({ type: 'new' });
+  await until(() => shell.pages.length === 2);
+  const old = loadState(shell.user);
+  let completed = false;
+  const switching = shell.send({ type: 'select', id: first }).then(result => {
+    completed = true;
+    return result;
+  });
+  try {
+    await until(() => staged);
+    assert.equal(shell.state().active, first);
+    assert.equal(completed, false);
+    assert.equal(loadState(shell.user).workspaces.A.active, old.workspaces.A.active);
+    const page = shell.pages[0].webContents;
+    page.url = 'https://example.test/newer-path';
+    page.emit('did-navigate', {}, page.url);
+    assert.equal(loadState(shell.user).workspaces.A.tabs[0].url, page.url);
+    assert.equal(shell.window.close(), true);
+  } finally {
+    gate.resolve();
+  }
+  assert.equal(await switching, undefined);
+  const restored = loadState(shell.user);
+  assert.equal(restored.workspaces.A.active, first);
+  assert.equal(restored.workspaces.A.tabs[0].url, 'https://example.test/newer-path');
+  assert.equal(restored.bounds.width, 900);
+  assert.deepEqual(restored.workspaces.B, old.workspaces.B);
+  assert.ok(!(await readdir(shell.user)).some(name => name.endsWith('.tmp')));
+});
+
+test('切标签保存失败后重选可重试，连续选择按 IPC 顺序恢复', windows, async t => {
+  let fail = false;
+  const shell = await start(t, null, { fakePages: true, failStateSave: () => fail });
+  const first = shell.state().active;
+  await shell.send({ type: 'new' });
+  const second = shell.state().active;
+  fail = true;
+  assert.match(await shell.send({ type: 'select', id: first }), /无法保存标签/);
+  assert.equal(loadState(shell.user).workspaces.A.active, second);
+  assert.ok(!(await readdir(shell.user)).some(name => name.endsWith('.tmp')));
+  fail = false;
+  const before = shell.stateWrites();
+  const select = id => shell.send({ type: 'select', id });
+  assert.deepEqual(await Promise.all([select(first), select(first), select(second)]), [undefined, undefined, undefined]);
+  assert.equal(shell.stateWrites() - before, 2);
+  assert.equal(loadState(shell.user).workspaces.A.active, second);
 });

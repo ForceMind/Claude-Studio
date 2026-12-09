@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { home, maxTabs, restorableURL, starterAccounts } from './model.ts';
 import type { Account, Bounds, Mailbox, Saved, Tab, Workspace } from './model.ts';
@@ -76,17 +77,37 @@ export function loadState(root: string, accounts: readonly Account[] = starterAc
   }
 }
 
-export function saveState(root: string, state: Saved): void {
+function encodeState(state: Saved): string {
   const stateToSave = structuredClone(state);
   for (const workspace of Object.values(stateToSave.workspaces)) {
     for (const tab of [...workspace.tabs, ...workspace.closed]) tab.url = restorableURL(tab.url) || '';
   }
+  return JSON.stringify(stateToSave);
+}
+
+export function saveState(root: string, state: Saved): void {
   const file = path.join(root, 'window-state.json');
   const temp = path.join(root, randomUUID() + '.tmp');
   try {
-    writeFileSync(temp, JSON.stringify(stateToSave), { flag: 'wx', flush: true });
+    writeFileSync(temp, encodeState(state), { flag: 'wx', flush: true });
     renameSync(temp, file);
   } finally {
     rmSync(temp, { force: true });
   }
+}
+
+export async function saveTabSelection(root: string, state: Saved, isCurrent: () => boolean): Promise<void> {
+  const temp = path.join(root, randomUUID() + '.tmp');
+  try {
+    await writeFile(temp, encodeState(state), { flag: 'wx', flush: true });
+    // Check and replace in the same turn as a synchronous navigation or close checkpoint.
+    if (isCurrent()) {
+      renameSync(temp, path.join(root, 'window-state.json'));
+      return;
+    }
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
+  rmSync(temp, { force: true });
 }
