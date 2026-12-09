@@ -354,7 +354,7 @@ TypeScript、101 项通过 / 1 项跳过的 Node 测试、官方内核三轮合�
 
 **剩余瓶颈（待后续排期）**：
 - **已实测**：`state.ts:saveState` 每次导航/切标签在主线程同步 `writeFileSync(..., { flush: true })`（本机 NVMe p50 2.71 ms / max 4.68 ms，机械盘或高 I/O 下更明显）；主窗口 `win.ready-to-show` 占冷启动大头（属 Chromium 首个渲染/GPU 进程冷启动开销）。
-- **源码定位 / 待实测**：`publish()` 在高频加载事件中未做微任务合并；`switchAccount()` 每次同步重建原生 `Menu`；安装版与便携版在 CI 中仍各自打包一份 `win-unpacked` 并在验包时全量解压 solid `app-64.7z`。
+- **源码定位 / 待实测**：`publish()` 在高频加载事件中未做微任务合并；`switchAccount()` 每次同步重建原生 `Menu`；安装版与便携版现已共用一份 `win-unpacked`，两种 EXE 在验包时各自完整解压 solid `app-64.7z`。
 
 #### 同文档导航状态保存
 
@@ -409,6 +409,27 @@ Windows CI 已通过 TypeScript、107 项 Node 测试（另 1 项跳过）、合
 普通切号直接按账号 ID 更新已安装菜单的单选勾选。账号配置变化或更新状态变化时仍会重建菜单。40 次切换共省去 13.6655 ms 的重建和安装调用，平均每次 0.342 ms。端到端中位数来自两台 runner 实例，差值还包含 IPC、视图切换及运行环境波动，未测屏幕绘制。
 
 Windows CI 通过类型检查、107 项 Node 测试（另 1 项跳过）、账号合成回归、安装版与便携版验包以及 0.8.2 迁移重启。真实菜单测试覆盖每次切号的勾选、菜单项点击、取消放弃草稿、重排和改名后的快捷键绑定。主进程用例另核对新增及移除后的菜单条目。[菜单实测脚本](browser/tests/check-account-menu.cjs) · [Windows 双包检查产物](https://github.com/ForceMind/Claude-Studio/actions/runs/48320155301/artifacts/16293853163)
+
+#### Windows 双包共用 win-unpacked
+
+在 GitHub 托管 Windows x64 runner 上，用官方 Electron 45.4.1、electron-builder 26.18.0 和检查包默认压缩级别 5 测量同一个双包步骤。两次作业各在一台 runner 上执行，整步使用 GitHub Actions 的起止时间，分段使用 electron-builder 与验包日志时间戳。[基线 437c7c1](https://github.com/ForceMind/Claude-Studio/actions/runs/48320155301/job/148360149715) · [复用 0c011dc](https://github.com/ForceMind/Claude-Studio/actions/runs/48321709036/job/148365696681)
+
+| 双包步骤指标 | 优化前 | 优化后 |
+| --- | ---: | ---: |
+| `win-unpacked` 生成次数 | 2 | 1 |
+| 便携包从生成应用目录到验包完成 | 65.69 秒 | 67.37 秒 |
+| 便携包验完到开始生成安装 EXE | 1.61 秒 | 0.25 秒 |
+| 安装包从便携验完到安装验完 | 42.07 秒 | 42.10 秒 |
+| 双包构建、验包和 SHA-256 清单生成整步 | 110 秒 | 111 秒 |
+
+原安装版从开始生成第二份目录到开始生成安装 EXE 耗时 1.36 秒。现在 `--package --all --check-only` 在便携 EXE 验证通过后，临时向其 `win-unpacked/resources` 写入安装标记，NSIS 使用该目录生成安装 EXE，随后清理标记。CI 只生成一份应用目录，安装包准备时间减少约 1.36 秒，两次作业的总耗时没有显示加速。安装版和便携版继续各自压缩并完整解包校验。该路径适用于无签名双包检查，签名和单包构建沿用各自入口。
+
+Windows CI 通过 TypeScript、107 项 Node 测试（另 1 项跳过）、实际页面与菜单回归、两份 EXE 独立解包验核以及 0.8.2 资料迁移和重启。两个 EXE 都核对了内嵌内核、图标、应用入口与资源，以及各自的版本标记。以下哈希取自实测验包日志，对应检查产物内的 `SHA256SUMS.txt`。[Windows 双包检查产物](https://github.com/ForceMind/Claude-Studio/actions/runs/48321709036/artifacts/16292984197)
+
+| 产物 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `portable/ClaudeBrowser.exe` | 112587217 | `32339a36b070d60f74a030bae4aeda01a49f1a0af9644f7b377a690ed6c54d1a` |
+| `installer/ClaudeBrowser-Setup.exe` | 121954877 | `8645429507c0597490bbb4789a7ac5f29d9302acfa4da34ef84b4fd40033d173` |
 
 ### 必须通过的验收
 
