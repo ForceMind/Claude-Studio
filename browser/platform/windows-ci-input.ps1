@@ -69,6 +69,17 @@ if ($Engine) {
 }
 
 # Extract only app.asar from the pinned public 0.8.2 portable release. Do not run the release EXE.
+$expectedAsarSha256 = '06be0cb427e21d3b21a670419d545ad37379bbb055b37dd6d3ae24d2f3f5f2f9'
+$oldPackage = Join-Path $workspace 'release/windows/checks/0.8.2/portable/win-unpacked'
+$asar = Join-Path $oldPackage 'resources/app.asar'
+if (Test-Path -LiteralPath $asar) {
+  $cachedHash = (Get-FileHash -LiteralPath $asar -Algorithm SHA256).Hash
+  if ($cachedHash -eq $expectedAsarSha256) {
+    Write-Host "Reusing cached 0.8.2 migration seed app.asar SHA-256 $cachedHash"
+    return
+  }
+  Remove-Item -LiteralPath $asar -Force
+}
 $seed = Join-Path $scratch.FullName 'ClaudeBrowser-0.8.2.exe'
 $url = 'https://github.com/ForceMind/Claude-Studio/releases/download/v0.8.2/ClaudeBrowser.exe'
 & curl.exe --silent --show-error --fail --location --retry 3 --max-time 180 --output $seed $url
@@ -79,7 +90,6 @@ $payload = @($entries | ForEach-Object { if ($_ -match '^Path = ((?:.*[/\\])?app
 if ($payload.Count -ne 1) { throw 'Expected exactly one x64 payload in the migration fixture.' }
 & $sevenZip e -y -bsp0 "-o$($scratch.FullName)" $seed $payload[0]
 $nested = Join-Path $scratch.FullName 'app-64.7z'
-$oldPackage = Join-Path $workspace 'release/windows/checks/0.8.2/portable/win-unpacked'
 & $sevenZip x -y -bsp0 "-o$oldPackage" $nested 'resources\app.asar'
-$asar = Join-Path $oldPackage 'resources/app.asar'
 if ((Get-Item -LiteralPath $asar).Length -le 0) { throw 'The migration fixture is missing app.asar.' }
+Assert-Sha256 $asar $expectedAsarSha256

@@ -40,6 +40,16 @@ jobs:
           NATIVE_DOWNLOAD_URL: ${{ secrets.WINDOWS_NATIVE_DOWNLOAD_URL }}
         run: ./browser/platform/windows-ci-input.ps1 -Engine
 
+      - name: Cache electron-builder tools and 0.8.2 migration seed
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .electron-builder-cache
+            release/windows/checks/0.8.2/portable/win-unpacked/resources/app.asar
+          key: windows-packaging-tools-0.8.2-${{ hashFiles('package.json') }}
+          restore-keys: |
+            windows-packaging-tools-0.8.2-
+
       - name: Install dependencies
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -90,8 +100,7 @@ jobs:
             $kind = 'native-checks'
             $engine = 'experimental-electron'
           }
-          node browser/build.mjs --package --check-only @native
-          node browser/build.mjs --package --installer --check-only @native
+          node browser/build.mjs --package --all --check-only @native
           $root = "release/windows/$kind/$version"
           $portable = 'portable/ClaudeBrowser.exe'
           $installer = 'installer/ClaudeBrowser-Setup.exe'

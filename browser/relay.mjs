@@ -2,6 +2,7 @@ import net from 'node:net';
 import { checkPort } from './settings.mjs';
 
 const loopback = '127.0.0.1';
+const monitors = new Map();
 
 function acceptsConnections(port, timeout) {
   return new Promise(resolve => {
@@ -13,6 +14,32 @@ function acceptsConnections(port, timeout) {
   });
 }
 
+function watchUpstream(port, interval, onStatus) {
+  const key = port + ':' + interval;
+  let monitor = monitors.get(key);
+  if (!monitor) {
+    const listeners = new Set();
+    let checking = false;
+    const timer = setInterval(async () => {
+      if (checking || !listeners.size) return;
+      checking = true;
+      const reachable = await acceptsConnections(port, 800);
+      checking = false;
+      for (const listener of [...listeners]) listener(reachable);
+    }, interval);
+    monitor = { listeners, timer };
+    monitors.set(key, monitor);
+  }
+  monitor.listeners.add(onStatus);
+  return () => {
+    monitor.listeners.delete(onStatus);
+    if (!monitor.listeners.size) {
+      clearInterval(monitor.timer);
+      monitors.delete(key);
+    }
+  };
+}
+
 // Forward opaque bytes to one numeric loopback endpoint. Never resolve or dial a web destination.
 /** @param {(online: boolean) => void} [changed] */
 export async function startRelay(port, changed = () => {}, interval = 1000) {
@@ -21,7 +48,6 @@ export async function startRelay(port, changed = () => {}, interval = 1000) {
   const sockets = new Set();
   let online = true;
   let closed = false;
-  let checking = false;
   const server = net.createServer(client => {
     client.on('error', () => client.destroy());
     if (closed || !online) { client.destroy(); return; }
@@ -52,23 +78,19 @@ export async function startRelay(port, changed = () => {}, interval = 1000) {
     server.close();
     throw new Error('临时转发端口与上游端口冲突，请重试。');
   }
-  const timer = setInterval(async () => {
-    if (checking || closed) return;
-    checking = true;
-    const reachable = await acceptsConnections(port, 800);
-    checking = false;
+  const stopWatching = watchUpstream(port, interval, reachable => {
     if (closed || online === reachable) return;
     online = reachable;
     if (!online) for (const stream of sockets) stream.destroy();
     changed(online);
-  }, interval);
+  });
   return {
     port: server.address().port,
     get online() { return online; },
     close() {
       if (closed) return;
       closed = true;
-      clearInterval(timer);
+      stopWatching();
       server.close();
       for (const stream of sockets) stream.destroy();
     }

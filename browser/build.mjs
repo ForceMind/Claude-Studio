@@ -12,6 +12,7 @@ const out = path.join(root, 'dist-app');
 const entry = name => path.join(root, 'browser', 'shell', name);
 const packaging = process.argv.includes('--package');
 const installer = process.argv.includes('--installer');
+const buildAll = process.argv.includes('--all');
 const checkOnly = process.argv.includes('--check-only');
 const policyArgument = process.argv.find(argument => argument.startsWith('--release-policy='));
 const nativeDistArgument = process.argv.find(argument => argument.startsWith('--native-electron-dist='));
@@ -22,7 +23,8 @@ if (packaging && (process.platform !== 'win32' || process.arch !== 'x64')) {
 const verifierFile = path.join(out, 'windows-authenticode.exe');
 let release = null;
 let windowsTarget;
-if ((installer || checkOnly) && !packaging) throw new Error('所选目标需要打包。');
+if ((installer || checkOnly || buildAll) && !packaging) throw new Error('所选目标需要打包。');
+if (buildAll && (!checkOnly || installer)) throw new Error('--all 仅用于同时构建无签名便携和安装检查包。');
 if (checkOnly && policyArgument) throw new Error('本地检查包使用无签名构建。');
 if (nativeDistArgument) {
   if (!checkOnly) throw new Error('实验内核仅用于 Windows 本地检查包。');
@@ -77,65 +79,71 @@ if (packaging) {
   process.env.TEMP = tempRoot;
   process.env.TMP = tempRoot;
   process.env.ELECTRON_BUILDER_CACHE ??= path.join(root, '.electron-builder-cache');
+  // Unsigned check packages use 7-Zip normal level (-mx=5) unless explicitly overridden,
+  // avoiding multi-minute LZMA2 ultra (-mx=9) stalls while keeping release builds unchanged.
+  if (checkOnly) process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL ??= '5';
   const { Arch, Platform, build: packageApp } = await import('electron-builder');
-  const installerMarkerFile = path.join(tempRoot, installedMarker);
-  if (installer) await writeFile(installerMarkerFile, 'installed\n');
-  const { version } = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
-  const output = checkOnly ? path.join('release', 'windows', nativeElectronDist ? 'native-checks' : 'checks',
-    version, installer ? 'installer' : 'portable') :
-    installer ? (release ? 'release/windows/stable/installer' : 'release/windows/installer') :
-    (release ? 'release/windows/stable' : 'release');
-  await packageApp({ projectDir: root, targets: Platform.WINDOWS.createTarget([installer ? 'nsis' : 'portable'], Arch.x64), publish: 'never',
-    config: {
-      directories: { output },
-      ...(nativeElectronDist ? { electronDist: nativeElectronDist } : {}),
-      ...(installer ? { extraResources: [{ from: installerMarkerFile, to: installedMarker }] } : {}),
-      ...(release ? {
-        forceCodeSigning: true, electronFuses: releaseFuses, win: { signExecutable: true },
-        async beforePack({ packager }) {
-          if (!await packager.signIf(verifierFile)) throw new Error('正式包需要先签名 Windows 安装助手。');
-          release.verifierHash = sha256(await readFile(verifierFile));
-          await bundleMain();
-        }
-      } : {})
-    } });
-
-  const artifact = path.join(root, output, installer ? 'ClaudeBrowser-Setup.exe' : 'ClaudeBrowser.exe');
   const { verifyPackage, sha256: hashFile } = await import('./verify-package.mjs');
-  const hash = await verifyPackage(artifact, { installer, verifierHash: release?.verifierHash,
-    electronExecutable: nativeElectronDist ? path.join(nativeElectronDist, 'electron.exe') : undefined });
-  if (release) {
-    if (!release.verifierHash) throw new Error('正式包缺少签名安装助手。');
-    const { verifyWindowsArtifact } = await import('./platform/windows-artifact.mjs');
-    const result = await verifyWindowsArtifact(artifact, { verifierPath: verifierFile,
-      signerPins: windowsTarget.signerPins, version: windowsTarget.installedVersion, edition: installer ? 'setup' : 'portable' });
-    if (result.sha256 !== hash) throw new Error('签名验证的包与已解包验证的文件不同。');
-    console.log('已生成签名发布候选包：' + artifact);
-  } else if (installer || checkOnly) {
-    console.log('Windows 包已通过校验：' + artifact);
-  } else {
-    const launcher = path.join(root, 'ClaudeBrowser.exe');
-    const backup = path.join(root, 'release', 'previous-launcher.exe');
-    const pending = path.join(tempRoot, 'launcher-' + randomUUID() + '.tmp');
-    const current = await hashFile(launcher).catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-    });
-    if (current && current !== hash) {
-      const { constants } = await import('node:fs');
-      await copyFile(launcher, backup, constants.COPYFILE_EXCL).catch(error => {
-        if (error.code !== 'EEXIST') throw error;
+  const { version } = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+  const targets = buildAll ? [false, true] : [installer];
+  for (const isInstaller of targets) {
+    const installerMarkerFile = path.join(tempRoot, installedMarker);
+    if (isInstaller) await writeFile(installerMarkerFile, 'installed\n');
+    const output = checkOnly ? path.join('release', 'windows', nativeElectronDist ? 'native-checks' : 'checks',
+      version, isInstaller ? 'installer' : 'portable') :
+      isInstaller ? (release ? 'release/windows/stable/installer' : 'release/windows/installer') :
+      (release ? 'release/windows/stable' : 'release');
+    await packageApp({ projectDir: root, targets: Platform.WINDOWS.createTarget([isInstaller ? 'nsis' : 'portable'], Arch.x64), publish: 'never',
+      config: {
+        directories: { output },
+        ...(nativeElectronDist ? { electronDist: nativeElectronDist } : {}),
+        ...(isInstaller ? { extraResources: [{ from: installerMarkerFile, to: installedMarker }] } : {}),
+        ...(release ? {
+          forceCodeSigning: true, electronFuses: releaseFuses, win: { signExecutable: true },
+          async beforePack({ packager }) {
+            if (!await packager.signIf(verifierFile)) throw new Error('正式包需要先签名 Windows 安装助手。');
+            release.verifierHash = sha256(await readFile(verifierFile));
+            await bundleMain();
+          }
+        } : {})
+      } });
+
+    const artifact = path.join(root, output, isInstaller ? 'ClaudeBrowser-Setup.exe' : 'ClaudeBrowser.exe');
+    const hash = await verifyPackage(artifact, { installer: isInstaller, verifierHash: release?.verifierHash,
+      electronExecutable: nativeElectronDist ? path.join(nativeElectronDist, 'electron.exe') : undefined });
+    if (release) {
+      if (!release.verifierHash) throw new Error('正式包缺少签名安装助手。');
+      const { verifyWindowsArtifact } = await import('./platform/windows-artifact.mjs');
+      const result = await verifyWindowsArtifact(artifact, { verifierPath: verifierFile,
+        signerPins: windowsTarget.signerPins, version: windowsTarget.installedVersion, edition: isInstaller ? 'setup' : 'portable' });
+      if (result.sha256 !== hash) throw new Error('签名验证的包与已解包验证的文件不同。');
+      console.log('已生成签名发布候选包：' + artifact);
+    } else if (isInstaller || checkOnly) {
+      console.log('Windows 包已通过校验：' + artifact);
+    } else {
+      const launcher = path.join(root, 'ClaudeBrowser.exe');
+      const backup = path.join(root, 'release', 'previous-launcher.exe');
+      const pending = path.join(tempRoot, 'launcher-' + randomUUID() + '.tmp');
+      const current = await hashFile(launcher).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
       });
+      if (current && current !== hash) {
+        const { constants } = await import('node:fs');
+        await copyFile(launcher, backup, constants.COPYFILE_EXCL).catch(error => {
+          if (error.code !== 'EEXIST') throw error;
+        });
+      }
+      try {
+        await copyFile(artifact, pending);
+        if (await hashFile(pending) !== hash) throw new Error('复制后的 EXE 校验失败。');
+        await rename(pending, launcher);
+      } finally {
+        await rm(pending, { force: true });
+      }
+      console.log('入口已更新：' + launcher);
+      const { updateLocalLauncher } = await import('./local-install.mjs');
+      const installed = await updateLocalLauncher(artifact, hash);
+      if (installed) console.log('本机已更新：' + installed);
     }
-    try {
-      await copyFile(artifact, pending);
-      if (await hashFile(pending) !== hash) throw new Error('复制后的 EXE 校验失败。');
-      await rename(pending, launcher);
-    } finally {
-      await rm(pending, { force: true });
-    }
-    console.log('入口已更新：' + launcher);
-    const { updateLocalLauncher } = await import('./local-install.mjs');
-    const installed = await updateLocalLauncher(artifact, hash);
-    if (installed) console.log('本机已更新：' + installed);
   }
 }

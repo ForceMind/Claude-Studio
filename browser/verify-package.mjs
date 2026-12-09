@@ -105,21 +105,27 @@ export async function verifyPackage(exe, { installer = false, verifierHash, elec
     archive(['x', '-y', '-bsp0', '-o' + unpacked, payload]);
     const engine = path.join(unpacked, 'ClaudeBrowser.exe');
     const reference = electronExecutable ?? path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe');
-    await verifyIcon(engine, expectedIcon);
-    const bundledPE = await peInfo(engine);
-    const referencePE = await peInfo(reference);
+    const [bundledPE, referencePE] = await Promise.all([peInfo(engine), peInfo(reference), verifyIcon(engine, expectedIcon)]);
     assert.equal(bundledPE.machine, 0x8664, 'embedded Chromium launcher is x64');
-    assert.equal(await sha256(engine, bundledPE.code), await sha256(reference, referencePE.code),
+    const [bundledCodeHash, referenceCodeHash] = await Promise.all([
+      sha256(engine, bundledPE.code),
+      sha256(reference, referencePE.code)
+    ]);
+    assert.equal(bundledCodeHash, referenceCodeHash,
       'embedded executable code matches Electron, including after ASAR integrity metadata is added');
-    for (const member of ['icudtl.dat', 'resources.pak', 'chrome_100_percent.pak', 'v8_context_snapshot.bin',
-      'ffmpeg.dll', 'd3dcompiler_47.dll', 'locales/en-US.pak', 'locales/zh-CN.pak', 'resources/app.asar']) {
+    const runtimeMembers = ['icudtl.dat', 'resources.pak', 'chrome_100_percent.pak', 'v8_context_snapshot.bin',
+      'ffmpeg.dll', 'd3dcompiler_47.dll', 'locales/en-US.pak', 'locales/zh-CN.pak', 'resources/app.asar'];
+    await Promise.all(runtimeMembers.map(async member => {
       const bundled = path.join(unpacked, member);
       assert.ok((await stat(bundled)).size > 0, member);
       if (electronExecutable && member !== 'resources/app.asar') {
-        assert.equal(await sha256(bundled), await sha256(path.join(path.dirname(reference), member)),
-          'prototype engine runtime resource ' + member);
+        const [actualHash, expectedHash] = await Promise.all([
+          sha256(bundled),
+          sha256(path.join(path.dirname(reference), member))
+        ]);
+        assert.equal(actualHash, expectedHash, 'prototype engine runtime resource ' + member);
       }
-    }
+    }));
 
     const marker = await readFile(path.join(unpacked, 'resources', installedMarker), 'utf8').catch(error => {
       if (error.code === 'ENOENT') return;

@@ -171,3 +171,28 @@ test('HTTP 正向代理请求与 CONNECT 隧道经上游到达合成目标', { t
     tunnel?.destroy(); relay?.close(); proxy.close(); target.close();
   }
 });
+
+test('多个同端口空间共享上游健康探测，掉线同时通知且全部关闭后停止轮询', { timeout: 6000 }, async () => {
+  let probes = 0;
+  const upstream = net.createServer(socket => {
+    probes++;
+    socket.destroy();
+  });
+  const port = await listen(upstream);
+  const events = [[], [], [], []];
+  let relays = [];
+  try {
+    relays = await Promise.all(events.map(log => startRelay(port, online => log.push(online), 60)));
+    probes = 0;
+    await new Promise(resolve => setTimeout(resolve, 260));
+    assert.ok(probes >= 2 && probes <= 6, `expected shared probes in [2, 6], got ${probes}`);
+    relays[0].close();
+    upstream.close();
+    await until(() => relays.slice(1).every(relay => !relay.online));
+    assert.deepEqual(events[0], []);
+    for (const log of events.slice(1)) assert.deepEqual(log, [false]);
+  } finally {
+    for (const relay of relays) relay.close();
+    if (upstream.listening) upstream.close();
+  }
+});
