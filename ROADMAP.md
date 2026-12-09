@@ -394,6 +394,22 @@ Windows 合成生产主入口在同一主框架连续切换 40 个不同路径�
 
 Windows CI 已通过 TypeScript、107 项 Node 测试（另 1 项跳过）、合成账号回归、安装版与便携版验包、0.8.2 迁移重启。首次基线尝试因测试结束时临时验签 EXE 仍被占用而中断，测试目录清理加入有限重试后，基线和优化作业均通过。[回环测量脚本](browser/tests/check-page-publish.cjs) · [Windows 双包检查产物](https://github.com/ForceMind/Claude-Studio/actions/runs/48298792227/artifacts/16281222619)
 
+#### 切换账号的 Windows 原生菜单开销
+
+在 GitHub 托管 Windows x64 runner 上使用官方 Electron 45.4.1，分别预热 A、B 的回环测试页面，再通过真实壳界面的 IPC 命令交替切换 40 次。每次完成后读取已安装的原生应用菜单，检查只有目标账号被选中。累计计时覆盖整份应用菜单的 `Menu.buildFromTemplate` 和 `Menu.setApplicationMenu`，切号耗时从界面发出命令量到命令返回。[基线 8e6aacc](https://github.com/ForceMind/Claude-Studio/actions/runs/48318998212/job/148356052930) · [优化 437c7c1](https://github.com/ForceMind/Claude-Studio/actions/runs/48320155301/job/148360149715)
+
+| 指标 | 优化前 | 优化后 |
+| --- | ---: | ---: |
+| 整份应用菜单重建次数 | 40 | 0 |
+| 应用菜单重新安装次数 | 40 | 0 |
+| 重建累计耗时 | 12.6206 ms | 0 ms |
+| 重新安装累计耗时 | 1.0449 ms | 0 ms |
+| 单次切号命令中位耗时 | 3.75 ms | 2.00 ms |
+
+普通切号直接按账号 ID 更新已安装菜单的单选勾选。账号配置变化或更新状态变化时仍会重建菜单。40 次切换共省去 13.6655 ms 的重建和安装调用，平均每次 0.342 ms。端到端中位数来自两台 runner 实例，差值还包含 IPC、视图切换及运行环境波动，未测屏幕绘制。
+
+Windows CI 通过类型检查、107 项 Node 测试（另 1 项跳过）、账号合成回归、安装版与便携版验包以及 0.8.2 迁移重启。真实菜单测试覆盖每次切号的勾选、菜单项点击、取消放弃草稿、重排和改名后的快捷键绑定。主进程用例另核对新增及移除后的菜单条目。[菜单实测脚本](browser/tests/check-account-menu.cjs) · [Windows 双包检查产物](https://github.com/ForceMind/Claude-Studio/actions/runs/48320155301/artifacts/16293853163)
+
 ### 必须通过的验收
 
 | 场景 | 通过条件 |
