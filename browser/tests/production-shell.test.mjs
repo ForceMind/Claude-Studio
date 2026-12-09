@@ -888,3 +888,34 @@ test('切标签保存失败后重选可重试，连续选择按 IPC 顺序恢复
   assert.equal(shell.stateWrites() - before, 2);
   assert.equal(loadState(shell.user).workspaces.A.active, second);
 });
+
+test('已挂载页面加载时省去旧地址和重复状态，仍即时发布标题、完成和错误', windows, async t => {
+  const shell = await start(t, null, { fakePages: true });
+  const oldURL = 'https://example.test/first';
+  const target = 'https://example.test/next';
+  await shell.send({ type: 'navigate', url: oldURL });
+  await until(() => shell.pages.some(view => view.webContents.url === oldURL));
+  const page = shell.pages.find(view => view.webContents.url === oldURL).webContents;
+  const sent = [];
+  shell.window.webContents.send = (channel, state) => {
+    if (channel === 'shell:state') sent.push(state.tabs.find(tab => tab.id === state.active));
+  };
+  page.loadURL = async url => {
+    page.emit('did-start-loading'); // getURL() still returns the previous document.
+    page.url = url;
+    page.emit('did-navigate', {}, url);
+    page.emit('page-title-updated', {}, 'Next');
+    page.emit('page-title-updated', {}, 'Next');
+    page.emit('did-stop-loading');
+  };
+  await shell.send({ type: 'navigate', url: target });
+  assert.deepEqual(sent.map(({ url, loading, title }) => [url, loading, title]), [
+    [target, true, undefined], [target, true, 'Next'], [target, false, 'Next']
+  ]);
+  page.emit('did-fail-load', {}, -105, 'synthetic failure', target, true);
+  assert.match(sent.at(-1).error, /synthetic failure/);
+  page.navigationHistory.canGoBack = () => true;
+  page.emit('did-navigate', {}, target);
+  assert.equal(sent.at(-1).back, true);
+  assert.equal(sent.at(-1).error, undefined);
+});

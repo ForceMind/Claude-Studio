@@ -499,10 +499,13 @@ function constructTab(owner: Account, tab: Tab, space: Space, guest?: WebContent
       return;
     }
     entry.recoveringMailboxPage = false;
-    const url = displayTabURL(entry, currentURL);
-    Object.assign(entry.page, patch, {
-      url, back: contents.navigationHistory.canGoBack(), forward: contents.navigationHistory.canGoForward()
-    });
+    // load() already announced the destination. Chromium can still report the old URL at load start.
+    const url = patch.loading === true && entry.page.loading ? entry.page.url : displayTabURL(entry, currentURL);
+    const next: Page = { ...patch, url,
+      back: contents.navigationHistory.canGoBack(), forward: contents.navigationHistory.canGoForward() };
+    // The environment card also observes native readiness, independently of the visible page fields.
+    if (!environmentVisible() && (Object.keys(next) as (keyof Page)[]).every(key => next[key] === entry.page[key])) return;
+    Object.assign(entry.page, next);
     publish();
   }
   function navigated(url: string, sameDocument = false): void {
@@ -650,7 +653,9 @@ function load(entry: LiveTab, url: string): void {
 }
 
 function showTab(owner = account, tab = selected(), target?: string, focus = true): void {
-  publish();
+  const existing = live.get(tab.id);
+  // For an already mounted destination, load() publishes the loading state in the next microtask.
+  if (!target || !existing || existing.view.webContents.isDestroyed() || pending.has(tab.id)) publish();
   void mount(owner, tab).then(entry => {
     if (!entry || closing || (owner !== account || tab.id !== workspace().active)) return;
     const handoff = handoffTargets.get(tab.id);
