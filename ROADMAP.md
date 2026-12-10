@@ -326,6 +326,10 @@ Windows 0.8.5 两个实验检查包均已通过解包验收，核对内嵌内核
 
 实际下载 ZIP `windows-x64-checks-experimental-electron-0.8.5-1` 包含以上两个 EXE 和根目录 `SHA256SUMS.txt`。归档目录的路径和大小与验包结果一致，清单两项哈希逐项匹配 runner 检查结果。产物 ID `16252560073`，ZIP SHA-256 为 `dd39ab66d978c212bdc510cc6bbb1b160419ab0efeb8fef92a894e2b387aa6f4`，保留 3 天。临时草稿、下载输入和本机分片均已清理。 [下载实验双包](https://github.com/ForceMind/Claude-Studio/actions/runs/48235550255/artifacts/16252560073)
 
+### Windows 0.8.6 开发候选
+
+0.8.6 汇总 Windows 启动、切换、页面状态与打包链路的优化。源码版本与锁文件同步提升，使用仓库固定的官方 Electron 构建 Windows x64 安装检查包和便携检查包。逐项验收数据见下方性能记录。本批交付范围为源码、版本文档和通过 CI 的候选检查包。当前公开手动下载版本见 [README](README.md)。
+
 ### Windows 性能与 CI 链路首轮优化
 
 2026-12-08（提交 `59750c7`），在保持原有跨进程契约、资料格式与正式发布包压缩策略不变的前提下，落地两项可复现、可独立评审的优化：
