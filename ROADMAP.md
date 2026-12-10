@@ -337,6 +337,10 @@ Windows 0.8.5 两个实验检查包均已通过解包验收，核对内嵌内核
 | `portable/ClaudeBrowser.exe` | 112584827 | `f643d9128ef0ddaa22b995c2b62ba2603af2155ec624faf0e82a262a4795ab54` |
 | `installer/ClaudeBrowser-Setup.exe` | 121954772 | `b81bbe51a592fefc829aa7796c50e04e11b9e0820decdec61e3cadb1b422de68` |
 
+Windows x64 安装版、便携版和 `SHA256SUMS.txt` 已发布到 GitHub Releases，标签 `v0.8.6` 指向实际构建提交 `7f53241`。GitHub 记录的两个 EXE 摘要与上表相同。公网回读了校验清单，两个直接下载链接均返回正确的 Windows PE 文件头。默认分支仓库首页 README 的下载入口由 `0b868f2` 更新，浏览器分支 README 与官网源文件由 `ce94e98` 更新。[发布页](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.8.6) · [校验清单](https://github.com/ForceMind/Claude-Studio/releases/download/v0.8.6/SHA256SUMS.txt)
+
+Cloudflare Pages 和 GitHub Pages 均部署了 `ce94e98` 的 `docs/`。Cloudflare 生产部署 ID 为 `6c63c2f5-85a5-416e-9a7d-90f295c0fe35`。两个生产站点及 Cloudflare 自定义域名的首页 HTML 均与提交快照逐字节一致，顶部和下载区的安装版、便携版按钮均指向 `v0.8.6`。验收采用 HTTPS 回读。[官网](https://claude-studio.xincreates.com/) · [Cloudflare Pages](https://claude-studio-1pm.pages.dev/) · [GitHub Pages 镜像](https://forcemind.github.io/Claude-Studio/) · [GitHub Pages 部署记录](https://github.com/ForceMind/Claude-Studio/actions/runs/48467786690)
+
 ### Windows 性能与 CI 链路首轮优化
 
 2026-12-08（提交 `59750c7`），在保持原有跨进程契约、资料格式与正式发布包压缩策略不变的前提下，落地两项可复现、可独立评审的优化：
