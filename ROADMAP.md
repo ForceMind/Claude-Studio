@@ -330,6 +330,13 @@ Windows 0.8.5 两个实验检查包均已通过解包验收，核对内嵌内核
 
 0.8.6 汇总 Windows 启动、切换、页面状态与打包链路的优化。源码版本与锁文件同步提升，使用仓库固定的官方 Electron 构建 Windows x64 安装检查包和便携检查包。逐项验收数据见下方性能记录。本批交付范围为源码、版本文档和通过 CI 的候选检查包。当前公开手动下载版本见 [README](README.md)。
 
+源码版本提交 `7f53241` 已通过 Windows CI。TypeScript 通过，107 项 Node 测试通过、1 项跳过、0 项失败。合成账号、回环页面及菜单回归通过。0.8.2 合成资料播种、0.8.6 迁移和重启均通过。安装版和便携版分别解包核对了 0.8.6 版本、官方 Electron 45.4.1、应用入口、资源及各自版本标记。[Windows CI 日志](https://github.com/ForceMind/Claude-Studio/actions/runs/48459697487/job/148856654161) · [无签名双包与 SHA-256 清单](https://github.com/ForceMind/Claude-Studio/actions/runs/48459697487/artifacts/16360438437)
+
+| 0.8.6 Windows x64 检查包 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `portable/ClaudeBrowser.exe` | 112584827 | `f643d9128ef0ddaa22b995c2b62ba2603af2155ec624faf0e82a262a4795ab54` |
+| `installer/ClaudeBrowser-Setup.exe` | 121954772 | `b81bbe51a592fefc829aa7796c50e04e11b9e0820decdec61e3cadb1b422de68` |
+
 ### Windows 性能与 CI 链路首轮优化
 
 2026-12-08（提交 `59750c7`），在保持原有跨进程契约、资料格式与正式发布包压缩策略不变的前提下，落地两项可复现、可独立评审的优化：
