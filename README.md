@@ -1,10 +1,8 @@
 # Claude Browser · Windows
 
-[官网](https://claude-studio-1pm.pages.dev/) · [GitHub Pages 镜像](https://forcemind.github.io/Claude-Studio/) · [下载 Windows x64 安装版 v0.8.2](https://github.com/ForceMind/Claude-Studio/releases/download/v0.8.2/ClaudeBrowser-Setup.exe) · [下载 Windows x64 便携版 v0.8.2](https://github.com/ForceMind/Claude-Studio/releases/download/v0.8.2/ClaudeBrowser.exe)
+[官网](https://claude-studio-1pm.pages.dev/) · [GitHub Pages 镜像](https://forcemind.github.io/Claude-Studio/) · [下载 Windows x64 安装版 v0.8.6](https://github.com/ForceMind/Claude-Studio/releases/download/v0.8.6/ClaudeBrowser-Setup.exe) · [下载 Windows x64 便携版 v0.8.6](https://github.com/ForceMind/Claude-Studio/releases/download/v0.8.6/ClaudeBrowser.exe)
 
-**0.8.2** 提供 Windows x64 安装版和便携版。环境卡分别显示账户配置与网页读数，读取失败可在原页重试。A、B 可复用同一个邮箱，邮件里的 Claude 登录链接可选择目标账号。两个附件均为未签名的手动下载包。[版本说明和 SHA-256](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.8.2) · [安装验收](ROADMAP.md#windows-082-运行与升级验收)
-
-**0.8.6 Windows 开发候选**汇总近期性能优化。同端口账号共用代理探测，首标签启动可预挂载，连续同文档导航合并保存，切标签时先更新界面再异步保存。页面加载减少中间状态推送，切账号复用原生菜单，CI 的便携版与安装版共用应用目录并各自独立验包。[0.8.6 变更与验收](ROADMAP.md#windows-086-开发候选)
+**Windows x64 0.8.6** 提供未签名的安装版与便携版，供手动下载。此版本减少启动、切标签和切账号时的等待，并减少页面加载中的状态推送。可在安装向导里选择位置，首次打开可沿用已有便携版资料。 [版本说明和 SHA-256](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.8.6) · [0.8.6 变更与验收](ROADMAP.md#windows-086-发布)
 
 0.8.3 开发候选在「账户与代理设置」中增加了按账号保存的本机字体访问权限。默认阻止，选择「只允许指定网站」时可填一个精确的网站来源。环境卡分别显示已保存设置和当前网页的权限状态，共享邮箱显示「不适用」。[候选包和验收状态](ROADMAP.md#windows-083-界面接入候选)
 
