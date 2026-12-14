@@ -131,6 +131,7 @@ export async function loadSettings(root) {
 export function addProfile(settings, draft) {
   if (Object.keys(settings.profiles).length >= maxProfiles) throw new Error('最多支持 ' + maxProfiles + ' 个账号空间。');
   const profile = checkProfile(draft);
+  profile.fingerprint ??= { version: 1, localFontsOrigin: null, limitClientHints: false };
   if (!profile.name) throw new Error('请输入账号名称。');
   const id = randomUUID();
   return { id, settings: { ...settings, profiles: { ...settings.profiles, [id]: profile } } };

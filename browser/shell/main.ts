@@ -8,7 +8,7 @@ import { addMailbox, addProfile, checkPort, checkProfile, loadSettings, moveProf
 import { effectiveMailbox } from '../preferences.mjs';
 import { detectWindowsProxyPort } from './proxy-detection';
 import { AccountNetwork, securePreferences } from './network';
-import { address, environmentWidth, home, linkedTabMode, maxTabs, profileName, restorableURL, webURL } from './model';
+import { address, environmentWidth, home, linkedTabMode, maxTabs, profileName, restorableURL, sameAccountEnvironment, webURL } from './model';
 import { configuredPageEnvironment, decodePageEnvironment } from './environment';
 import { isClaudeSite, mailboxSpaceKey, restorableHandoffURL, transferableClaudeURL } from './mailbox-route';
 import type { Account, Command, Destination, Mailbox, Page, PageCheck, Profile, Saved, Settings, SettingsPanelKind, ShellState, Tab } from './model';
@@ -127,6 +127,11 @@ function activeEnvironment(): ShellState['environment'] {
   if (!environmentVisible()) return;
   const entry = live.get(workspace().active);
   const pageOrigin = readyPageOrigin(entry);
+  const tabId = workspace().active;
+  const application = selected().mailboxId ? 'mailbox' : failures.has(tabId) ? 'failed' :
+    !entry || pending.has(tabId) || entry.startingNativeNavigation ? 'pending' :
+    entry.account === account && !entry.mailboxId && sameAccountEnvironment(entry.space.profile, settings.profiles[account])
+      ? 'applied' : 'failed';
   let page: PageCheck = { state: 'idle' };
   if (selected().mailboxId) page = { state: 'mailbox' };
   else if (!entry || entry.page.error || failures.has(workspace().active)) page = { state: 'unavailable' };
@@ -135,7 +140,9 @@ function activeEnvironment(): ShellState['environment'] {
     configured: configuredPageEnvironment(
       settings.profiles[account], app.getPreferredSystemLanguages(), Intl.DateTimeFormat().resolvedOptions().timeZone
     ),
-    page, pageOrigin,
+    page, pageOrigin, application,
+    clientHintsScope: application !== 'applied' ? undefined :
+      typeof entry?.space.session.setRestrictHighEntropyUserAgentHints === 'function' ? 'native' : 'page',
     versions: { electron: process.versions.electron, chromium: process.versions.chrome },
     status: network.status(account, settings.port),
     exit: network.exits.read(account)
@@ -912,9 +919,7 @@ async function updateSettings(id: Account, port: number, draft: Profile): Promis
   const profile: Profile = checkProfile({ fingerprint: settings.profiles[id].fingerprint, ...draft });
   const portChanged = settings.port !== port;
   const previous = settings.profiles[id];
-  const preferencesChanged = previous.language !== profile.language || previous.zone !== profile.zone ||
-    (previous.fingerprint?.localFontsOrigin ?? null) !== (profile.fingerprint?.localFontsOrigin ?? null) ||
-    Boolean(previous.fingerprint?.limitClientHints) !== Boolean(profile.fingerprint?.limitClientHints);
+  const preferencesChanged = !sameAccountEnvironment(previous, profile);
   const affected = new Set(portChanged ? [...Object.keys(settings.profiles), ...Object.keys(settings.mailboxes).map(mailboxSpaceKey)] :
     preferencesChanged ? [id] : []);
   const next = { ...settings, port, profiles: { ...settings.profiles, [id]: profile } };

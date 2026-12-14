@@ -200,7 +200,7 @@ async function start(t, release, {
           ' status(){return "online";}',
           ' exits={read:()=>({state:"unmeasured"})};',
           ' checkExit(){}',
-          ' async connect(id){if (!this.spaces.has(id)) this.spaces.set(id, {session:{id}}); return this.spaces.get(id);}',
+          ' async connect(id, port, profile){if (!this.spaces.has(id)) this.spaces.set(id, {session:{id}, profile}); return this.spaces.get(id);}',
           ' canReuse(id,space){return this.spaces.get(id) === space;}',
           ' webPreferences(space){return {session:space.session};}',
           ' async prepare(contents, _space, _bootstrap, requestLink){contents.requestLink = requestLink; return true;}',
@@ -521,6 +521,12 @@ test('同一网页读取失败后原页重试，旧读数和迟到的刷新不�
   await shell.send({ type: 'environment', open: true });
   await until(() => shell.state().environment.page.state === 'failed');
   assert.ok(shell.state().environment.page.checkedAt > 0);
+  assert.equal(shell.state().environment.application, 'applied');
+  assert.equal(shell.state().environment.clientHintsScope, 'page');
+  contents.session.setRestrictHighEntropyUserAgentHints = async () => {};
+  await shell.send({ type: 'environment', open: false });
+  await shell.send({ type: 'environment', open: true });
+  assert.equal(shell.state().environment.clientHintsScope, 'native');
   assert.ok(shell.state().environment.configured.language);
   assert.equal(shell.state().environment.pageOrigin, 'https://example.test');
   await shell.send(refresh);
@@ -660,6 +666,8 @@ test('邮箱 Claude 链接只在明确确认的账号打开一次，取消和切
   const mail = shell.pages.find(view => view.webContents.url === mailbox.url).webContents;
   await shell.send({ type: 'environment', open: true });
   assert.equal(shell.state().environment.page.state, 'mailbox');
+  assert.equal(shell.state().environment.application, 'mailbox');
+  assert.equal(shell.state().environment.clientHintsScope, undefined);
   await shell.send({ type: 'check-exit', id: 'A', tabId: aMail });
   assert.equal(shell.state().environment.page.state, 'mailbox');
   await shell.send({ type: 'environment', open: false });

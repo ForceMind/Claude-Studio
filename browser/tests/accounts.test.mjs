@@ -3,8 +3,42 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { addProfile, checkProfile, loadSettings, maxProfiles, moveProfile, saveSettings } from '../settings.mjs';
+import { accountEnvironment } from '../shell/model.ts';
+import { addProfile, removeProfile, checkProfile, loadSettings, maxProfiles, moveProfile, saveSettings } from '../settings.mjs';
 import { loadState, makeTab, saveState } from '../shell/state.ts';
+
+test('独立环境覆盖全部账号、三次重载及删除后同名重建', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'account-environments-'));
+  try {
+    let settings = await loadSettings(root);
+    const standard = { language: 'en-US', zone: 'system', mail: '', name: '同名' };
+    assert.deepEqual(accountEnvironment(standard), {
+      language: 'en-US', zone: 'system', localFontsOrigin: null, limitClientHints: false
+    });
+    const ids = [];
+    while (Object.keys(settings.profiles).length < maxProfiles) {
+      const added = addProfile(settings, standard);
+      settings = added.settings;
+      ids.push(added.id);
+    }
+    assert.equal(new Set(ids.map(id => settings.profiles[id].fingerprint)).size, ids.length);
+    for (const [i, id] of ids.entries()) {
+      settings.profiles[id].fingerprint.localFontsOrigin = 'https://a' + i + '.example.test';
+      settings.profiles[id].fingerprint.limitClientHints = i % 2 === 0;
+    }
+    const expected = structuredClone(settings.profiles);
+    settings = moveProfile(settings, ids[0], -1);
+    for (let n = 0; n < 3; n++) {
+      await saveSettings(root, settings);
+      settings = await loadSettings(root);
+      assert.deepEqual(settings.profiles, expected);
+    }
+    const fresh = addProfile(removeProfile(settings, ids[0]), standard);
+    assert.equal(Object.hasOwn(fresh.settings.profiles, ids[0]), false);
+    assert.deepEqual(accountEnvironment(fresh.settings.profiles[fresh.id]), accountEnvironment(standard));
+    assert.deepEqual(fresh.settings.profiles[ids[1]], expected[ids[1]]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 test('首次使用默认美国英语，升级保留 A/B 偏好并为新增账号恢复独立标签', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'claude-profile-test-'));

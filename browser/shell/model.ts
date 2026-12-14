@@ -7,6 +7,22 @@ export type Profile = {
   name?: string;
   fingerprint?: { version: 1; localFontsOrigin: string | null; limitClientHints?: boolean };
 };
+// Resolve legacy settings without rewriting the user's profile on startup.
+export function accountEnvironment(profile: Profile) {
+  return {
+    language: profile.language, zone: profile.zone,
+    localFontsOrigin: profile.fingerprint?.localFontsOrigin ?? null,
+    limitClientHints: profile.fingerprint?.limitClientHints ?? false
+  };
+}
+
+export function sameAccountEnvironment(a: Profile, b: Profile): boolean {
+  const left = accountEnvironment(a);
+  const right = accountEnvironment(b);
+  return left.language === right.language && left.zone === right.zone &&
+    left.localFontsOrigin === right.localFontsOrigin && left.limitClientHints === right.limitClientHints;
+}
+
 export type SettingsPanelKind = 'settings' | 'add-account' | 'mailboxes' | null;
 export type Mailbox = { name: string; address: string; url: string };
 export type ClaudeLinkChoice = { id: string; source: Account };
@@ -39,6 +55,8 @@ export type PageCheck =
   | { state: 'checked'; reading: PageReading; checkedAt: number };
 export type AccountEnvironment = {
   configured: PageEnvironment;
+  application: 'pending' | 'failed' | 'applied' | 'mailbox';
+  clientHintsScope?: 'page' | 'native';
   page: PageCheck;
   pageOrigin?: string;
   versions: { electron: string; chromium: string };
