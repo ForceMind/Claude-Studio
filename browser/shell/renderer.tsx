@@ -493,7 +493,9 @@ function EnvironmentCard({ state, environment, send }: {
         <table className="environment-comparison">
           <thead><tr><th>检测项</th><th>已保存</th><th>当前网页</th></tr></thead>
           <tbody>{rows.map(([label, saved, value], i) =>
-            <tr key={label}><th scope="row">{label}</th><td>{saved}</td>
+            <tr key={label}>
+              <th scope="row" id={i === 3 ? 'environment-client-hints-title' : undefined}>{label}</th>
+              <td>{saved}</td>
               <td data-match={matches[i]}>{value ?? '—'}{matches[i] === false && <small>与设置不同</small>}</td>
             </tr>)}</tbody>
         </table>

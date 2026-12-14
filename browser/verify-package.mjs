@@ -181,6 +181,8 @@ export async function verifyPackage(exe, { installer = false, verifierHash, elec
     assert.match(renderer, /font-access-settings/);
     assert.match(renderer, /environment-font-access/);
     assert.match(renderer, /environment-client-hints-title/);
+    assert.match(renderer, /environment-comparison/);
+    assert.match(renderer, /environment-verdict/);
     assert.match(main, /ch-ua-high-entropy-values/);
     assert.match(main, /api64\.ipify\.org/);
     assert.match(main, /shell:detect-proxy/);

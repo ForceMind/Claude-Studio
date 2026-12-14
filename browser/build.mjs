@@ -174,7 +174,10 @@ if (packaging) {
       packageEdition(true).then(artifact => verifyEdition(artifact, true))
     ]);
     const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
-    if (failures.length) throw new AggregateError(failures, 'Windows 双包构建或校验失败。');
+    if (failures.length) {
+      for (const error of failures) console.error(error?.stack?.slice(-700) ?? error);
+      throw new AggregateError(failures, 'Windows 双包构建或校验失败。');
+    }
   } else {
     await verifyEdition(await packageEdition(installer), installer);
   }

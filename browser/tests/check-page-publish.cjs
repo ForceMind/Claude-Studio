@@ -121,6 +121,27 @@ async function runElectron() {
   console.log('Page publish samples:', JSON.stringify(results));
   console.log('Page publish medians:', JSON.stringify(Object.fromEntries(Object.keys(results[0]).map(key => [key, median(key)]))));
   await require('./check-account-menu.cjs')(win);
+  // Verify actual React output against the active account, including incomplete readings on HTTP.
+  await contents.executeJavaScript('window.claudeBrowser.send({type:"environment",open:true})');
+  for (const id of ['B', 'A']) {
+    if (id === 'A') await contents.executeJavaScript('window.claudeBrowser.send({type:"account",id:"A"})');
+    let card;
+    for (let i = 0; i < 150; i++) {
+      card = await contents.executeJavaScript(`window.claudeBrowser.read().then(s => ({
+        id:s.account, state:s.environment?.page.state, rows:document.querySelectorAll('.environment-comparison tbody tr').length,
+        verdict:document.querySelector('.environment-verdict')?.textContent,
+        name:document.querySelector('.environment-font-access h3')?.textContent
+      }))`);
+      if (card.id === id && card.state === 'checked' && card.verdict?.includes('读数不全')) break;
+      await delay(30);
+    }
+    assert.equal(card.id, id);
+    assert.equal(card.rows, 4);
+    assert.equal(card.state, 'checked');
+    assert.match(card.verdict, /已保存已应用读数不全/);
+    assert.ok(card.name.includes(id === 'A' ? '账户 A' : 'Menu fixture'));
+    console.log('Environment card', card);
+  }
   app.quit();
 }
 

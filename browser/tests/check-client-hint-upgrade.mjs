@@ -21,7 +21,6 @@ const workspace = fileURLToPath(new URL('../../', import.meta.url));
 const parent = path.join(workspace, '.prototype');
 await mkdir(parent, { recursive: true });
 const root = await mkdtemp(path.join(parent, 'hints-upgrade-'));
-const data = path.join(root, 'data');
 const a = randomUUID();
 const b = randomUUID();
 const mail = randomUUID();
@@ -33,7 +32,7 @@ const profile = { language: 'en-US', zone: 'UTC', mail: '' };
 const driver = [
   "const assert = require('node:assert/strict');",
   "const { app, BrowserWindow, session } = require('electron');",
-  "const [entry, origin, a, b, mail, phase, port, expectNative] = JSON.parse(process.argv.at(-1));",
+  "const [entry, origin, a, b, mail, phase, port, expectNative, initial] = JSON.parse(process.argv.at(-1));",
   "console.log('Starting bundled shell ' + phase);",
   "require(entry);",
   "(async () => {",
@@ -55,7 +54,7 @@ const driver = [
   "  assert.equal(state.settings.port, phase === 'restart' ? port : null);",
   "  assert.equal(state.settings.profiles.A.fingerprint, undefined);",
   "  const expected = {version:1,localFontsOrigin:null,limitClientHints:true};",
-  "  assert.deepEqual(state.settings.profiles.B.fingerprint, phase === 'restart' ? expected : undefined);",
+  "  assert.deepEqual(state.settings.profiles.B.fingerprint, phase === 'restart' ? expected : initial ?? undefined);",
   "  assert.deepEqual(Object.keys(state.settings.mailboxes), [mail]);",
   "  for (const [partition, value] of [['persist:account-A','account-a'], ['persist:account-B','account-b'], ['persist:mailbox-'+mail,'mail']]) {",
   "    const {cookies} = session.fromPartition(partition);",
@@ -72,7 +71,9 @@ const driver = [
   "    await new Promise(resolve => setTimeout(resolve, 30));",
   "  }",
   "  assert.ok(await shell('!!document.querySelector(\"form.settings-card\")'));",
-  "  assert.equal(await shell('document.body.textContent.includes(\"网页脚本读取\")'), phase !== 'seed');",
+  "  const select = await shell('document.querySelector(\"form.settings-card option[value=limited]\")?.parentElement.value');",
+  "  assert.equal(select, phase === 'seed' && !initial ? undefined : phase === 'restart' ? 'limited' : 'standard');",
+  "  if (phase !== 'seed') assert.ok(await shell('document.querySelector(\".font-access-settings legend\").textContent.includes(\"账号环境\")'));",
   "  if (phase === 'verify') {",
   "    const command = {type:'save',id:'B',port,profile:{...state.settings.profiles.B,fingerprint:expected}};",
   "    assert.equal(await shell('window.claudeBrowser.send(' + JSON.stringify(command) + ')'), undefined);",
@@ -92,35 +93,42 @@ try {
     proxy.listen(0, '127.0.0.1', resolve);
   });
   const port = proxy.address().port;
-  await mkdir(path.join(data, 'electron'), { recursive: true });
-  await writeFile(path.join(data, 'settings.json'), JSON.stringify({
-    port: null, profiles: { A: profile, B: profile }, mailboxes: { [mail]: shared }
-  }));
-  await writeFile(path.join(data, 'window-state.json'), JSON.stringify({ version: 1, workspaces: {
-    A: { active: a, tabs: [{ id: a, url: origin + '/a' }], closed: [] },
-    B: { active: b, tabs: [{ id: b, url: shared.url, destination: 'mail', mailboxId: mail }], closed: [] }
-  }}));
-  const script = path.join(root, 'driver.cjs');
-  await writeFile(script, driver);
-  for (const [version, phase] of [[previous, 'seed'], [candidate, 'verify'], [candidate, 'restart']]) {
-    const prototype = Boolean(candidateEngine && phase !== 'seed');
-    const archive = path.join(workspace, 'release', 'windows', prototype ? 'native-checks' : 'checks',
-      version, 'portable', 'win-unpacked',
-      'resources', 'app.asar');
-    const unpacked = path.join(root, 'shell-' + phase);
-    extractAll(archive, unpacked);
-    const entry = path.join(unpacked, 'dist-app', 'main.cjs');
-    const env = { ...process.env, CLAUDE_BROWSER_DATA_DIR: data };
-    delete env.ELECTRON_RUN_AS_NODE;
-    delete env.PORTABLE_EXECUTABLE_DIR;
-    // Pass one JSON argument so Electron's launcher does not parse a positional URL as its target.
-    const child = spawn(prototype ? candidateEngine : electron, ['--user-data-dir=' + path.join(data, 'electron'), script,
-      JSON.stringify([entry, origin, a, b, mail, phase, port, prototype])], {
-      env, stdio: ['ignore', 'pipe', 'inherit'], cwd: workspace, windowsHide: false, timeout: 35000
-    });
-    child.stdout.pipe(process.stdout, { end: false });
-    const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
-    assert.equal(code, 0, version + ' ' + phase);
+  const sources = process.env.GITHUB_ACTIONS && previous === '0.8.2' ? [previous, '0.8.6'] : [previous];
+  for (const source of sources) {
+    console.log('Migration from ' + source + ' to ' + candidate);
+    const data = path.join(root, source);
+    const modern = source === '0.8.6';
+    const initial = modern ? { version: 1, localFontsOrigin: origin, limitClientHints: false } : null;
+    await mkdir(path.join(data, 'electron'), { recursive: true });
+    await writeFile(path.join(data, 'settings.json'), JSON.stringify({
+      port: null, profiles: { A: profile, B: modern ? { ...profile, fingerprint: initial } : profile }, mailboxes: { [mail]: shared }
+    }));
+    await writeFile(path.join(data, 'window-state.json'), JSON.stringify({ version: 1, workspaces: {
+      A: { active: a, tabs: [{ id: a, url: origin + '/a' }], closed: [] },
+      B: { active: b, tabs: [{ id: b, url: shared.url, destination: 'mail', mailboxId: mail }], closed: [] }
+    }}));
+    const script = path.join(root, 'driver.cjs');
+    await writeFile(script, driver);
+    for (const [version, phase] of [[source, 'seed'], [candidate, 'verify'], [candidate, 'restart']]) {
+      const prototype = Boolean(candidateEngine && phase !== 'seed');
+      const archive = path.join(workspace, 'release', 'windows', prototype ? 'native-checks' : 'checks',
+        version, 'portable', 'win-unpacked',
+        'resources', 'app.asar');
+      const unpacked = path.join(root, 'shell-' + source + '-' + phase);
+      extractAll(archive, unpacked);
+      const entry = path.join(unpacked, 'dist-app', 'main.cjs');
+      const env = { ...process.env, CLAUDE_BROWSER_DATA_DIR: data };
+      delete env.ELECTRON_RUN_AS_NODE;
+      delete env.PORTABLE_EXECUTABLE_DIR;
+      // Pass one JSON argument so Electron's launcher does not parse a positional URL as its target.
+      const child = spawn(prototype ? candidateEngine : electron, ['--user-data-dir=' + path.join(data, 'electron'), script,
+        JSON.stringify([entry, origin, a, b, mail, phase, port, prototype, initial])], {
+        env, stdio: ['ignore', 'pipe', 'inherit'], cwd: workspace, windowsHide: false, timeout: 35000
+      });
+      child.stdout.pipe(process.stdout, { end: false });
+      const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
+      assert.equal(code, 0, source + ' to ' + version + ' ' + phase);
+    }
   }
 } finally {
   if (proxy.listening) await new Promise(resolve => proxy.close(resolve));
