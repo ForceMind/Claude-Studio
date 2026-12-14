@@ -1,8 +1,15 @@
-import type { Account, Profile } from '../shell/model.ts';
+import type { Account, PageReading, Profile } from '../shell/model.ts';
 
 export type Rect = { x: number; y: number; width: number; height: number };
 
 export type InstanceStatus = 'stopped' | 'starting' | 'running' | 'crashed';
+
+export type TabSummary = {
+  id: string;
+  url: string;
+  title: string;
+  rendererPid: number | null;
+};
 
 export type InstanceSnapshot = {
   accountId: Account;
@@ -10,6 +17,8 @@ export type InstanceSnapshot = {
   pid: number | null;
   rendererPid: number | null;
   userDataDir: string;
+  activeTabId: string | null;
+  tabs: TabSummary[];
   url: string;
   title: string;
   visible: boolean;
@@ -19,12 +28,20 @@ export type InstanceSnapshot = {
   restarts: number;
 };
 
+export type PendingClaudeLink = {
+  id: string;
+  sourceSpace: Account;
+  sourceTabId: string;
+  url: string;
+};
+
 export type InstanceLaunchConfig = {
   accountId: Account;
   userDataDir: string;
   proxyPort: number;
   profile: Profile;
   initialUrl: string;
+  initialTabId?: string;
   trustedCertPemPath?: string;
   trustedHosts?: string[];
 };
@@ -33,9 +50,13 @@ export type HostToWorkerMessage =
   | { type: 'show'; bounds: Rect; focus?: boolean }
   | { type: 'hide' }
   | { type: 'set-bounds'; bounds: Rect }
-  | { type: 'navigate'; url: string }
+  | { type: 'open-tab'; id: string; tabId: string; url: string; activate?: boolean }
+  | { type: 'select-tab'; tabId: string }
+  | { type: 'close-tab'; tabId: string }
+  | { type: 'navigate'; tabId?: string; url: string }
   | { type: 'focus' }
-  | { type: 'eval'; id: string; code: string }
+  | { type: 'eval'; id: string; tabId?: string; code: string }
+  | { type: 'read-env'; id: string; tabId?: string }
   | { type: 'shutdown' };
 
 export type WorkerToHostMessage =
@@ -45,6 +66,8 @@ export type WorkerToHostMessage =
       browserPid: number;
       rendererPid: number | null;
       userDataDir: string;
+      activeTabId: string;
+      tabs: TabSummary[];
       url: string;
       title: string;
       visible: boolean;
@@ -52,12 +75,17 @@ export type WorkerToHostMessage =
     }
   | {
       type: 'state';
+      activeTabId: string | null;
+      tabs: TabSummary[];
       url: string;
       title: string;
       rendererPid: number | null;
       visible: boolean;
       bounds: Rect | null;
     }
+  | { type: 'claude-link'; spaceKey: Account; tabId: string; url: string }
   | { type: 'focused' }
+  | { type: 'command-result'; id: string; ok: boolean; value?: unknown; error?: string }
   | { type: 'eval-result'; id: string; ok: boolean; value?: unknown; error?: string }
+  | { type: 'env-result'; id: string; ok: boolean; reading?: PageReading; error?: string }
   | { type: 'error'; message: string };

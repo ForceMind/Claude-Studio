@@ -29,11 +29,25 @@
   - **未具备（系统隔离与物理设备特征）**：Host 与各实例仍运行于同一 Windows 登录用户、同一桌面会话与同一物理设备，共享 OS 内核、硬件/显卡与系统级权限边界；本原型不伪造物理设备身份，也不改变 Windows 用户/ACL/WFP。
 - **未验证项**：多标签页与弹窗（`setWindowOpenHandler`）在独立实例内的完整交互、共享邮箱独立实例及 Claude 登录链接跨进程路由、高 DPI 多显示器跨屏拖动与原生 Win32 Owner Z-order 细节、以及正式安装版/便携版打包与真实站点登录。
 
-### 第二阶段主程序重构与迁移方案（待用户确认）
+### 第二阶段进展：无损迁移、多标签与共享邮箱跨进程路由（已双内核实测）
 
-1. **架构演进**：将现行 `main.ts` 拆分为薄协调壳（Host Shell：管理 `settings.json`、顶部栏/环境卡/设置界面、实例生命周期、更新与菜单）+ 每账号独立浏览器实例（`instances/<accountId>`）+ 独立共享邮箱实例（`instances/mailbox-<mailboxId>`）；通过主壳向实例下发账号环境与标签命令，Claude 链接移交经 Host Shell 仲裁路由至目标账号实例。
-2. **资料目录与无损迁移**：保留原有 `.browser-local/settings.json` 与 `.browser-local/window-state.json` 格式；新增 `.browser-local/instances/<accountId>/` 存放独立实例 `userData`；首次升级时按账号将旧 `.browser-local/electron/Partitions/account-<id>` 以复制校验方式迁入对应实例目录（原 `.browser-local/electron/` 保留作只读回滚备份，不原地删除）。
-3. **内存与体验控制**：支持按需懒启动（仅启动用户打开的账号实例）与空闲后台实例可选休眠/手动停止，以控制多主进程内存开销（每活跃实例约 380–570 MB）。
+2026-12-14，按已确认方案完成独立实例引擎的核心能力补齐，并在官方与实验双内核上通过真实多进程端到端验证：
+
+1. **无损分区迁移（[migration.ts](browser/instances/migration.ts)）**：首次启动账号或共享邮箱实例时，将旧 `<root>/electron/Partitions/<partition>` 经临时目录复制校验后原子移入 `<root>/instances/<space>/Partitions/<partition>`，同时复制 `<root>/electron/Local State`（保留 Windows DPAPI `os_crypt.encrypted_key`，使旧版加密 Cookie 直接可读）并原子写入 `migration-v1.json` 幂等回执。原 `<root>/electron/` 全程只读保留作回滚备份。
+2. **多标签、隔离世界环境检测与共享邮箱跨进程仲裁（[protocol.ts](browser/instances/protocol.ts)、[worker-main.ts](browser/instances/worker-main.ts)、[manager.ts](browser/instances/manager.ts)、[host-main.ts](browser/instances/host-main.ts)）**：
+   - 每个独立实例内以多 `WebContentsView` 管理本账号多个标签页（`open-tab`/`select-tab`/`close-tab`），并通过隔离世界 `1001` 执行 `read-env` 环境读数。
+   - 共享邮箱运行于独立主进程 `instances/mailbox-<id>`，拦截 `https://claude.ai` 顶层 GET 链接后通过 Node IPC 上报 Host Shell；取消前目标零请求且原邮件草稿保留，确认后由 Host Shell 路由至目标账号独立实例新建标签。
+
+| 第二阶段真实多进程实测（[check-dual-instance-phase2.mjs](browser/tests/check-dual-instance-phase2.mjs)） | 官方 Electron 45.4.1 | 实验 Electron 45.4.1 |
+| --- | ---: | ---: |
+| 独立主进程（Host / A / B / 共享邮箱 / A 恢复） | 5 个不同 OS PID | 5 个不同 OS PID |
+| 旧版单进程迁移 + 启动全部 3 个独立实例耗时 | 1073.6 ms | 1588.2 ms |
+| A、B、共享邮箱 DPAPI 加密 Cookie & LocalStorage 无损读回 | 全部通过（原 `electron/` 未改动） | 同左 |
+| A 实例内多标签切换（保留内存 DOM）& A/B 隔离世界环境读数 | 通过（A `en-US/Los_Angeles/available`；B `ja-JP/Tokyo/limited`） | 同左 |
+| 共享邮箱 Claude 链接：取消零请求保草稿 → 路由至 B 恰好 1 次且带 B Cookie | 通过（`claudeHandoffHits=1`） | 同左 |
+| 同时强杀 A 与共享邮箱主进程 → Host 与 B（含接手标签）完好 → A 独立恢复 | 通过（零孤儿退出） | 同左 |
+
+- **下一步主程序集成**：将 `browser/build.mjs` 编译产出 `dist-app/instance-worker.cjs`，把 `browser/shell/main.ts` 的账号/邮箱视图托管接入 `InstanceManager`（保留既有菜单、设置表单、环境卡、自动更新、双包验包与 0.8.2/0.8.6 升级链路），并补齐多显示器高 DPI 拖动与弹窗（`setWindowOpenHandler`）在独立实例内的端到端回归。
 
 ## Windows 同窗账号进程边界
 

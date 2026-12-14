@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { ensureInstanceMigrated } from '../instances/migration.ts';
 import { instanceDataDir, InstanceManager } from '../instances/manager.ts';
 
 function makeFakeSpawner() {
@@ -17,7 +20,11 @@ function makeFakeSpawner() {
       stderr: null,
       send(msg) {
         this.sent.push(msg);
-        if (msg.type === 'shutdown') {
+        if (msg.type === 'open-tab') {
+          queueMicrotask(() => this.emit('message', {
+            type: 'command-result', id: msg.id, ok: true, value: { tabId: msg.tabId, url: msg.url }
+          }));
+        } else if (msg.type === 'shutdown') {
           this.connected = false;
           queueMicrotask(() => this.emit('exit', 0, null));
         }
@@ -37,6 +44,8 @@ function makeFakeSpawner() {
         browserPid: pid,
         rendererPid: pid + 1000,
         userDataDir: config.userDataDir,
+        activeTabId: 'tab-1',
+        tabs: [{ id: 'tab-1', url: config.initialUrl, title: 'Synthetic ' + config.accountId, rendererPid: pid + 1000 }],
         url: config.initialUrl,
         title: 'Synthetic ' + config.accountId,
         visible: false,
@@ -52,12 +61,43 @@ test('instanceDataDir 为各账号分配独立根目录并拒绝路径穿越', (
   const root = path.resolve('C:/synthetic-lab-root');
   const dirA = instanceDataDir(root, 'A');
   const dirB = instanceDataDir(root, 'B');
+  const dirMail = instanceDataDir(root, 'mailbox:work-1');
   assert.notEqual(dirA, dirB);
   assert.equal(dirA, path.join(root, 'instances', 'A'));
   assert.equal(dirB, path.join(root, 'instances', 'B'));
-  for (const invalid of ['', '..', '../escape', 'A/B', 'A\\B', 'a b', 'a:b']) {
-    assert.throws(() => instanceDataDir(root, invalid), /无效的账号实例标识/);
+  assert.equal(dirMail, path.join(root, 'instances', 'mailbox-work-1'));
+  for (const invalid of ['', '..', '../escape', 'A/B', 'A\\B', 'a b', 'a:b', 'mailbox:../x']) {
+    assert.throws(() => instanceDataDir(root, invalid), /无效的.*实例标识/);
   }
+});
+
+test('ensureInstanceMigrated 无损复制旧分区与 Local State、保持原目录不变且幂等', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cb-migrate-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const legacyPartition = path.join(root, 'electron', 'Partitions', 'account-a');
+  await mkdir(path.join(legacyPartition, 'Network'), { recursive: true });
+  await writeFile(path.join(legacyPartition, 'Network', 'Cookies'), 'synthetic-cookies');
+  await writeFile(path.join(root, 'electron', 'Local State'), '{"os_crypt":{"encrypted_key":"demo"}}');
+
+  const targetDir = instanceDataDir(root, 'A');
+  const first = await ensureInstanceMigrated(root, 'A', targetDir);
+  assert.equal(first.kind, 'migrated');
+  assert.equal(first.copiedFiles, 1);
+  assert.equal(await readFile(path.join(targetDir, 'Partitions', 'account-a', 'Network', 'Cookies'), 'utf8'), 'synthetic-cookies');
+  assert.equal(await readFile(path.join(targetDir, 'Local State'), 'utf8'), '{"os_crypt":{"encrypted_key":"demo"}}');
+  // Legacy directory remains untouched for rollback.
+  assert.equal(await readFile(path.join(legacyPartition, 'Network', 'Cookies'), 'utf8'), 'synthetic-cookies');
+
+  // Re-running migration is idempotent and does not overwrite newer instance data.
+  await writeFile(path.join(targetDir, 'Partitions', 'account-a', 'Network', 'Cookies'), 'updated-cookies');
+  const second = await ensureInstanceMigrated(root, 'A', targetDir);
+  assert.equal(second.kind, 'migrated');
+  assert.equal(await readFile(path.join(targetDir, 'Partitions', 'account-a', 'Network', 'Cookies'), 'utf8'), 'updated-cookies');
+
+  // Account without legacy partition gets a fresh receipt.
+  const fresh = await ensureInstanceMigrated(root, 'B', instanceDataDir(root, 'B'));
+  assert.equal(fresh.kind, 'fresh');
+  assert.equal(fresh.copiedFiles, 0);
 });
 
 test('InstanceManager 隔离 A/B 生命周期、窗口几何同步与单实例崩溃恢复', async () => {
@@ -66,9 +106,11 @@ test('InstanceManager 隔离 A/B 生命周期、窗口几何同步与单实例�
   const manager = new InstanceManager({
     dataRoot: path.resolve('C:/synthetic-lab-root'),
     proxyPort: 45123,
+    migrateLegacy: false,
     accounts: [
       { accountId: 'A', profile, initialUrl: 'https://site.test/a' },
-      { accountId: 'B', profile, initialUrl: 'https://site.test/b' }
+      { accountId: 'B', profile, initialUrl: 'https://site.test/b' },
+      { accountId: 'mailbox:work', profile, initialUrl: 'https://mail.test/' }
     ],
     spawnWorker
   });
@@ -107,8 +149,28 @@ test('InstanceManager 隔离 A/B 生命周期、窗口几何同步与单实例�
   assert.equal(manager.snapshot('B').status, 'running');
   assert.equal(manager.snapshot('B').pid, snapB.pid);
 
+  await manager.activate('mailbox:work');
+  const mailChild = children.at(-1).child;
+  mailChild.emit('message', {
+    type: 'claude-link', spaceKey: 'mailbox:work', tabId: 'tab-1', url: 'https://claude.ai/login?token=demo'
+  });
+  assert.ok(manager.claudeLink);
+  const cancelled = await manager.resolveClaudeLink(manager.claudeLink.id);
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(manager.claudeLink, null);
+
+  mailChild.emit('message', {
+    type: 'claude-link', spaceKey: 'mailbox:work', tabId: 'tab-1', url: 'https://claude.ai/login?token=demo2'
+  });
+  const routed = await manager.resolveClaudeLink(manager.claudeLink.id, 'B');
+  assert.equal(routed.cancelled, false);
+  assert.equal(manager.active, 'B');
+  const childB = children.find(item => item.config.accountId === 'B').child;
+  assert.ok(childB.sent.some(msg => msg.type === 'open-tab' && msg.url === 'https://claude.ai/login?token=demo2'));
+
   await manager.shutdownAll();
   assert.equal(manager.snapshot('A').status, 'stopped');
   assert.equal(manager.snapshot('B').status, 'stopped');
-  assert.equal(children.length, 3);
+  assert.equal(manager.snapshot('mailbox:work').status, 'stopped');
+  assert.equal(children.length, 4);
 });

@@ -1,9 +1,11 @@
 import { X509Certificate } from 'node:crypto';
 import { readFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, session } from 'electron';
+import { app, BrowserWindow, session, WebContentsView } from 'electron';
+import { decodePageEnvironment } from '../shell/environment.ts';
+import { isClaudeSite, isMailboxSpace, transferableClaudeURL } from '../shell/mailbox-route.ts';
 import { AccountNetwork } from '../shell/network.ts';
-import type { HostToWorkerMessage, InstanceLaunchConfig, Rect, WorkerToHostMessage } from './protocol.ts';
+import type { HostToWorkerMessage, InstanceLaunchConfig, Rect, TabSummary, WorkerToHostMessage } from './protocol.ts';
 
 const rawConfig = process.env.CLAUDE_INSTANCE_CONFIG_B64;
 if (!rawConfig) {
@@ -12,8 +14,9 @@ if (!rawConfig) {
 }
 
 const config = JSON.parse(Buffer.from(rawConfig, 'base64').toString('utf8')) as InstanceLaunchConfig;
+const mailboxInstance = isMailboxSpace(config.accountId);
 
-// Every account instance owns an isolated Chromium userData/sessionData root.
+// Every account/mailbox instance owns an isolated Chromium userData/sessionData root.
 mkdirSync(config.userDataDir, { recursive: true });
 app.setPath('userData', config.userDataDir);
 app.setPath('sessionData', config.userDataDir);
@@ -27,33 +30,168 @@ for (const [name, value] of [
 ]) app.commandLine.appendSwitch(name, value);
 app.enableSandbox();
 
+const pageEnvironmentScript = `(async () => {
+  const reading = { language: navigator.language, zone: Intl.DateTimeFormat().resolvedOptions().timeZone, localFonts: 'unavailable', clientHints: 'unavailable' };
+  if (!window.isSecureContext) return reading;
+  try {
+    if (typeof window.queryLocalFonts === 'function') {
+      reading.localFonts = (await navigator.permissions.query({ name: 'local-fonts' })).state;
+    }
+  } catch {}
+  try {
+    if (navigator.userAgentData) {
+      const keys = ['architecture', 'bitness', 'platformVersion'];
+      const details = await navigator.userAgentData.getHighEntropyValues(keys);
+      reading.clientHints = keys.some(key => typeof details[key] === 'string' && details[key]) ? 'available' : 'limited';
+    }
+  } catch {}
+  return reading;
+})()`;
+
 function sendToHost(message: WorkerToHostMessage): void {
   if (typeof process.send === 'function' && process.connected) {
     process.send(message);
   }
 }
 
+type Space = Awaited<ReturnType<AccountNetwork['connect']>>;
+type TabEntry = {
+  id: string;
+  view: WebContentsView;
+  url: string;
+  title: string;
+};
+
 let win: BrowserWindow | undefined;
 let network: AccountNetwork | undefined;
+let space: Space | undefined;
 let lastBounds: Rect | null = null;
 let closing = false;
+const tabs = new Map<string, TabEntry>();
+let activeTabId: string | null = null;
+const emptyPage = path.join(__dirname, 'profile-empty.html');
 
-function currentRendererPid(): number | null {
-  if (!win || win.isDestroyed()) return null;
-  const pid = win.webContents.getOSProcessId();
+function rendererPidOf(entry: TabEntry | undefined): number | null {
+  if (!entry || entry.view.webContents.isDestroyed()) return null;
+  const pid = entry.view.webContents.getOSProcessId();
   return pid > 0 ? pid : null;
+}
+
+function summarizeTabs(): TabSummary[] {
+  return [...tabs.values()].map(entry => ({
+    id: entry.id,
+    url: entry.view.webContents.isDestroyed() ? entry.url : (entry.view.webContents.getURL() || entry.url),
+    title: entry.view.webContents.isDestroyed() ? entry.title : entry.view.webContents.getTitle(),
+    rendererPid: rendererPidOf(entry)
+  }));
+}
+
+function layoutViews(): void {
+  if (!win || win.isDestroyed()) return;
+  const [width, height] = win.getContentSize();
+  for (const [id, entry] of tabs) {
+    const active = id === activeTabId;
+    entry.view.setVisible(active);
+    if (active) {
+      entry.view.setBounds({ x: 0, y: 0, width: Math.max(width, 1), height: Math.max(height, 1) });
+    }
+  }
 }
 
 function publishState(): void {
   if (!win || win.isDestroyed()) return;
+  const current = activeTabId ? tabs.get(activeTabId) : undefined;
+  const summary = summarizeTabs();
+  const currentSummary = summary.find(item => item.id === activeTabId);
   sendToHost({
     type: 'state',
-    url: win.webContents.getURL() || config.initialUrl,
-    title: win.webContents.getTitle(),
-    rendererPid: currentRendererPid(),
+    activeTabId,
+    tabs: summary,
+    url: currentSummary?.url ?? config.initialUrl,
+    title: currentSummary?.title ?? '',
+    rendererPid: rendererPidOf(current),
     visible: win.isVisible(),
     bounds: win.isVisible() ? win.getBounds() : lastBounds
   });
+}
+
+async function createTab(tabId: string, url: string, activate = true): Promise<TabEntry> {
+  if (!win || !network || !space) throw new Error('实例窗口尚未初始化。');
+  if (tabs.has(tabId)) {
+    const existing = tabs.get(tabId)!;
+    if (activate) {
+      activeTabId = tabId;
+      layoutViews();
+      publishState();
+    }
+    return existing;
+  }
+  const view = new WebContentsView({ webPreferences: network.webPreferences(space) });
+  view.setVisible(false);
+  view.setBackgroundColor('#ffffff');
+  win.contentView.addChildView(view);
+  const entry: TabEntry = { id: tabId, view, url, title: '' };
+  tabs.set(tabId, entry);
+
+  const requestLink = mailboxInstance
+    ? (link: string) => sendToHost({ type: 'claude-link', spaceKey: config.accountId, tabId, url: link })
+    : undefined;
+
+  view.webContents.setWindowOpenHandler(details => {
+    if (mailboxInstance && isClaudeSite(details.url)) {
+      const target = transferableClaudeURL(details.url);
+      if (target && !details.postBody) requestLink!(target);
+      return { action: 'deny' };
+    }
+    return { action: 'deny' };
+  });
+
+  const prepared = await network.prepare(view.webContents, space, emptyPage, requestLink);
+  if (!prepared) {
+    tabs.delete(tabId);
+    if (!win.isDestroyed()) win.contentView.removeChildView(view);
+    if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false });
+    throw new Error('无法初始化标签网页环境。');
+  }
+
+  view.webContents.on('did-navigate', (_e, nextUrl) => {
+    if (!mailboxInstance || !isClaudeSite(nextUrl)) entry.url = nextUrl;
+    publishState();
+  });
+  view.webContents.on('did-navigate-in-page', (_e, nextUrl, mainFrame) => {
+    if (mainFrame && (!mailboxInstance || !isClaudeSite(nextUrl))) {
+      entry.url = nextUrl;
+      publishState();
+    }
+  });
+  view.webContents.on('did-finish-load', publishState);
+  view.webContents.on('page-title-updated', (_e, title) => {
+    entry.title = title;
+    publishState();
+  });
+
+  if (activate || !activeTabId) {
+    activeTabId = tabId;
+  }
+  layoutViews();
+  await view.webContents.loadURL(url);
+  entry.url = view.webContents.getURL() || url;
+  entry.title = view.webContents.getTitle();
+  publishState();
+  return entry;
+}
+
+function closeTab(tabId: string): void {
+  const entry = tabs.get(tabId);
+  if (!entry) return;
+  tabs.delete(tabId);
+  if (win && !win.isDestroyed()) win.contentView.removeChildView(entry.view);
+  if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close({ waitForBeforeUnload: false });
+  if (activeTabId === tabId) {
+    activeTabId = tabs.keys().next().value ?? null;
+  }
+  layoutViews();
+  publishState();
 }
 
 async function shutdown(): Promise<void> {
@@ -62,6 +200,7 @@ async function shutdown(): Promise<void> {
   try {
     await network?.flushStorage();
   } catch { /* best-effort flush */ }
+  for (const id of [...tabs.keys()]) closeTab(id);
   network?.close();
   if (win && !win.isDestroyed()) win.destroy();
   app.exit(0);
@@ -70,14 +209,13 @@ async function shutdown(): Promise<void> {
 async function start(): Promise<void> {
   await app.whenReady();
 
-  // Block defaultSession network egress just like the production shell.
   session.defaultSession.webRequest.onBeforeRequest(
     { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
     (_details, callback) => callback({ cancel: true })
   );
 
   network = new AccountNetwork(() => {});
-  const space = await network.connect(config.accountId, config.proxyPort, config.profile);
+  space = await network.connect(config.accountId, config.proxyPort, config.profile);
 
   if (config.trustedCertPemPath && config.trustedHosts?.length) {
     const trustedFingerprint = new X509Certificate(readFileSync(config.trustedCertPemPath, 'utf8')).fingerprint256;
@@ -104,20 +242,13 @@ async function start(): Promise<void> {
     maximizable: false,
     fullscreenable: false,
     backgroundColor: '#ffffff',
-    webPreferences: network.webPreferences(space)
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false }
   });
-
-  const emptyPage = path.join(__dirname, 'profile-empty.html');
-  const prepared = await network.prepare(win.webContents, space, emptyPage);
-  if (!prepared) {
-    throw new Error('无法初始化实例网页环境。');
-  }
-
-  win.webContents.on('did-navigate', publishState);
-  win.webContents.on('did-navigate-in-page', publishState);
-  win.webContents.on('did-finish-load', publishState);
-  win.webContents.on('page-title-updated', publishState);
+  win.on('resize', layoutViews);
   win.on('focus', () => sendToHost({ type: 'focused' }));
+
+  const firstTabId = config.initialTabId || 'tab-1';
+  const firstTab = await createTab(firstTabId, config.initialUrl, true);
 
   process.on('message', async (raw: unknown) => {
     if (!raw || typeof raw !== 'object' || !win || win.isDestroyed()) return;
@@ -125,6 +256,7 @@ async function start(): Promise<void> {
     if (msg.type === 'show') {
       lastBounds = { ...msg.bounds };
       win.setBounds(msg.bounds, false);
+      layoutViews();
       if (msg.focus) {
         win.show();
         win.focus();
@@ -140,20 +272,58 @@ async function start(): Promise<void> {
     } else if (msg.type === 'set-bounds') {
       lastBounds = { ...msg.bounds };
       win.setBounds(msg.bounds, false);
+      layoutViews();
       publishState();
+    } else if (msg.type === 'open-tab') {
+      try {
+        const created = await createTab(msg.tabId, msg.url, msg.activate !== false);
+        sendToHost({ type: 'command-result', id: msg.id, ok: true, value: { tabId: created.id, url: created.url } });
+      } catch (err) {
+        sendToHost({ type: 'command-result', id: msg.id, ok: false, error: String(err) });
+      }
+    } else if (msg.type === 'select-tab') {
+      if (tabs.has(msg.tabId)) {
+        activeTabId = msg.tabId;
+        layoutViews();
+        publishState();
+      }
+    } else if (msg.type === 'close-tab') {
+      closeTab(msg.tabId);
     } else if (msg.type === 'navigate') {
-      await win.loadURL(msg.url).catch(err => sendToHost({ type: 'error', message: String(err) }));
+      const target = (msg.tabId ? tabs.get(msg.tabId) : undefined) ?? (activeTabId ? tabs.get(activeTabId) : undefined);
+      if (target && !target.view.webContents.isDestroyed()) {
+        await target.view.webContents.loadURL(msg.url).catch(err => sendToHost({ type: 'error', message: String(err) }));
+      }
     } else if (msg.type === 'focus') {
       if (win.isVisible()) {
         win.moveTop();
         win.focus();
       }
     } else if (msg.type === 'eval') {
+      const target = (msg.tabId ? tabs.get(msg.tabId) : undefined) ?? (activeTabId ? tabs.get(activeTabId) : undefined);
+      if (!target || target.view.webContents.isDestroyed()) {
+        sendToHost({ type: 'eval-result', id: msg.id, ok: false, error: '目标标签不存在。' });
+        return;
+      }
       try {
-        const value = await win.webContents.executeJavaScript(msg.code, true);
+        const value = await target.view.webContents.executeJavaScript(msg.code, true);
         sendToHost({ type: 'eval-result', id: msg.id, ok: true, value });
       } catch (err) {
         sendToHost({ type: 'eval-result', id: msg.id, ok: false, error: String(err) });
+      }
+    } else if (msg.type === 'read-env') {
+      const target = (msg.tabId ? tabs.get(msg.tabId) : undefined) ?? (activeTabId ? tabs.get(activeTabId) : undefined);
+      if (!target || target.view.webContents.isDestroyed()) {
+        sendToHost({ type: 'env-result', id: msg.id, ok: false, error: '目标标签不存在。' });
+        return;
+      }
+      try {
+        const rawReading = await target.view.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: pageEnvironmentScript }]);
+        const reading = decodePageEnvironment(rawReading);
+        if (!reading) sendToHost({ type: 'env-result', id: msg.id, ok: false, error: '无法解码网页环境读数。' });
+        else sendToHost({ type: 'env-result', id: msg.id, ok: true, reading });
+      } catch (err) {
+        sendToHost({ type: 'env-result', id: msg.id, ok: false, error: String(err) });
       }
     } else if (msg.type === 'shutdown') {
       await shutdown();
@@ -164,16 +334,16 @@ async function start(): Promise<void> {
     void shutdown();
   });
 
-  await win.loadURL(config.initialUrl);
-
   sendToHost({
     type: 'ready',
     accountId: config.accountId,
     browserPid: process.pid,
-    rendererPid: currentRendererPid(),
+    rendererPid: rendererPidOf(firstTab),
     userDataDir: config.userDataDir,
-    url: win.webContents.getURL(),
-    title: win.webContents.getTitle(),
+    activeTabId: firstTab.id,
+    tabs: summarizeTabs(),
+    url: firstTab.url,
+    title: firstTab.title,
     visible: win.isVisible(),
     bounds: lastBounds
   });

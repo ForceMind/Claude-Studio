@@ -3,13 +3,17 @@ import { mkdirSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
-import type { Account, Profile } from '../shell/model.ts';
+import type { Account, PageReading, Profile } from '../shell/model.ts';
+import { isMailboxSpace } from '../shell/mailbox-route.ts';
+import { ensureInstanceMigrated, instanceDirectoryName } from './migration.ts';
 import type {
   HostToWorkerMessage,
   InstanceLaunchConfig,
   InstanceSnapshot,
   InstanceStatus,
+  PendingClaudeLink,
   Rect,
+  TabSummary,
   WorkerToHostMessage
 } from './protocol.ts';
 
@@ -17,10 +21,11 @@ export type ManagedChild = Pick<ChildProcess, 'pid' | 'connected' | 'send' | 'ki
 
 export type SpawnWorker = (config: InstanceLaunchConfig) => ManagedChild;
 
-type AccountSpec = {
+export type AccountSpec = {
   accountId: Account;
   profile: Profile;
   initialUrl: string;
+  initialTabId?: string;
 };
 
 type ManagedEntry = {
@@ -30,6 +35,8 @@ type ManagedEntry = {
   child: ManagedChild | null;
   pid: number | null;
   rendererPid: number | null;
+  activeTabId: string | null;
+  tabs: TabSummary[];
   url: string;
   title: string;
   visible: boolean;
@@ -41,17 +48,13 @@ type ManagedEntry = {
   readyPromise: Promise<void> | null;
   resolveReady: (() => void) | null;
   rejectReady: ((error: Error) => void) | null;
-  pendingEvals: Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>;
+  pendingRequests: Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>;
 };
 
-const safeAccountId = /^[A-Za-z0-9_-]{1,64}$/;
-
-export function instanceDataDir(dataRoot: string, accountId: Account): string {
-  if (!safeAccountId.test(accountId)) {
-    throw new Error('无效的账号实例标识：' + accountId);
-  }
+export function instanceDataDir(dataRoot: string, spaceKey: Account): string {
+  const dirName = instanceDirectoryName(spaceKey);
   const base = path.resolve(dataRoot, 'instances');
-  const resolved = path.resolve(base, accountId);
+  const resolved = path.resolve(base, dirName);
   const relative = path.relative(base, resolved);
   if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
     throw new Error('账号实例目录超出允许根目录。');
@@ -89,8 +92,10 @@ export class InstanceManager {
   private readonly dataRoot: string;
   private readonly proxyPort: number;
   private readonly spawnWorker: SpawnWorker;
+  private readonly migrateLegacy: boolean;
   private readonly onChange: () => void;
   private activeId: Account | null = null;
+  private pendingClaudeLink: PendingClaudeLink | null = null;
   private contentBounds: Rect | null = null;
   private hostVisible = true;
   private shuttingDown = false;
@@ -100,11 +105,13 @@ export class InstanceManager {
     proxyPort: number;
     accounts: AccountSpec[];
     spawnWorker: SpawnWorker;
+    migrateLegacy?: boolean;
     onChange?: () => void;
   }) {
     this.dataRoot = path.resolve(options.dataRoot);
     this.proxyPort = options.proxyPort;
     this.spawnWorker = options.spawnWorker;
+    this.migrateLegacy = options.migrateLegacy !== false;
     this.onChange = options.onChange ?? (() => {});
     for (const spec of options.accounts) {
       const userDataDir = instanceDataDir(this.dataRoot, spec.accountId);
@@ -115,6 +122,8 @@ export class InstanceManager {
         child: null,
         pid: null,
         rendererPid: null,
+        activeTabId: null,
+        tabs: [],
         url: spec.initialUrl,
         title: '',
         visible: false,
@@ -126,7 +135,7 @@ export class InstanceManager {
         readyPromise: null,
         resolveReady: null,
         rejectReady: null,
-        pendingEvals: new Map()
+        pendingRequests: new Map()
       });
     }
     this.activeId = options.accounts[0]?.accountId ?? null;
@@ -134,6 +143,10 @@ export class InstanceManager {
 
   get active(): Account | null {
     return this.activeId;
+  }
+
+  get claudeLink(): PendingClaudeLink | null {
+    return this.pendingClaudeLink ? { ...this.pendingClaudeLink } : null;
   }
 
   snapshot(accountId: Account): InstanceSnapshot {
@@ -144,6 +157,8 @@ export class InstanceManager {
       pid: entry.pid,
       rendererPid: entry.rendererPid,
       userDataDir: entry.userDataDir,
+      activeTabId: entry.activeTabId,
+      tabs: entry.tabs.map(tab => ({ ...tab })),
       url: entry.url,
       title: entry.title,
       visible: entry.visible,
@@ -174,6 +189,29 @@ export class InstanceManager {
     }
   }
 
+  private request<T>(accountId: Account, makeMessage: (id: string) => HostToWorkerMessage): Promise<T> {
+    const entry = this.requireEntry(accountId);
+    if (entry.status !== 'running' || !entry.child) {
+      return Promise.reject(new Error(`账号 ${accountId} 实例未运行。`));
+    }
+    const id = randomUUID();
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        entry.pendingRequests.delete(id);
+        reject(new Error(`账号 ${accountId} 实例指令超时。`));
+      }, 15_000);
+      entry.pendingRequests.set(id, {
+        resolve: value => { clearTimeout(timer); resolve(value as T); },
+        reject: err => { clearTimeout(timer); reject(err); }
+      });
+      if (!this.send(entry, makeMessage(id))) {
+        clearTimeout(timer);
+        entry.pendingRequests.delete(id);
+        reject(new Error(`无法向账号 ${accountId} 实例发送指令。`));
+      }
+    });
+  }
+
   async ensureRunning(accountId: Account): Promise<InstanceSnapshot> {
     if (this.shuttingDown) throw new Error('协调壳正在关闭。');
     const entry = this.requireEntry(accountId);
@@ -181,6 +219,10 @@ export class InstanceManager {
     if (entry.status === 'starting' && entry.readyPromise) {
       await entry.readyPromise;
       return this.snapshot(accountId);
+    }
+
+    if (this.migrateLegacy) {
+      await ensureInstanceMigrated(this.dataRoot, entry.spec.accountId, entry.userDataDir);
     }
 
     const wasCrashed = entry.status === 'crashed';
@@ -195,7 +237,8 @@ export class InstanceManager {
       userDataDir: entry.userDataDir,
       proxyPort: this.proxyPort,
       profile: entry.spec.profile,
-      initialUrl: entry.url || entry.spec.initialUrl
+      initialUrl: entry.url || entry.spec.initialUrl,
+      initialTabId: entry.spec.initialTabId
     });
     entry.child = child;
     entry.pid = child.pid ?? null;
@@ -228,6 +271,8 @@ export class InstanceManager {
         entry.status = 'running';
         entry.pid = msg.browserPid;
         entry.rendererPid = msg.rendererPid;
+        entry.activeTabId = msg.activeTabId;
+        entry.tabs = msg.tabs;
         entry.url = msg.url;
         entry.title = msg.title;
         entry.visible = msg.visible;
@@ -239,18 +284,36 @@ export class InstanceManager {
         this.syncVisibility();
         this.onChange();
       } else if (msg.type === 'state') {
+        entry.activeTabId = msg.activeTabId;
+        entry.tabs = msg.tabs;
         entry.url = msg.url;
         entry.title = msg.title;
         entry.rendererPid = msg.rendererPid;
         entry.visible = msg.visible;
         entry.bounds = msg.bounds;
         this.onChange();
-      } else if (msg.type === 'eval-result') {
-        const pending = entry.pendingEvals.get(msg.id);
+      } else if (msg.type === 'claude-link') {
+        if (!isMailboxSpace(entry.spec.accountId) || this.pendingClaudeLink) return;
+        this.pendingClaudeLink = {
+          id: randomUUID(),
+          sourceSpace: msg.spaceKey,
+          sourceTabId: msg.tabId,
+          url: msg.url
+        };
+        this.syncVisibility(false);
+        this.onChange();
+      } else if (msg.type === 'eval-result' || msg.type === 'command-result') {
+        const pending = entry.pendingRequests.get(msg.id);
         if (!pending) return;
-        entry.pendingEvals.delete(msg.id);
+        entry.pendingRequests.delete(msg.id);
         if (msg.ok) pending.resolve(msg.value);
-        else pending.reject(new Error(msg.error || '实例脚本执行失败。'));
+        else pending.reject(new Error(msg.error || '实例指令执行失败。'));
+      } else if (msg.type === 'env-result') {
+        const pending = entry.pendingRequests.get(msg.id);
+        if (!pending) return;
+        entry.pendingRequests.delete(msg.id);
+        if (msg.ok && msg.reading) pending.resolve(msg.reading);
+        else pending.reject(new Error(msg.error || '无法读取实例网页环境。'));
       }
     });
 
@@ -271,8 +334,8 @@ export class InstanceManager {
       entry.resolveReady = null;
       entry.rejectReady = null;
       entry.readyPromise = null;
-      for (const pending of entry.pendingEvals.values()) pending.reject(err);
-      entry.pendingEvals.clear();
+      for (const pending of entry.pendingRequests.values()) pending.reject(err);
+      entry.pendingRequests.clear();
       this.onChange();
     });
 
@@ -287,7 +350,6 @@ export class InstanceManager {
   async activate(accountId: Account, { focus = true } = {}): Promise<InstanceSnapshot> {
     this.requireEntry(accountId);
     this.activeId = accountId;
-    // Hide other instances immediately so the user never sees the previous account overlap.
     for (const [id, entry] of this.entries) {
       if (id !== accountId && entry.status === 'running' && entry.visible) {
         this.send(entry, { type: 'hide' });
@@ -300,9 +362,53 @@ export class InstanceManager {
     return snap;
   }
 
+  async resolveClaudeLink(requestId: string, targetAccount?: Account): Promise<{ tabId?: string; cancelled: boolean }> {
+    const request = this.pendingClaudeLink;
+    if (!request || request.id !== requestId) {
+      return { cancelled: true };
+    }
+    this.pendingClaudeLink = null;
+    if (!targetAccount) {
+      this.syncVisibility(true);
+      this.onChange();
+      return { cancelled: true };
+    }
+    if (isMailboxSpace(targetAccount)) {
+      this.syncVisibility(true);
+      this.onChange();
+      throw new Error('目标必须是 Claude 账号实例。');
+    }
+    await this.activate(targetAccount, { focus: true });
+    const tabId = 'handoff-' + randomUUID();
+    await this.openTab(targetAccount, tabId, request.url, true);
+    this.onChange();
+    return { tabId, cancelled: false };
+  }
+
+  async openTab(accountId: Account, tabId: string, url: string, activate = true): Promise<{ tabId: string; url: string }> {
+    await this.ensureRunning(accountId);
+    return this.request<{ tabId: string; url: string }>(accountId, id => ({
+      type: 'open-tab', id, tabId, url, activate
+    }));
+  }
+
+  selectTab(accountId: Account, tabId: string): void {
+    const entry = this.requireEntry(accountId);
+    if (entry.status === 'running') {
+      this.send(entry, { type: 'select-tab', tabId });
+    }
+  }
+
+  closeTab(accountId: Account, tabId: string): void {
+    const entry = this.requireEntry(accountId);
+    if (entry.status === 'running') {
+      this.send(entry, { type: 'close-tab', tabId });
+    }
+  }
+
   setContentBounds(bounds: Rect): void {
     this.contentBounds = { ...bounds };
-    if (!this.activeId || !this.hostVisible) return;
+    if (!this.activeId || !this.hostVisible || this.pendingClaudeLink) return;
     const entry = this.entries.get(this.activeId);
     if (entry?.status === 'running') {
       this.send(entry, { type: 'set-bounds', bounds: this.contentBounds });
@@ -316,9 +422,10 @@ export class InstanceManager {
   }
 
   syncVisibility(focusActive = false): void {
+    const overlayActive = Boolean(this.pendingClaudeLink);
     for (const [id, entry] of this.entries) {
       if (entry.status !== 'running') continue;
-      if (id === this.activeId && this.hostVisible && this.contentBounds) {
+      if (!overlayActive && id === this.activeId && this.hostVisible && this.contentBounds) {
         this.send(entry, { type: 'show', bounds: this.contentBounds, focus: focusActive });
         entry.visible = true;
         entry.bounds = { ...this.contentBounds };
@@ -329,37 +436,22 @@ export class InstanceManager {
     }
   }
 
-  async navigate(accountId: Account, url: string): Promise<void> {
+  async navigate(accountId: Account, url: string, tabId?: string): Promise<void> {
     const entry = this.requireEntry(accountId);
     entry.url = url;
     if (entry.status === 'running') {
-      this.send(entry, { type: 'navigate', url });
+      this.send(entry, { type: 'navigate', tabId, url });
     } else {
       await this.ensureRunning(accountId);
     }
   }
 
-  async evalInPage(accountId: Account, code: string): Promise<unknown> {
-    const entry = this.requireEntry(accountId);
-    if (entry.status !== 'running' || !entry.child) {
-      throw new Error(`账号 ${accountId} 实例未运行。`);
-    }
-    const id = randomUUID();
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        entry.pendingEvals.delete(id);
-        reject(new Error(`账号 ${accountId} 页面执行超时。`));
-      }, 10_000);
-      entry.pendingEvals.set(id, {
-        resolve: value => { clearTimeout(timer); resolve(value); },
-        reject: err => { clearTimeout(timer); reject(err); }
-      });
-      if (!this.send(entry, { type: 'eval', id, code })) {
-        clearTimeout(timer);
-        entry.pendingEvals.delete(id);
-        reject(new Error(`无法向账号 ${accountId} 实例发送指令。`));
-      }
-    });
+  evalInPage(accountId: Account, code: string, tabId?: string): Promise<unknown> {
+    return this.request(accountId, id => ({ type: 'eval', id, tabId, code }));
+  }
+
+  readPageEnvironment(accountId: Account, tabId?: string): Promise<PageReading> {
+    return this.request<PageReading>(accountId, id => ({ type: 'read-env', id, tabId }));
   }
 
   async stop(accountId: Account): Promise<void> {

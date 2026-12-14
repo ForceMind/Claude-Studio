@@ -114,6 +114,7 @@ function getHostState() {
     hostPid: process.pid,
     hostUserData,
     active: manager?.active ?? null,
+    claudeLink: manager?.claudeLink ?? null,
     hostContentBounds: computeContentBounds(),
     instances: manager?.snapshots() ?? []
   };
@@ -150,8 +151,23 @@ async function startControlServer(port: number): Promise<void> {
         const killedPid = manager!.killForCrashTest(body.accountId);
         respond(200, { killedPid });
       } else if (url.pathname === '/eval') {
-        const value = await manager!.evalInPage(body.accountId, body.code);
+        const value = await manager!.evalInPage(body.accountId, body.code, body.tabId);
         respond(200, { value });
+      } else if (url.pathname === '/open-tab') {
+        const result = await manager!.openTab(body.accountId, body.tabId, body.url, body.activate);
+        respond(200, result);
+      } else if (url.pathname === '/select-tab') {
+        manager!.selectTab(body.accountId, body.tabId);
+        respond(200, { ok: true });
+      } else if (url.pathname === '/close-tab') {
+        manager!.closeTab(body.accountId, body.tabId);
+        respond(200, { ok: true });
+      } else if (url.pathname === '/read-env') {
+        const reading = await manager!.readPageEnvironment(body.accountId, body.tabId);
+        respond(200, { reading });
+      } else if (url.pathname === '/resolve-claude-link') {
+        const result = await manager!.resolveClaudeLink(body.id, body.targetAccount);
+        respond(200, result);
       } else if (url.pathname === '/set-host-bounds') {
         win!.setBounds(body.bounds, false);
         const content = computeContentBounds();
