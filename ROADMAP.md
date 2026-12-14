@@ -47,7 +47,11 @@
 | 共享邮箱 Claude 链接：取消零请求保草稿 → 路由至 B 恰好 1 次且带 B Cookie | 通过（`claudeHandoffHits=1`） | 同左 |
 | 同时强杀 A 与共享邮箱主进程 → Host 与 B（含接手标签）完好 → A 独立恢复 | 通过（零孤儿退出） | 同左 |
 
-- **下一步主程序集成**：将 `browser/build.mjs` 编译产出 `dist-app/instance-worker.cjs`，把 `browser/shell/main.ts` 的账号/邮箱视图托管接入 `InstanceManager`（保留既有菜单、设置表单、环境卡、自动更新、双包验包与 0.8.2/0.8.6 升级链路），并补齐多显示器高 DPI 拖动与弹窗（`setWindowOpenHandler`）在独立实例内的端到端回归。
+- **正式打包入口与原生弹窗集成（已双内核实测）**：
+  - [build.mjs](browser/build.mjs) 已编译产出 `dist-app/instance-worker.cjs` 并随 `app.asar` 打包，[verify-package.mjs](browser/verify-package.mjs) 已纳入逐字节核验与关键安全标记断言。
+  - [main.ts](browser/shell/main.ts) 在 `start()` 入口（单实例锁与 `userData` 初始化之前）接入 `CLAUDE_INSTANCE_WORKER=1` 分流，使同一份已签名 EXE 与 `app.asar` 可直接作为独立账号/邮箱浏览器主进程运行（无需额外可执行文件）。
+  - [worker-main.ts](browser/instances/worker-main.ts) 已补齐 `setWindowOpenHandler` 原生弹窗（随实例 `show`/`hide` 同步显隐并随退出销毁）。经 `dist-app/main.cjs` 统一分流在官方（`migrateAndLaunchAllMs=1290.8 ms`）与实验（`2090.2 ms`）双内核复跑 [check-dual-instance-phase2.mjs](browser/tests/check-dual-instance-phase2.mjs)，9/9 项全部通过（含账号 B 独立进程内原生弹窗首请求携带 B 迁移 Cookie）。
+- **剩余集成项**：将现行 `browser/shell/main.ts` 的主窗口账号/邮箱标签视图托管切换至 `InstanceManager`（保留既有 UI 壳、设置表单、环境卡、自动更新与 0.8.2/0.8.6 升级链路），以及高 DPI 多显示器跨屏拖动与 Win32 Owner Z-order 实机验证。
 
 ## Windows 同窗账号进程边界
 

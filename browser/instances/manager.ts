@@ -64,7 +64,8 @@ export function instanceDataDir(dataRoot: string, spaceKey: Account): string {
 
 export function createElectronWorkerSpawner(options: {
   electronExecutable: string;
-  workerEntryPath: string;
+  workerEntryPath?: string;
+  dispatchViaMain?: boolean;
   trustedCertPemPath?: string;
   trustedHosts?: string[];
   env?: NodeJS.ProcessEnv;
@@ -76,10 +77,12 @@ export function createElectronWorkerSpawner(options: {
       trustedCertPemPath: config.trustedCertPemPath ?? options.trustedCertPemPath,
       trustedHosts: config.trustedHosts ?? options.trustedHosts
     }), 'utf8').toString('base64');
-    return spawn(options.electronExecutable, [options.workerEntryPath], {
+    const args = options.workerEntryPath ? [options.workerEntryPath] : [];
+    return spawn(options.electronExecutable, args, {
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       env: {
         ...(options.env ?? process.env),
+        ...(options.dispatchViaMain ? { CLAUDE_INSTANCE_WORKER: '1' } : {}),
         CLAUDE_INSTANCE_CONFIG_B64: payload
       },
       windowsHide: false

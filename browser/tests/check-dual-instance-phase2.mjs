@@ -36,16 +36,17 @@ const siteHost = 'claude.ai';
 const mailHost = 'mail.dual-lab.test';
 const passphrase = 'ephemeral-dual-instance-p2';
 
-// Build host and worker bundles.
+// Build host bundle and verify the real dist-app/main.cjs -> dist-app/instance-worker.cjs dispatch path.
 const esbuildBase = { bundle: true, platform: 'node', format: 'cjs', external: ['electron'], target: 'node22' };
 const hostEntry = path.join(bundleDir, 'host-main.cjs');
-const workerEntry = path.join(bundleDir, 'worker-main.cjs');
+const workerEntry = path.join(root, 'dist-app', 'main.cjs');
 const legacySeederEntry = path.join(bundleDir, 'legacy-seeder.cjs');
 await Promise.all([
   build({ ...esbuildBase, entryPoints: [path.join(root, 'browser/instances/host-main.ts')], outfile: hostEntry }),
-  build({ ...esbuildBase, entryPoints: [path.join(root, 'browser/instances/worker-main.ts')], outfile: workerEntry }),
   copyFile(path.join(root, 'browser/shell/profile-empty.html'), path.join(bundleDir, 'profile-empty.html'))
 ]);
+assert.ok((await stat(workerEntry)).size > 0, 'dist-app/main.cjs must be built first');
+assert.ok((await stat(path.join(root, 'dist-app', 'instance-worker.cjs'))).size > 0, 'dist-app/instance-worker.cjs must be built first');
 
 // Generate ephemeral self-signed TLS cert covering both claude.ai (synthetic loopback) and mail.dual-lab.test.
 const pfx = path.join(temp, 'site.pfx');
@@ -64,6 +65,7 @@ execFileSync('powershell.exe', ['-NoProfile', '-Command', `
 `], { windowsHide: true });
 
 const claudeHandoffHits = [];
+const popupHits = [];
 const pageHtml = (host, pathName) => `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"/><title>${host}${pathName}</title></head>
@@ -92,6 +94,8 @@ const httpsServer = https.createServer({ pfx: await readFile(pfx), passphrase },
   const url = new URL(req.url || '/', `https://${req.headers.host}`);
   if (host === siteHost && url.pathname === '/login') {
     claudeHandoffHits.push({ path: url.pathname + url.search, cookie: req.headers.cookie || '' });
+  } else if (host === siteHost && url.pathname === '/popup-auth') {
+    popupHits.push({ path: url.pathname, cookie: req.headers.cookie || '' });
   }
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
@@ -221,6 +225,7 @@ const hostConfig = {
   dataRoot,
   proxyPort,
   workerEntryPath: workerEntry,
+  dispatchViaMain: true,
   trustedCertPemPath: certPemPath,
   trustedHosts: [siteHost, mailHost],
   controlPort,
@@ -334,6 +339,15 @@ try {
   const instB = stAfterRoute.instances.find(i => i.accountId === 'B');
   assert.equal(instB.tabs.length, 2, 'Account B now has original tab + handoff tab');
 
+  // Step 4b: Native popup window inside Account B's isolated browser process.
+  await control('/eval', {
+    accountId: 'B',
+    tabId: routed.tabId,
+    code: 'Boolean(window.open("https://claude.ai/popup-auth", "authPopup", "width=520,height=620"))'
+  });
+  await waitUntil(() => popupHits.length === 1);
+  assert.match(popupHits[0].cookie, /lab_session=legacy-B/, 'Native popup in B carries Account B cookie');
+
   // Step 5: Crash A and shared mailbox -> B and its handoff tab stay intact.
   await control('/kill', { accountId: 'A' });
   await control('/kill', { accountId: 'mailbox:work' });
@@ -366,12 +380,15 @@ try {
     pids: { host: initialState.hostPid, accountA: snapA.pid, accountARecovered: recoveredA.pid, accountB: snapB.pid, mailbox: snapMail.pid },
     migrateAndLaunchAllMs,
     claudeHandoffHits: claudeHandoffHits.length,
+    popupHits: popupHits.length,
     verified: {
+      unifiedMainWorkerDispatch: true,
       losslessLegacyCookieAndStorageMigration: true,
       legacyBackupUntouched: true,
       multiTabWithinInstance: true,
       isolatedWorldEnvReading: true,
       mailboxCrossProcessHandoffAndCancel: true,
+      nativePopupInIsolatedProcess: true,
       multiCrashIsolationAndRecovery: true,
       zeroOrphanShutdown: true
     }

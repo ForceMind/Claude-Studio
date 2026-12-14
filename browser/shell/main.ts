@@ -1377,6 +1377,11 @@ async function pickInstalledData(localRoot: string): Promise<boolean> {
 }
 
 async function start(): Promise<void> {
+  if (process.env.CLAUDE_INSTANCE_WORKER === '1' && process.env.CLAUDE_INSTANCE_CONFIG_B64) {
+    // Run as an isolated account/mailbox browser main process from the same signed executable & ASAR.
+    require(path.join(__dirname, 'instance-worker.cjs'));
+    return;
+  }
   const installedRoot = installedEdition ? path.join(app.getPath('appData'), 'Claude Browser') : undefined;
   const choice = installedRoot ? readInstalledChoice(installedRoot) : undefined;
   root = choice?.kind === 'portable' ? choice.root :

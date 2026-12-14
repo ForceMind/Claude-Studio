@@ -62,6 +62,7 @@ const bundleMain = () => build({ ...electron, entryPoints: [entry('main.ts')], o
   define: { __DESKTOP_RELEASE__: JSON.stringify(release) } });
 await Promise.all([
   ...(release ? [] : [bundleMain()]),
+  build({ ...electron, entryPoints: [path.join(root, 'browser', 'instances', 'worker-main.ts')], outfile: path.join(out, 'instance-worker.cjs') }),
   build({ ...electron, entryPoints: [entry('preload.ts')], outfile: path.join(out, 'preload.cjs') }),
   build({
     bundle: true, platform: 'browser', target: 'chrome135', jsx: 'automatic',

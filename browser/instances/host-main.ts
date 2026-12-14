@@ -9,7 +9,8 @@ import type { Rect } from './protocol.ts';
 type HostLaunchConfig = {
   dataRoot: string;
   proxyPort: number;
-  workerEntryPath: string;
+  workerEntryPath?: string;
+  dispatchViaMain?: boolean;
   trustedCertPemPath?: string;
   trustedHosts?: string[];
   accounts: { accountId: Account; profile: Profile; initialUrl: string }[];
@@ -205,6 +206,7 @@ async function start(): Promise<void> {
     spawnWorker: createElectronWorkerSpawner({
       electronExecutable: process.execPath,
       workerEntryPath: config.workerEntryPath,
+      dispatchViaMain: config.dispatchViaMain,
       trustedCertPemPath: config.trustedCertPemPath,
       trustedHosts: config.trustedHosts
     }),

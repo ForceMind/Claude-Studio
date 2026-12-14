@@ -144,7 +144,7 @@ export async function verifyPackage(exe, { installer = false, verifierHash, elec
     const expected = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
     assert.equal(packageData.version, expected.version);
     assert.equal(packageData.main, 'dist-app/main.cjs');
-    const resources = ['index.html', 'profile-empty.html', 'main.cjs', 'preload.cjs', 'renderer.js', 'renderer.css', 'icon.png'];
+    const resources = ['index.html', 'profile-empty.html', 'main.cjs', 'instance-worker.cjs', 'preload.cjs', 'renderer.js', 'renderer.css', 'icon.png'];
     const packagedVerifier = 'dist-app/windows-authenticode.exe';
     assert.ok(!entries.some(member => /(?:^|\/)update-preview-/.test(member)), 'no preview fixtures in the Windows browser package');
     assert.equal(entries.includes(packagedVerifier), Boolean(verifierHash), 'only the signed build ships an install helper');
@@ -202,6 +202,11 @@ export async function verifyPackage(exe, { installer = false, verifierHash, elec
       'Emulation.setUserAgentOverride', 'proxyBypassRules', 'PORTABLE_EXECUTABLE_DIR']) {
       assert.ok(main.includes(marker), 'real app entry contains ' + marker);
     }
+    const worker = extractFile(asar, 'dist-app/instance-worker.cjs').toString('utf8');
+    assert.match(main, /CLAUDE_INSTANCE_WORKER/);
+    assert.match(worker, /CLAUDE_INSTANCE_CONFIG_B64/);
+    assert.match(worker, /setWindowOpenHandler/);
+    assert.match(worker, /transferableClaudeURL/);
     assert.match(html, /src="[.]/);
     assert.match(html, /renderer\.css/);
     assert.match(html, /rel="icon" href="\.\/icon\.png"/);

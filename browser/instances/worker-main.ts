@@ -4,6 +4,7 @@ import path from 'node:path';
 import { app, BrowserWindow, session, WebContentsView } from 'electron';
 import { decodePageEnvironment } from '../shell/environment.ts';
 import { isClaudeSite, isMailboxSpace, transferableClaudeURL } from '../shell/mailbox-route.ts';
+import { webURL } from '../shell/model.ts';
 import { AccountNetwork } from '../shell/network.ts';
 import type { HostToWorkerMessage, InstanceLaunchConfig, Rect, TabSummary, WorkerToHostMessage } from './protocol.ts';
 
@@ -68,6 +69,7 @@ let space: Space | undefined;
 let lastBounds: Rect | null = null;
 let closing = false;
 const tabs = new Map<string, TabEntry>();
+const popups = new Map<BrowserWindow, { ready: boolean }>();
 let activeTabId: string | null = null;
 const emptyPage = path.join(__dirname, 'profile-empty.html');
 
@@ -138,12 +140,46 @@ async function createTab(tabId: string, url: string, activate = true): Promise<T
     : undefined;
 
   view.webContents.setWindowOpenHandler(details => {
+    const targetUrl = webURL(details.url);
     if (mailboxInstance && isClaudeSite(details.url)) {
       const target = transferableClaudeURL(details.url);
       if (target && !details.postBody) requestLink!(target);
       return { action: 'deny' };
     }
-    return { action: 'deny' };
+    if (!win || closing || (!targetUrl && details.url !== 'about:blank') || popups.size >= 16) {
+      return { action: 'deny' };
+    }
+    return {
+      action: 'allow',
+      overrideBrowserWindowOptions: {
+        parent: win,
+        modal: false,
+        show: false,
+        frame: true,
+        autoHideMenuBar: true,
+        width: 620,
+        height: 760,
+        webPreferences: network!.webPreferences(space!)
+      },
+      createWindow(options) {
+        const popup = new BrowserWindow(options);
+        const guest = popup.webContents;
+        const info = { ready: false };
+        popups.set(popup, info);
+        popup.setMenu(null);
+        popup.once('closed', () => popups.delete(popup));
+        void network!.preparePopup(guest, space!, requestLink && (link => {
+          if (!popup.isDestroyed() && (!webURL(guest.getURL()) || isClaudeSite(guest.getURL()))) popup.destroy();
+          requestLink(link);
+        })).then(failure => {
+          if (popup.isDestroyed()) return;
+          if (failure) { popup.destroy(); return; }
+          info.ready = true;
+          if (win && !win.isDestroyed() && win.isVisible()) popup.show();
+        });
+        return guest;
+      }
+    };
   });
 
   const prepared = await network.prepare(view.webContents, space, emptyPage, requestLink);
@@ -200,6 +236,10 @@ async function shutdown(): Promise<void> {
   try {
     await network?.flushStorage();
   } catch { /* best-effort flush */ }
+  for (const popup of [...popups.keys()]) {
+    if (!popup.isDestroyed()) popup.destroy();
+  }
+  popups.clear();
   for (const id of [...tabs.keys()]) closeTab(id);
   network?.close();
   if (win && !win.isDestroyed()) win.destroy();
@@ -264,9 +304,15 @@ async function start(): Promise<void> {
         win.showInactive();
       }
       win.moveTop();
+      for (const [popup, info] of popups) {
+        if (!popup.isDestroyed() && info.ready && !popup.isVisible()) popup.showInactive();
+      }
       publishState();
     } else if (msg.type === 'hide') {
       if (win.isVisible()) win.hide();
+      for (const popup of popups.keys()) {
+        if (!popup.isDestroyed() && popup.isVisible()) popup.hide();
+      }
       void network?.flushStorage().catch(() => {});
       publishState();
     } else if (msg.type === 'set-bounds') {
