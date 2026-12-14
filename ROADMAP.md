@@ -1,5 +1,40 @@
 # Windows 同桌面双空间路线图
 
+## Windows 独立账号浏览器实例（第一阶段：最小双实例原型）
+
+2026-12-14，在保留 0.9.1 正式主程序与资料格式不变的前提下，参考 Ant Browser 的独立实例管理方式，完成最小可运行双实例原型，验证「每账号独立浏览器主进程 + 独立 `userData` 资料根目录 + 同窗口切换贴合 + 单实例崩溃隔离与恢复」在 Windows + Electron 45.4.1 上的工程可行性。
+
+- **原型模块**：[protocol.ts](browser/instances/protocol.ts)（Node 原生 IPC 协议，不开网络端口）、[manager.ts](browser/instances/manager.ts)（实例目录校验、生命周期状态机、几何贴合与崩溃隔离）、[worker-main.ts](browser/instances/worker-main.ts)（每账号独立 Electron 主进程、独立 `userData`/`sessionData`、复用现有 `AccountNetwork`）、[host-main.ts](browser/instances/host-main.ts)（同窗口协调壳，无边框贴合切换与崩溃恢复界面）。
+- **验证入口**：单测 [instances-manager.test.mjs](browser/tests/instances-manager.test.mjs)（已纳入 `npm test`，共 113 通过、1 按平台跳过、0 失败）；真实多进程端到端验收入口 `node browser/tests/check-dual-instance-prototype.mjs`（支持 `--electron=<path>` 复用已编译实验内核）。
+
+### 第一阶段实测结果（官方与实验双内核）
+
+使用独立临时资料根目录、回环 CONNECT 代理与合成 HTTPS 页面，分别在官方 Electron 45.4.1 与本机已编译实验内核（SHA-256 `F15D5D4767C1F59904CE67003A7797342F6854F9194751A4607A4F1D944A934A`）完成端到端验收：
+
+| 指标 / 验收项 | 官方 Electron 45.4.1 | 实验 Electron 45.4.1 |
+| --- | ---: | ---: |
+| 进程隔离（Host / A 初次 / B / A 恢复 PID） | 4 个独立 OS 主进程 | 4 个独立 OS 主进程 |
+| 资料根目录隔离（`instances/A` vs `instances/B`） | 各自仅含本账号 `Partitions` | 各自仅含本账号 `Partitions` |
+| 复用现有环境差异（A `en-US/Los_Angeles/CH=3` vs B `ja-JP/Tokyo/CH=0`） | 通过 | 通过 |
+| 同窗口移动/缩放贴合 & 热切保留内存 DOM | 通过（B→A 0.8 ms / A→B 0.9 ms） | 通过（B→A 2.2 ms / A→B 1.2 ms） |
+| 强杀 A 主进程（`SIGKILL`）故障隔离 | Host 与 B 主/渲染 PID、内存 `<input>`、Cookie/LS 100% 完好 | 同左 |
+| 独立重启恢复 A（新主进程 PID + 恢复持久 Cookie/LS） | 通过（210.5 ms） | 通过（275.9 ms） |
+| 退出清理（无孤儿进程残留） | 通过 | 通过 |
+| Host 启动 / A 冷启 / B 冷启耗时 | 230.0 / 339.6 / 374.8 ms | 2678.9 / 524.9 / 328.8 ms |
+| 内存开销（Host 含子树 12 进程 / A 4 进程 / B 4 进程） | 1084.3 MB（A 384.0 / B 407.6 / 壳约 292.7） | 1504.4 MB（A 541.6 / B 567.3 / 壳约 395.5） |
+
+- **排障记录**：首次运行中发现 `worker` 在切换隐藏后未刷盘且合成 Cookie 缺少 `Max-Age` 时，强杀后无法恢复刚写入的数据；已在 `worker-main.ts` 退入后台（`hide`）时触发 `network.flushStorage()` 并在合成页使用持久 Cookie，随后双内核复测通过。
+- **隔离边界（严格区分）**：
+  - **已证实（实例隔离）**：每账号独立浏览器主进程、独立 GPU/网络/渲染进程树、独立 `userData` 资料根目录、独立生命周期与单实例崩溃故障隔离。
+  - **未具备（系统隔离与物理设备特征）**：Host 与各实例仍运行于同一 Windows 登录用户、同一桌面会话与同一物理设备，共享 OS 内核、硬件/显卡与系统级权限边界；本原型不伪造物理设备身份，也不改变 Windows 用户/ACL/WFP。
+- **未验证项**：多标签页与弹窗（`setWindowOpenHandler`）在独立实例内的完整交互、共享邮箱独立实例及 Claude 登录链接跨进程路由、高 DPI 多显示器跨屏拖动与原生 Win32 Owner Z-order 细节、以及正式安装版/便携版打包与真实站点登录。
+
+### 第二阶段主程序重构与迁移方案（待用户确认）
+
+1. **架构演进**：将现行 `main.ts` 拆分为薄协调壳（Host Shell：管理 `settings.json`、顶部栏/环境卡/设置界面、实例生命周期、更新与菜单）+ 每账号独立浏览器实例（`instances/<accountId>`）+ 独立共享邮箱实例（`instances/mailbox-<mailboxId>`）；通过主壳向实例下发账号环境与标签命令，Claude 链接移交经 Host Shell 仲裁路由至目标账号实例。
+2. **资料目录与无损迁移**：保留原有 `.browser-local/settings.json` 与 `.browser-local/window-state.json` 格式；新增 `.browser-local/instances/<accountId>/` 存放独立实例 `userData`；首次升级时按账号将旧 `.browser-local/electron/Partitions/account-<id>` 以复制校验方式迁入对应实例目录（原 `.browser-local/electron/` 保留作只读回滚备份，不原地删除）。
+3. **内存与体验控制**：支持按需懒启动（仅启动用户打开的账号实例）与空闲后台实例可选休眠/手动停止，以控制多主进程内存开销（每活跃实例约 380–570 MB）。
+
 ## Windows 同窗账号进程边界
 
 范围为会话归属保护、当前已加载账号标签的进程和配置对照、系统隔离可行性评估。沿用原环境卡，不改变 Windows 或资料格式。主进程只传比较结论，不传 PID。
