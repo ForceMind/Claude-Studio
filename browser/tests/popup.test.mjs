@@ -14,13 +14,14 @@ const { outputFiles } = await build({
 const loadNetwork = new Function('require', 'module', outputFiles[0].text);
 const profile = { language: 'en-US', zone: 'America/Los_Angeles', mail: '' };
 
-function makeNetwork({ native = false } = {}) {
+function makeNetwork({ native = false, collide = false } = {}) {
   const sessions = new Map();
   const electron = {
     app: { getPreferredSystemLanguages: () => ['en-US'] },
     session: {
       defaultSession: native ? { setRestrictHighEntropyUserAgentHints() {} } : undefined,
       fromPartition(partition, options) {
+        if (collide && sessions.size) return sessions.values().next().value;
         const state = {
           options,
           nativeUpdates: [],
@@ -136,6 +137,18 @@ test('同代理会话分别处理字体访问，只授予目标主框架并在�
   verify(next.session, current, false);
 });
 
+test('跨分区意外返回同一会话时禁止配置或清除原账号数据', async () => {
+  const { network } = makeNetwork({ collide: true });
+  const a = await network.connect('A', 42873, profile);
+  const headers = a.session.headers;
+  a.session.clearData = () => assert.fail('must not clear A');
+  await assert.rejects(network.connect('B', 42873, profile), /归属冲突/);
+  await assert.rejects(network.clearAccountData('B', profile), /归属冲突/);
+  await assert.rejects(network.connect('mailbox:shared', 42873, profile), /归属冲突/);
+  assert.equal(a.session.headers, headers);
+  assert.equal(network.canReuse('A', a), true);
+});
+
 function navigation(session, details) {
   return new Promise(resolve => session.request({resourceType: 'mainFrame', ...details}, resolve));
 }
@@ -187,6 +200,9 @@ test('账号不匹配、代理失效及重新连接后的旧弹窗都保持拦�
   const b = await network.connect('B', 42874, profile);
   const popup = makeContents(11, a.session, async () => {});
   const wrong = makeContents(12, b.session, () => assert.fail('Wrong session should remain unconfigured'));
+  const wrongTab = makeContents(15, b.session, () => assert.fail('must not prepare wrong tab'));
+  assert.equal(await network.prepare(wrongTab, a, 'synthetic-empty.html'), false);
+  assert.equal(wrongTab.stopped, true);
   assert.equal(await network.preparePopup(wrong, a), '账号会话不匹配');
   assert.equal(wrong.stopped, true);
   assert.deepEqual(await navigation(b.session, { webContentsId: wrong.id }), { cancel: true });

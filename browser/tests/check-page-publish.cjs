@@ -129,6 +129,8 @@ async function runElectron() {
     for (let i = 0; i < 150; i++) {
       card = await contents.executeJavaScript(`window.claudeBrowser.read().then(s => ({
         id:s.account, state:s.environment?.page.state, rows:document.querySelectorAll('.environment-comparison tbody tr').length,
+        renderers:s.environment?.renderers,
+        observed:document.querySelector('[data-renderers]')?.dataset.renderers,
         verdict:document.querySelector('.environment-verdict')?.textContent,
         name:document.querySelector('.environment-font-access h3')?.textContent
       }))`);
@@ -137,6 +139,8 @@ async function runElectron() {
     }
     assert.equal(card.id, id);
     assert.equal(card.rows, 4);
+    assert.equal(card.renderers, 'separate');
+    assert.equal(card.observed, 'separate');
     assert.equal(card.state, 'checked');
     assert.match(card.verdict, /已保存已应用读数不全/);
     assert.ok(card.name.includes(id === 'A' ? '账户 A' : 'Menu fixture'));

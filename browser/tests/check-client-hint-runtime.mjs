@@ -260,6 +260,9 @@ try {
     assert.equal(code, 0, 'Electron launch ' + round);
     const evidence = output.split(/\r?\n/).find(line => line.startsWith('LAB-EVIDENCE '));
     assert.ok(evidence, 'the renderer must return sanitized evidence');
+    const processes = output.split(/\r?\n/).find(line => line.startsWith('LAB-PROCESS '));
+    assert.ok(processes, 'missing concurrent renderer comparison');
+    console.log(processes);
     const connections = proxyCount - before;
     assert.ok(connections >= 2, 'both sessions must reach the same fixture proxy');
     assert.deepEqual([...requestedHosts].sort(), [originHost, crossHost].sort(), 'the server must see both fixture hosts');

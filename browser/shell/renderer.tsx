@@ -5,7 +5,7 @@ import {
   languageOptions, timeZoneOptions, zoneWithCity, mailboxOptions, preferenceGroups,
   chineseLanguage, chineseZone, chineseMailbox, checkLocalFontsOrigin, effectiveMailbox
 } from '../preferences.mjs';
-import { compareEnvironment, environmentWidth, home, profileName, webURL } from './model';
+import { compareEnvironment, environmentWidth, home, profileName, sameAccountEnvironment, webURL } from './model';
 import type { Account, AccountEnvironment, Bridge, Command, Profile, ShellState } from './model';
 import { visibleTabs } from './tab-layout';
 import './renderer.css';
@@ -426,6 +426,14 @@ function EnvironmentCard({ state, environment, send }: {
     page.state === 'checking' ? '检测中…' : page.state === 'failed' ? '读取失败，可刷新重试' : '待检测';
   const fontStatus = page.state === 'checked' ? page.reading.localFonts : page.state === 'unavailable' ? 'idle' : page.state;
   const { matches, verdict } = compareEnvironment(profile, environment);
+  const sameSettings = Object.entries(state.settings.profiles).filter(([id, other]) =>
+    id !== state.account && sameAccountEnvironment(profile, other)).length;
+  const rendererText = {
+    pending: '待对照 · 请在两个账号中分别打开网页并等待加载完成',
+    separate: '已加载的账号标签与其他账号使用不同的主框架渲染进程',
+    overlap: '检测到与其他账号共用主框架渲染进程',
+    mailbox: '当前为共享邮箱，不参与账号进程对照'
+  }[environment.renderers];
   const rows = [
     ['网页语言', (profile.language === 'system' ? '系统 · ' : '') + configured.language, reading?.language],
     ['网页时区', (profile.zone === 'system' ? '系统 · ' : '') + zoneWithCity(configured.zone),
@@ -517,7 +525,12 @@ function EnvironmentCard({ state, environment, send }: {
       </div>
       <div>
         <dt>设备</dt>
-        <dd>所有账号共用本机设备和浏览器内核</dd>
+        <dd>各账号共用电脑和浏览器主进程
+          <small data-renderers={environment.renderers}>{rendererText}</small>
+          {!mailbox && Object.keys(state.settings.profiles).length > 1 && <small>
+            {sameSettings ? `另有 ${sameSettings} 个账号的四项环境设置完全相同` : '四项环境设置与其他账号至少有一项不同'}
+          </small>}
+        </dd>
       </div>
       <div>
         <dt>当前邮箱</dt>

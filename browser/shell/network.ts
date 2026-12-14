@@ -26,7 +26,20 @@ function restrictClientHints(id: Account, profile?: Profile): boolean {
   return !isMailboxSpace(id) && profile?.fingerprint?.limitClientHints === true;
 }
 
+// Claims persist for the lifetime of the Electron session, including reconnects and cleanup.
+const sessionOwners = new WeakMap<Session, Account>();
+
 export function openAccountSession(id: Account, profile?: Profile): AccountSession {
+  const current = resolvePartition(id, profile);
+  const owner = sessionOwners.get(current);
+  if (current === session.defaultSession || (owner !== undefined && owner !== id)) {
+    throw new Error('账号会话归属冲突，已阻止使用该会话。');
+  }
+  sessionOwners.set(current, id);
+  return current;
+}
+
+function resolvePartition(id: Account, profile?: Profile): AccountSession {
   const partition = partitionForSpace(id);
   const candidate = session.defaultSession as AccountSession | undefined;
   if (typeof candidate?.setRestrictHighEntropyUserAgentHints !== 'function') {
@@ -193,6 +206,10 @@ export class AccountNetwork {
   }
 
   prepare(contents: WebContents, space: Space, bootstrap: string, requestLink?: LinkRequest): Promise<boolean> {
+    if (contents.session !== space.session) {
+      contents.stop();
+      return Promise.resolve(false);
+    }
     const ready = this.applyEnvironment(contents, space, bootstrap).then(failure => !failure);
     this.registerFrame(contents, space, ready, requestLink);
     return ready;

@@ -4,7 +4,18 @@ import {
   configuredPageEnvironment, decodePageEnvironment, ExitChecks, exitURL, probeExit
 } from '../shell/environment.ts';
 
-import { compareEnvironment } from '../shell/model.ts';
+import { compareEnvironment, compareRenderers } from '../shell/model.ts';
+
+test('进程对照覆盖后台多标签，不把同账号复用或读数缺失当作跨账号隔离证据', () => {
+  const compare = frames => compareRenderers('A', frames);
+  assert.equal(compare([]), 'pending');
+  assert.equal(compare([['A', 1], ['A', 1]]), 'pending');
+  assert.equal(compare([['A', 1], ['B', 0]]), 'pending');
+  assert.equal(compare([['A', 1], ['B', 2], ['C', -1]]), 'pending');
+  assert.equal(compare([['A', 1], ['A', 1], ['B', 2]]), 'separate');
+  assert.equal(compare([['B', 2], ['A', 1], ['A', 2]]), 'overlap');
+  assert.equal(compare([['A', 1], ['B', 2], ['C', 1]]), 'overlap');
+});
 
 test('四项均可验证才显示网页一致，部分权限、共享邮箱和未应用不能通过', () => {
   const configured = { language: 'en-US', zone: 'America/Los_Angeles' };

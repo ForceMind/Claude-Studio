@@ -53,7 +53,23 @@ export type PageCheck =
   | { state: 'idle' | 'mailbox' | 'unavailable' | 'checking' }
   | { state: 'failed'; checkedAt: number }
   | { state: 'checked'; reading: PageReading; checkedAt: number };
+export type RendererComparison = 'pending' | 'separate' | 'overlap' | 'mailbox';
+
+export function compareRenderers(current: Account, frames: Iterable<readonly [Account, number]>): RendererComparison {
+  const own = new Set<number>();
+  const others = new Set<number>();
+  let missing = false;
+  for (const [id, pid] of frames) {
+    if (!Number.isSafeInteger(pid) || pid <= 0) { missing = true; continue; }
+    const local = id === current;
+    if ((local ? others : own).has(pid)) return 'overlap';
+    (local ? own : others).add(pid);
+  }
+  return !missing && own.size && others.size ? 'separate' : 'pending';
+}
+
 export type AccountEnvironment = {
+  renderers: RendererComparison;
   configured: PageEnvironment;
   application: 'pending' | 'failed' | 'applied' | 'mailbox';
   clientHintsScope?: 'page' | 'native';

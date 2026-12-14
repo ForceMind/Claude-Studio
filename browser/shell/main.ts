@@ -8,7 +8,7 @@ import { addMailbox, addProfile, checkPort, checkProfile, loadSettings, moveProf
 import { effectiveMailbox } from '../preferences.mjs';
 import { detectWindowsProxyPort } from './proxy-detection';
 import { AccountNetwork, securePreferences } from './network';
-import { address, environmentWidth, home, linkedTabMode, maxTabs, profileName, restorableURL, sameAccountEnvironment, webURL } from './model';
+import { address, compareRenderers, environmentWidth, home, linkedTabMode, maxTabs, profileName, restorableURL, sameAccountEnvironment, webURL } from './model';
 import { configuredPageEnvironment, decodePageEnvironment } from './environment';
 import { isClaudeSite, mailboxSpaceKey, restorableHandoffURL, transferableClaudeURL } from './mailbox-route';
 import type { Account, Command, Destination, Mailbox, Page, PageCheck, Profile, Saved, Settings, SettingsPanelKind, ShellState, Tab } from './model';
@@ -123,6 +123,20 @@ function readyPageOrigin(entry: LiveTab | undefined): string | undefined {
   return webURL(contents.getURL())?.origin;
 }
 
+// Only compare live top-level account tabs. A shared mailbox deliberately has another owner.
+function* accountFrames(): Generator<[Account, number]> {
+  for (const [id, entry] of live) {
+    if (entry.mailboxId || closedPages.has(id) || !entry.requested) continue;
+    let pid = 0;
+    const contents = entry.view.webContents;
+    try {
+      if (!pending.has(id) && readyPageOrigin(entry) && !contents.isCrashed() &&
+          contents.session === entry.space.session) pid = contents.getOSProcessId();
+    } catch { /* A renderer may exit between the readiness check and the PID read. */ }
+    yield [entry.account, pid];
+  }
+}
+
 function activeEnvironment(): ShellState['environment'] {
   if (!environmentVisible()) return;
   const entry = live.get(workspace().active);
@@ -141,6 +155,8 @@ function activeEnvironment(): ShellState['environment'] {
       settings.profiles[account], app.getPreferredSystemLanguages(), Intl.DateTimeFormat().resolvedOptions().timeZone
     ),
     page, pageOrigin, application,
+    renderers: application === 'mailbox' ? 'mailbox' :
+      application === 'applied' && pageOrigin ? compareRenderers(account, accountFrames()) : 'pending',
     clientHintsScope: application !== 'applied' ? undefined :
       typeof entry?.space.session.setRestrictHighEntropyUserAgentHints === 'function' ? 'native' : 'page',
     versions: { electron: process.versions.electron, chromium: process.versions.chrome },
@@ -629,9 +645,10 @@ function mount(owner: Account, tab: Tab): Promise<LiveTab | undefined> {
       return;
     }
     return entry;
-  }).catch(() => {
+  }).catch(error => {
     if (pending.get(tab.id) === task && !closing)
-      failures.set(tab.id, '无法连接本地代理。请检查端口并重试。');
+      failures.set(tab.id, error instanceof Error && error.message.startsWith('账号会话归属冲突')
+        ? '账号会话归属冲突，已阻止加载。请退出后重新打开应用。' : '无法连接本地代理。请检查端口并重试。');
     return undefined;
   }).finally(() => {
     if (pending.get(tab.id) === task) pending.delete(tab.id);

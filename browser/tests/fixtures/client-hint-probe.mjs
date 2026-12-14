@@ -510,6 +510,32 @@ async function run() {
     const restrictedProfile = config.profiles[round === 1 ? 'B' : 'A'];
     await mount(mailbox, restrictedProfile);
     await verifyStorage(mailbox);
+    // Same origin, concurrent top-level documents. Compare renderers, never log OS identifiers.
+    const secondA = new WebContentsView({ webPreferences: network.webPreferences(tabs.get('A').space) });
+    win.contentView.addChildView(secondA);
+    const extra = secondA.webContents;
+    try {
+      assert.ok(await network.prepare(extra, tabs.get('A').space, path.join(shellRoot, 'profile-empty.html')));
+      await extra.loadURL(origin + '/page');
+      const [a, b, mail] = ['A', 'B', mailbox].map(id => tabs.get(id).view.webContents);
+      assert.equal(a.session, extra.session);
+      assert.equal(new Set([a.session, b.session, mail.session]).size, 3);
+      const pid = contents => {
+        assert.equal(new URL(contents.getURL()).origin, origin);
+        const value = contents.getOSProcessId();
+        assert.ok(value > 0 && value !== process.pid);
+        return value;
+      };
+      const own = new Set([pid(a), pid(extra)]);
+      assert.ok(!own.has(pid(b)) && !own.has(pid(mail)) && pid(b) !== pid(mail));
+      const metrics = app.getAppMetrics();
+      assert.equal(metrics.filter(item => item.type === 'Browser' && item.pid === process.pid).length, 1);
+      console.log('LAB-PROCESS ' + JSON.stringify({ round, tabs: 4, sessions: 3, browser: 1,
+        renderers: own.size + 2, overlap: false, gpuProcesses: metrics.filter(item => item.type === 'GPU').length }));
+    } finally {
+      win.contentView.removeChildView(secondA);
+      extra.close();
+    }
     for (const id of ['A', 'B']) {
       const stored = await tabs.get(id).view.webContents.executeJavaScript('(' + storageEvidence + ')(' + JSON.stringify(id) + ', false)');
       assert.deepEqual(stored, [id, id, id]);
