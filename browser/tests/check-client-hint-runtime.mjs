@@ -101,6 +101,9 @@ function serve(req, res) {
     res.writeHead(405).end();
   } else if (path === '/echo') {
     res.writeHead(200, { ...headers, 'Content-Type': 'application/json' }).end(evidence());
+  } else if (path === '/shared.js') {
+    res.writeHead(200, { ...headers, 'Content-Type': 'text/javascript' });
+    res.end(readScript + '\n' + 'self.onconnect = ({ ports }) => firstRead.then(result => ports[0].postMessage(result));');
   } else if (path === '/worker.js') {
     res.writeHead(200, { ...headers, 'Content-Type': 'text/javascript' });
     res.end(readScript + '\n' + 'hintEvidence().then(result => postMessage({ request: ' + evidence() +

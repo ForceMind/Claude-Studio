@@ -4,6 +4,24 @@ import {
   configuredPageEnvironment, decodePageEnvironment, ExitChecks, exitURL, probeExit
 } from '../shell/environment.ts';
 
+import { compareEnvironment } from '../shell/model.ts';
+
+test('四项均可验证才显示网页一致，部分权限、共享邮箱和未应用不能通过', () => {
+  const configured = { language: 'en-US', zone: 'America/Los_Angeles' };
+  const pageOrigin = 'https://fonts.example.test';
+  const profile = { ...configured, fingerprint: { version: 1, localFontsOrigin: pageOrigin, limitClientHints: true } };
+  const compare = (overrides = {}, application = 'applied', origin = pageOrigin) =>
+    compareEnvironment(profile, { configured, pageOrigin: origin, application, page: { state: 'checked',
+      reading: { ...configured, localFonts: 'granted', clientHints: 'limited', ...overrides } } });
+  assert.equal(compare().verdict, '网页一致');
+  assert.equal(compare({ localFonts: 'denied' }, 'applied', 'https://other.example.test').verdict, '网页一致');
+  assert.equal(compare({ zone: 'UTC', language: 'fr-FR', localFonts: 'denied', clientHints: 'available' }).matches.filter(Boolean).length, 0);
+  assert.equal(compare({ localFonts: 'prompt' }).verdict, '读数不全');
+  assert.equal(compare({ localFonts: 'denied' }).verdict, '存在差异');
+  assert.equal(compare({ clientHints: undefined }).verdict, '读数不全');
+  for (const state of ['mailbox', 'failed', 'pending']) assert.equal(compare({}, state).verdict, '未检测');
+});
+
 const port = 42873;
 const expectedProxy = 'PROXY 127.0.0.1:' + port;
 

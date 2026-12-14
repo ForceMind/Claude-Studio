@@ -275,6 +275,48 @@ function summarize(row) {
   return summary;
 }
 
+// Each account and the mailbox use identical keys on the same loopback origin.
+async function storageEvidence(owner, seed) {
+  const key = 'partition-test';
+  const cache = await caches.open(key);
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open(key, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('markers');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    const before = await new Promise((resolve, reject) => {
+      const tx = db.transaction('markers', 'readwrite');
+      const store = tx.objectStore('markers');
+      const get = store.get(key);
+      if (seed) store.put(owner, key);
+      tx.oncomplete = () => resolve(get.result ?? null);
+      tx.onabort = () => reject(tx.error);
+    });
+    const cached = await cache.match('/partition-test');
+    const values = [localStorage.getItem(key), before, cached ? await cached.text() : null];
+    if (seed) {
+      localStorage.setItem(key, owner);
+      await cache.put('/partition-test', new Response(owner));
+    }
+    return values;
+  } finally { db.close(); }
+}
+
+function sharedEvidence() {
+  return new Promise((resolve, reject) => {
+    const worker = new SharedWorker('/shared.js', 'account-environment');
+    const timer = setTimeout(() => reject(new Error('SharedWorker timed out')), 5000);
+    worker.onerror = () => reject(new Error('SharedWorker failed'));
+    worker.port.onmessage = ({ data }) => {
+      clearTimeout(timer);
+      worker.port.close();
+      resolve(data);
+    };
+  });
+}
+
 async function run() {
   await app.whenReady();
   const config = await loadSettings(root);
@@ -355,6 +397,15 @@ async function run() {
     await mount('A');
     await mount('B');
     assert.notEqual(tabs.get('A').space.session, tabs.get('B').space.session);
+    async function verifyStorage(id) {
+      const contents = tabs.get(id).view.webContents;
+      const read = seed => contents.executeJavaScript('(' + storageEvidence + ')(' + JSON.stringify(id) + ',' + seed + ')');
+      const expected = [id, id, id];
+      assert.deepEqual(await read(round === 1), round === 1 ? [null, null, null] : expected, id + ' persisted stores');
+      assert.deepEqual(await read(false), expected, id + ' own stores');
+    }
+    for (const id of ['A', 'B']) await verifyStorage(id);
+    const sharedWorkers = {};
     const results = [];
     async function capture(id, extra = false) {
       const { view, space } = tabs.get(id);
@@ -382,6 +433,17 @@ async function run() {
         await contents.loadURL(origin + '/page');
         row.frame = await contents.executeJavaScript(readers.frame);
         row.worker = await contents.executeJavaScript(readers.worker);
+        const shared = await contents.executeJavaScript('(' + sharedEvidence + ')()');
+        assert.ok(shared.api);
+        assert.deepEqual(shared.basic, ['brands', 'mobile', 'platform']);
+        sharedWorkers[id] = shared.js.length;
+        if (nativePrivacy || row.mode === 'standard') {
+          assert.deepEqual(shared.js, expectedDetails(row.mode), id + ' SharedWorker');
+          assert.deepEqual(shared.jsPresent, expectedDetails(row.mode), id + ' SharedWorker keys');
+        }
+        assert.equal(page.result.language, space.profile.language);
+        assert.equal(page.result.zone, space.profile.zone);
+        assert.equal(page.request.language.split(',')[0], space.profile.language);
         row.popup = await readPopup(contents, space);
         row.crossDenied = await contents.executeJavaScript(
           '(' + readCrossFrame + ')(' + JSON.stringify(crossOrigin) + ', false)');
@@ -447,10 +509,16 @@ async function run() {
     verifyScriptScope(results);
     const restrictedProfile = config.profiles[round === 1 ? 'B' : 'A'];
     await mount(mailbox, restrictedProfile);
+    await verifyStorage(mailbox);
+    for (const id of ['A', 'B']) {
+      const stored = await tabs.get(id).view.webContents.executeJavaScript('(' + storageEvidence + ')(' + JSON.stringify(id) + ', false)');
+      assert.deepEqual(stored, [id, id, id]);
+    }
     const mailboxEgress = await readEgress(tabs.get(mailbox).view.webContents);
     verifyEgress(mailboxEgress, detailed);
     console.log('LAB-EVIDENCE ' + JSON.stringify({
       electron: process.versions.electron, chromium: process.versions.chrome, round, results: results.map(summarize),
+      sharedWorkers, storage: 'localStorage/indexedDB/cache isolated',
       mailboxEgress: [mailboxEgress.request.fields.length, mailboxEgress.result.http.fields.length],
       ...(nativePrivacy ? { headlessWorkers, liveUpdates } : {}),
       ...(servicePreload ? { workerPreloadMessages: Object.fromEntries(

@@ -63,6 +63,25 @@ export type AccountEnvironment = {
   status: ShellState['status'];
   exit: ExitState;
 };
+export function compareEnvironment(profile: Profile, env: AccountEnvironment) {
+  const reading = env.page.state === 'checked' && env.application === 'applied' ? env.page.reading : undefined;
+  const permission = accountEnvironment(profile);
+  const zone = (value: string) => new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone;
+  const allowFonts = !!permission.localFontsOrigin && permission.localFontsOrigin === env.pageOrigin;
+  const matches = [
+    reading ? reading.language === env.configured.language : undefined,
+    reading ? zone(reading.zone) === zone(env.configured.zone) : undefined,
+    reading && env.pageOrigin && ['granted', 'denied'].includes(reading.localFonts)
+      ? (reading.localFonts === 'granted') === allowFonts : undefined,
+    reading?.clientHints === 'available' || reading?.clientHints === 'limited'
+      ? (reading.clientHints === 'limited') === permission.limitClientHints : undefined
+  ];
+  const verdict = matches.includes(false) ? '存在差异' : matches.every(Boolean) ? '网页一致' :
+    reading ? '读数不全' : env.page.state === 'failed' ? '读取失败' :
+    env.page.state === 'checking' ? '检测中' : '未检测';
+  return { matches, verdict };
+}
+
 export type ShellState = {
   account: Account; tabs: (Tab & Page)[]; active: string; canRestore: boolean; settings: Settings;
   status: 'unset' | 'connecting' | 'offline' | 'online';

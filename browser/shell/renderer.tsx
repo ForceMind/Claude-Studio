@@ -5,7 +5,7 @@ import {
   languageOptions, timeZoneOptions, zoneWithCity, mailboxOptions, preferenceGroups,
   chineseLanguage, chineseZone, chineseMailbox, checkLocalFontsOrigin, effectiveMailbox
 } from '../preferences.mjs';
-import { environmentWidth, home, profileName, webURL } from './model';
+import { compareEnvironment, environmentWidth, home, profileName, webURL } from './model';
 import type { Account, AccountEnvironment, Bridge, Command, Profile, ShellState } from './model';
 import { visibleTabs } from './tab-layout';
 import './renderer.css';
@@ -117,6 +117,11 @@ function SettingsPanel({ state, send }: {
   const [saveError, setSaveError] = useState('');
   const fontInput = useRef<HTMLInputElement>(null);
   const busy = saving || managing || detecting;
+  let originError = fontError;
+  if (form.fontAccess === 'site') {
+    try { checkLocalFontsOrigin(form.localFontsOrigin.trim()); }
+    catch { originError = '请填写完整的 HTTPS 来源，不含路径或参数。'; }
+  }
   const dirty = port !== (state.settings.port?.toString() ?? '') ||
     form.name !== stored.name || form.language !== stored.language || form.zone !== stored.zone ||
     form.mail !== stored.mail || form.fontAccess !== stored.fontAccess || form.limitClientHints !== stored.limitClientHints ||
@@ -241,19 +246,16 @@ function SettingsPanel({ state, send }: {
       <input autoFocus={adding} required maxLength={40} value={form.name} placeholder="例如：个人、工作"
         disabled={busy} onChange={e => setForm({ ...form, name: e.target.value })}/>
     </label>
-    <div className="field-pair">
+    <fieldset className="font-access-settings" disabled={busy}>
+      <legend>账号环境 · {form.name.trim() || '新账号'}</legend>
+      <div className="field-pair">
       <PreferenceField key={id + '-language'} label="网页语言" presets={languageOptions}
         discouraged={chineseLanguage} value={form.language} change={language => setForm({ ...form, language })}
         customLabel="自定义语言代码" placeholder="例如 en-CA" disabled={busy}/>
       <PreferenceField key={id + '-zone'} label="时区" presets={zones} discouraged={chineseZone}
         value={form.zone} change={zone => setForm({ ...form, zone })}
         customLabel="自定义 IANA 时区" placeholder="例如 America/Toronto" disabled={busy}/>
-    </div>
-    <p className="hint">时区选项显示当前 UTC 偏移，网页按当地规则切换夏令时。</p>
-    <fieldset className="font-access-settings" disabled={busy}>
-      <legend>本机字体访问</legend>
-      <div className="font-access-fields">
-        <label>网页权限
+        <label>本机字体访问
           <select value={form.fontAccess} onChange={event => {
             setForm({ ...form, fontAccess: event.target.value });
             setFontError('');
@@ -262,23 +264,7 @@ function SettingsPanel({ state, send }: {
             <option value="site">只允许指定网站</option>
           </select>
         </label>
-        {form.fontAccess === 'site' && <label>允许的网站
-          <input ref={fontInput} inputMode="url" spellCheck={false} autoComplete="off"
-            placeholder="https://docs.example.org" value={form.localFontsOrigin}
-            aria-invalid={Boolean(fontError)} aria-describedby={fontError ? 'font-origin-error' : 'font-access-hint'}
-            onChange={event => {
-              setForm({ ...form, localFontsOrigin: event.target.value });
-              setFontError('');
-            }}/>
-          {fontError && <span id="font-origin-error" className="settings-error" role="alert">{fontError}</span>}
-        </label>}
-      </div>
-      <p id="font-access-hint" className="hint">仅应用于该网站的顶层页面。新账号默认阻止。</p>
-    </fieldset>
-    <fieldset className="font-access-settings" disabled={busy}>
-      <legend>详细浏览器信息</legend>
-      <div className="font-access-fields">
-        <label>网页脚本读取
+        <label>详细浏览器信息
           <select value={form.limitClientHints ? 'limited' : 'standard'}
             onChange={event => setForm({ ...form, limitClientHints: event.target.value === 'limited' })}>
             <option value="standard">标准</option>
@@ -286,18 +272,29 @@ function SettingsPanel({ state, send }: {
           </select>
         </label>
       </div>
-      <p className="hint">限制网页脚本读取架构、位数和平台详细版本等提示。基本浏览器标识仍可读取。</p>
+        {form.fontAccess === 'site' && <label>允许的网站
+          <input ref={fontInput} inputMode="url" spellCheck={false} autoComplete="off"
+            placeholder="https://docs.example.org" value={form.localFontsOrigin}
+            aria-invalid={Boolean(originError)} aria-describedby={originError ? 'font-origin-error' : 'font-access-hint'}
+            onChange={event => {
+              setForm({ ...form, localFontsOrigin: event.target.value });
+              setFontError('');
+            }}/>
+          {originError && <span id="font-origin-error" className="settings-error" role="alert">{originError}</span>}
+        </label>}
+      <p id="font-access-hint" className="hint">字体授权仅限指定网站的顶层页面。限制详细信息时，基本浏览器标识仍可读取。</p>
+      <p className="hint">时区按当地规则切换夏令时。{!adding && '修改环境只会重新打开所选账号的网页并关闭它的弹窗。'}</p>
     </fieldset>
     <PreferenceField key={id + '-mail'} label="此账号的旧邮箱" presets={mailboxOptions} discouraged={chineseMailbox}
       value={form.mail} change={mail => setForm({ ...form, mail })} customLabel="自定义 HTTPS 邮箱主页"
       placeholder="https://" inputType="url" disabled={busy}/>
-    {!adding && <p className="hint">更改语言、时区或隐私设置会重新打开此账号的网页，并关闭它的弹窗。更改代理端口会重新连接所有账号。</p>}
+    {!adding && <p className="hint">切换编辑对象不会切换浏览空间。更改共用代理端口会重新连接所有账号。</p>}
     {saveError && <p className="settings-error" role="alert">{saveError}</p>}
     <div className="form-actions">
       <button type="button" className="secondary" disabled={busy}
         onClick={() => void manage({ type: 'settings', open: false })}>取消</button>
-      <button type="submit" className="primary" disabled={busy}>
-        {saving ? '保存中' : adding ? '添加账号' : '保存设置'}
+      <button type="submit" className="primary" disabled={busy || !!originError}>
+        {saving ? '保存中' : adding ? '添加账号' : !dirty && saveError.includes('内核尚未确认') ? '重试应用' : '保存设置'}
       </button>
     </div>
   </form>;
@@ -428,6 +425,14 @@ function EnvironmentCard({ state, environment, send }: {
   }[page.reading.clientHints ?? 'unavailable'] : page.state === 'mailbox' ? '不适用' :
     page.state === 'checking' ? '检测中…' : page.state === 'failed' ? '读取失败，可刷新重试' : '待检测';
   const fontStatus = page.state === 'checked' ? page.reading.localFonts : page.state === 'unavailable' ? 'idle' : page.state;
+  const { matches, verdict } = compareEnvironment(profile, environment);
+  const rows = [
+    ['网页语言', (profile.language === 'system' ? '系统 · ' : '') + configured.language, reading?.language],
+    ['网页时区', (profile.zone === 'system' ? '系统 · ' : '') + zoneWithCity(configured.zone),
+      reading && zoneWithCity(reading.zone)],
+    ['本机字体访问', fontOrigin ? '指定网站' : '阻止', fontPermissionText[fontStatus]],
+    ['详细浏览器信息', profile.fingerprint?.limitClientHints ? '限制' : '标准', hintsStatus]
+  ];
   const checking = exit.state === 'checking' || page.state === 'checking';
   const canReadPage = page.state === 'idle' || page.state === 'checked' || page.state === 'failed';
   const accountList = useRef<HTMLDivElement>(null);
@@ -476,50 +481,31 @@ function EnvironmentCard({ state, environment, send }: {
             <small>{exit.state === 'checked' ? '成功于' : '失败于'} {detectedTime.format(exit.checkedAt)}（本机时间）</small>}
         </dd>
       </div>
-      <div>
-        <dt>网页语言</dt>
-        <dd>
-          <span className="environment-value"><small>配置</small>{profile.language === 'system' && '跟随系统 · '}{configured.language}</span>
-          <span className="environment-value"><small>网页读数</small>{reading?.language ?? '—'}</span>
-        </dd>
-      </div>
-      <div>
-        <dt>网页时区</dt>
-        <dd>
-          <span className="environment-value"><small>配置</small>{profile.zone === 'system' && '跟随系统 · '}{zoneWithCity(configured.zone)}</span>
-          <span className="environment-value"><small>网页读数</small>{reading ? zoneWithCity(reading.zone) : '—'}</span>
-        </dd>
-      </div>
     </dl>
-    <p className="environment-source" role="status" data-state={page.state}>
-      {pageText[page.state]}
-      {'checkedAt' in page && <span> · {detectedTime.format(page.checkedAt)}（本机时间）</span>}
-    </p>
-
-    <section className="environment-font-access" aria-labelledby="environment-font-title">
-      <h3 id="environment-font-title">本机字体访问</h3>
-      <dl className="environment-fields">
-        <div>
-          <dt>已保存设置</dt>
-          <dd>{fontOrigin ? '只允许指定网站' : '阻止'}{fontOrigin && <small>{fontOrigin}</small>}</dd>
+    <section className="environment-font-access" aria-label="账号环境对照">
+      <h3>{name} 的环境</h3>
+      {mailbox ? <p>共享邮箱 · {mailbox.name}，账号网页检测不适用。</p> : <>
+        <div className="environment-verdict" role="status" data-match={verdict === '网页一致'}>
+          <span>已保存</span>
+          <span>{{ pending: '待应用', failed: '应用失败', applied: '已应用', mailbox: '不适用' }[environment.application]}</span>
+          <span>{verdict}</span>
         </div>
-        <div>
-          <dt>当前网页</dt>
-          <dd>{pageOrigin ?? (mailbox ? '共享邮箱' : '—')}</dd>
-        </div>
-        <div>
-          <dt>网页权限</dt>
-          <dd aria-live="polite"><span className="font-permission" data-state={fontStatus}>{fontPermissionText[fontStatus]}</span></dd>
-        </div>
-      </dl>
-    </section>
-
-    <section className="environment-font-access" aria-labelledby="environment-client-hints-title">
-      <h3 id="environment-client-hints-title">详细浏览器信息</h3>
-      <dl className="environment-fields">
-        <div><dt>已保存设置</dt><dd>{profile.fingerprint?.limitClientHints ? '限制网页脚本读取' : '标准'}</dd></div>
-        <div><dt>网页读数</dt><dd aria-live="polite">{hintsStatus}</dd></div>
-      </dl>
+        <table className="environment-comparison">
+          <thead><tr><th>检测项</th><th>已保存</th><th>当前网页</th></tr></thead>
+          <tbody>{rows.map(([label, saved, value], i) =>
+            <tr key={label}><th scope="row">{label}</th><td>{saved}</td>
+              <td data-match={matches[i]}>{value ?? '—'}{matches[i] === false && <small>与设置不同</small>}</td>
+            </tr>)}</tbody>
+        </table>
+        {fontOrigin && <p className="environment-source">字体授权来源 · {fontOrigin}</p>}
+        <p className="environment-source">{pageOrigin ?? '尚无网页'} · {pageText[page.state]}
+          {'checkedAt' in page && <span> · {detectedTime.format(page.checkedAt)}</span>}</p>
+        {(matches[2] === false || matches[3] === false) && <p className="environment-source">网站自身的权限策略也可能限制读取。</p>}
+        {profile.fingerprint?.limitClientHints && environment.clientHintsScope && <p className="environment-source">
+          {environment.clientHintsScope === 'native' ? '详细信息限制范围 · 原生策略及请求头' :
+            '详细信息限制范围 · 网页及请求头，未完整覆盖 Service Worker。'}
+        </p>}
+      </>}
     </section>
 
     <dl className="environment-fields">

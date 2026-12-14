@@ -948,6 +948,7 @@ async function updateSettings(id: Account, port: number, draft: Profile): Promis
   }
   if (closing) return;
   panel = null;
+  if (preferencesChanged && id === account) environmentOpen = true;
   win?.setTitle(accountLabel() + ' · Claude Browser');
   refreshMenu();
   showTab();
