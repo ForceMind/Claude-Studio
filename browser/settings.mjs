@@ -2,6 +2,7 @@ import path from 'node:path';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { checkLocalFontsOrigin } from './preferences.mjs';
+import { checkDeviceFingerprint, generateDeviceFingerprint } from './fingerprint.mjs';
 
 export const accounts = ['A', 'B'];
 export const maxProfiles = 32;
@@ -62,11 +63,13 @@ export function checkProfile(profile) {
   if (limitClientHints !== undefined && typeof limitClientHints !== 'boolean') {
     throw new Error('详细浏览器信息设置格式无效。');
   }
+  const device = fingerprint.device === undefined ? undefined : checkDeviceFingerprint(fingerprint.device);
   return {
     ...checked,
     fingerprint: {
       version: /** @type {const} */ (1), localFontsOrigin: origin === null ? null : checkLocalFontsOrigin(origin),
-      ...(limitClientHints === undefined ? {} : { limitClientHints })
+      ...(limitClientHints === undefined ? {} : { limitClientHints }),
+      ...(device === undefined ? {} : { device })
     }
   };
 }
@@ -137,6 +140,7 @@ export function addProfile(settings, draft) {
   if (Object.keys(settings.profiles).length >= maxProfiles) throw new Error('最多支持 ' + maxProfiles + ' 个账号空间。');
   const profile = checkProfile(draft);
   profile.fingerprint ??= { version: 1, localFontsOrigin: null, limitClientHints: false };
+  profile.fingerprint.device ??= generateDeviceFingerprint();
   if (!profile.name) throw new Error('请输入账号名称。');
   const id = randomUUID();
   return { id, settings: { ...settings, profiles: { ...settings.profiles, [id]: profile } } };

@@ -5,6 +5,9 @@ import {
   languageOptions, timeZoneOptions, zoneWithCity, mailboxOptions, preferenceGroups,
   chineseLanguage, chineseZone, chineseMailbox, checkLocalFontsOrigin, effectiveMailbox
 } from '../preferences.mjs';
+import {
+  generateDeviceFingerprint, resolveDeviceFingerprint, sameDeviceFingerprint, shortGpuName
+} from '../fingerprint.mjs';
 import { compareEnvironment, effectiveProxyPort, environmentWidth, home, profileName, sameAccountEnvironment, webURL } from './model';
 import type { Account, AccountEnvironment, Bridge, Command, Profile, ShellState } from './model';
 import { visibleTabs } from './tab-layout';
@@ -96,7 +99,8 @@ function accountSettingsForm(profile: Profile | undefined, id: Account) {
     proxyPort: profile?.proxyPort ? String(profile.proxyPort) : '',
     fontAccess: localFontsOrigin ? 'site' : 'blocked',
     localFontsOrigin,
-    limitClientHints: profile?.fingerprint?.limitClientHints ?? false
+    limitClientHints: profile?.fingerprint?.limitClientHints ?? false,
+    device: profile ? resolveDeviceFingerprint(id, profile) : generateDeviceFingerprint()
   };
 }
 
@@ -126,6 +130,7 @@ function SettingsPanel({ state, send }: {
   const dirty = port !== (state.settings.port?.toString() ?? '') ||
     form.name !== stored.name || form.language !== stored.language || form.zone !== stored.zone ||
     form.mail !== stored.mail || form.proxyPort !== stored.proxyPort || form.fontAccess !== stored.fontAccess || form.limitClientHints !== stored.limitClientHints ||
+    !sameDeviceFingerprint(form.device, stored.device) ||
     (form.fontAccess === 'site' && form.localFontsOrigin !== stored.localFontsOrigin);
   const profileIds = Object.keys(state.settings.profiles);
   const position = profileIds.indexOf(id);
@@ -189,7 +194,7 @@ function SettingsPanel({ state, send }: {
     const profile: Profile = {
       name: form.name.trim(), language: form.language.trim(), zone: form.zone.trim(), mail: form.mail.trim(),
       ...(trimmedProxy ? { proxyPort: Number(trimmedProxy) } : {}),
-      fingerprint: { version: 1, localFontsOrigin, limitClientHints: form.limitClientHints }
+      fingerprint: { version: 1, localFontsOrigin, limitClientHints: form.limitClientHints, device: form.device }
     };
     setSaving(true);
     try {
@@ -289,6 +294,15 @@ function SettingsPanel({ state, send }: {
             }}/>
           {originError && <span id="font-origin-error" className="settings-error" role="alert">{originError}</span>}
         </label>}
+      <div className="proxy-input-row">
+        <p className="hint" style={{ margin: 0, flex: 1 }}>
+          独立设备指纹（种子 <code>{form.device.seed.slice(0, 8)}</code>）：{shortGpuName(form.device.webglRenderer)} · {form.device.hardwareConcurrency} 核 / {form.device.deviceMemory} GB · {form.device.screenWidth}×{form.device.screenHeight} @{form.device.devicePixelRatio}x · Canvas/Audio 独立噪声
+        </p>
+        <button className="secondary" type="button" disabled={busy}
+          onClick={() => setForm({ ...form, device: generateDeviceFingerprint() })}>
+          重新生成指纹
+        </button>
+      </div>
       <p id="font-access-hint" className="hint">字体授权仅限指定网站的顶层页面。限制详细信息时，基本浏览器标识仍可读取。</p>
       <p className="hint">时区按当地规则切换夏令时。{!adding && '修改环境只会重新打开所选账号的网页并关闭它的弹窗。'}</p>
     </fieldset>
@@ -535,6 +549,23 @@ function EnvironmentCard({ state, environment, send }: {
         <dt>浏览器内核</dt>
         <dd>Chromium {versions.chromium}<small>Electron {versions.electron}</small></dd>
       </div>
+      {!mailbox && environment.deviceFingerprint && (() => {
+        const fp = environment.deviceFingerprint;
+        const otherEntries = Object.entries(state.settings.profiles).filter(([otherId]) => otherId !== state.account);
+        const sameSeedCount = otherEntries.filter(([otherId, otherProfile]) =>
+          resolveDeviceFingerprint(otherId, otherProfile).seed === fp.seed).length;
+        return <div>
+          <dt>设备指纹</dt>
+          <dd>
+            {shortGpuName(fp.webglRenderer)} · {fp.hardwareConcurrency} 核 / {fp.deviceMemory} GB
+            <small>屏幕 {fp.screenWidth}×{fp.screenHeight} @{fp.devicePixelRatio}x · 种子 {fp.seed.slice(0, 8)}</small>
+            <small>Canvas / WebGL / Audio 独立微扰已启用</small>
+            {otherEntries.length > 0 && <small>
+              {sameSeedCount ? `另有 ${sameSeedCount} 个账号使用相同设备指纹种子` : '设备指纹与其他账号独立（种子互不相同）'}
+            </small>}
+          </dd>
+        </div>;
+      })()}
       <div>
         <dt>设备</dt>
         <dd>{environment.processIsolation === 'isolated-instance'

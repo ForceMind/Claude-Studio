@@ -1,5 +1,23 @@
 # Windows 同桌面双空间路线图
 
+## Windows 0.11.0 独立账号设备指纹引擎（第一层）
+
+2026-12-15，按已更新的项目约定（[AGENTS.md](AGENTS.md)，提交 `de7f332`），在独立浏览器主进程与独立资料目录基础上落地 `0.11.0` 第一层每账号确定性设备指纹引擎（无需重编 Chromium，完全向后兼容既有 `settings.json`）：
+
+- **每账号确定性指纹档案（[fingerprint.mjs](browser/fingerprint.mjs)、[settings.mjs](browser/settings.mjs)、[model.ts](browser/shell/model.ts)）**：
+  - 每个账号支持持久化的 `fingerprint.device`（16 位十六进制 `seed`、`hardwareConcurrency`、`deviceMemory`、`screenWidth`/`screenHeight`/`devicePixelRatio`、Windows ANGLE `webglVendor`/`webglRenderer`、`canvasNoise`/`audioNoise`）。
+  - 既有账号未显式保存 `device` 时按稳定账号 ID 自动派生确定性且互不相同的设备指纹；新增账号自动生成随机种子并持久化；支持严格输入校验与零破坏迁移。
+- **CDP + 页面早期注入引擎（[network.ts](browser/shell/network.ts)）**：
+  - 在 `AccountNetwork.applyEnvironment` 中通过 CDP `Emulation.setHardwareConcurrencyOverride` 与 `Page.addScriptToEvaluateOnNewDocument` 在页面任何脚本执行前注入（覆盖主文档、子 iframe 与原生弹窗），并保留 `Function.prototype.toString` 的 `[native code]` 表现。
+  - Canvas 2D（`toDataURL`/`toBlob`/`getImageData`）与 AudioBuffer（`getChannelData`）基于账号稳定种子施加轻量确定性微扰，保证同一账号多次读取一致、不同账号结果互异。
+- **设置与环境卡 UI（[main.ts](browser/shell/main.ts)、[renderer.tsx](browser/shell/renderer.tsx)）**：
+  - 账户设置面板展示当前账号的设备指纹摘要并提供「重新生成指纹」按钮（保存后仅重启对应账号实例）。
+  - 右侧「账户环境」卡片新增「设备指纹」栏目，展示显卡、CPU/内存、屏幕、种子摘要及跨账号指纹种子独立性对照。
+- **双内核实测结果**：
+  - `npm.cmd run typecheck` 通过；`npm.cmd test` 118 通过、1 按平台跳过、0 失败（含 [fingerprint.test.mjs](browser/tests/fingerprint.test.mjs)）。
+  - [check-dual-account-fingerprints.mjs](browser/tests/check-dual-account-fingerprints.mjs) 在官方 Electron 45.4.1 与实验 Electron 45.4.1 双内核均通过：实测网页主世界读回账号 A（`8 核 / 8 GB / 1920x1080@1.25 / RTX 3060 / Canvas 79200ec693ec9625`）与账号 B（`12 核 / 4 GB / 2560x1440@1.5 / RX 6600 / Canvas ffbfac8f8941a99e`）全部稳定且互不相同。
+- **已知边界（第二层待按需评估）**：应用层 + CDP 注入尚未覆盖 Dedicated/Service Worker 内部原生 C++ 硬件接口与底层 TLS/HTTP2（JA3/JA4）指纹；本机安装版 `0.11.0` 升级与正式发版待用户确认后执行。
+
 ## Windows 0.10.0 文档与官网
 
 README 与官网区分 0.10.0 开发候选和 0.8.6 公开下载，补充独立实例、资料迁移、清理及回退说明。正式签名、更新清单和发行仍待单独确认。

@@ -1,3 +1,18 @@
+import { sameDeviceFingerprint } from '../fingerprint.mjs';
+
+export type DeviceFingerprint = {
+  seed: string;
+  hardwareConcurrency: number;
+  deviceMemory: number;
+  screenWidth: number;
+  screenHeight: number;
+  devicePixelRatio: number;
+  webglVendor: string;
+  webglRenderer: string;
+  canvasNoise: boolean;
+  audioNoise: boolean;
+};
+
 export const starterAccounts = ['A', 'B'] as const;
 export type Account = string;
 export type Profile = {
@@ -6,7 +21,7 @@ export type Profile = {
   mail: string;
   name?: string;
   proxyPort?: number | null;
-  fingerprint?: { version: 1; localFontsOrigin: string | null; limitClientHints?: boolean };
+  fingerprint?: { version: 1; localFontsOrigin: string | null; limitClientHints?: boolean; device?: DeviceFingerprint };
 };
 
 export function effectiveProxyPort(profile: Profile | undefined, sharedPort: number | null): number | null {
@@ -25,9 +40,12 @@ export function accountEnvironment(profile: Profile) {
 export function sameAccountEnvironment(a: Profile, b: Profile): boolean {
   const left = accountEnvironment(a);
   const right = accountEnvironment(b);
+  const devA = a.fingerprint?.device;
+  const devB = b.fingerprint?.device;
+  const sameDevice = (!devA && !devB) || (!!devA && !!devB && sameDeviceFingerprint(devA, devB));
   return left.language === right.language && left.zone === right.zone &&
     left.localFontsOrigin === right.localFontsOrigin && left.limitClientHints === right.limitClientHints &&
-    (a.proxyPort ?? null) === (b.proxyPort ?? null);
+    (a.proxyPort ?? null) === (b.proxyPort ?? null) && sameDevice;
 }
 
 export type SettingsPanelKind = 'settings' | 'add-account' | 'mailboxes' | null;
@@ -78,6 +96,7 @@ export function compareRenderers(current: Account, frames: Iterable<readonly [Ac
 export type AccountEnvironment = {
   renderers: RendererComparison;
   processIsolation?: 'shared-browser' | 'isolated-instance';
+  deviceFingerprint?: DeviceFingerprint;
   configured: PageEnvironment;
   application: 'pending' | 'failed' | 'applied' | 'mailbox';
   clientHintsScope?: 'page' | 'native';

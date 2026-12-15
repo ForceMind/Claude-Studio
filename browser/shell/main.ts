@@ -6,6 +6,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, screen, sessio
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions, WebContents } from 'electron';
 import { addMailbox, addProfile, checkPort, checkProfile, loadSettings, moveProfile, removeProfile, saveSettings } from '../settings.mjs';
 import { effectiveMailbox } from '../preferences.mjs';
+import { resolveDeviceFingerprint } from '../fingerprint.mjs';
 import { detectWindowsProxyPort } from './proxy-detection';
 import { AccountNetwork, securePreferences } from './network';
 import { address, compareRenderers, effectiveProxyPort, environmentWidth, home, linkedTabMode, maxTabs, profileName, restorableURL, sameAccountEnvironment, webURL } from './model';
@@ -180,6 +181,7 @@ function activeEnvironment(): ShellState['environment'] {
       ),
       page, pageOrigin, application, renderers,
       processIsolation: 'isolated-instance',
+      deviceFingerprint: activeTab.mailboxId ? undefined : resolveDeviceFingerprint(account, settings.profiles[account]),
       clientHintsScope: application !== 'applied' ? undefined : snap?.clientHintsScope,
       versions: { electron: process.versions.electron, chromium: process.versions.chrome },
       status,
@@ -204,6 +206,7 @@ function activeEnvironment(): ShellState['environment'] {
     renderers: application === 'mailbox' ? 'mailbox' :
       application === 'applied' && pageOrigin ? compareRenderers(account, accountFrames()) : 'pending',
     processIsolation: 'shared-browser',
+    deviceFingerprint: selected().mailboxId ? undefined : resolveDeviceFingerprint(account, settings.profiles[account]),
     clientHintsScope: application !== 'applied' ? undefined :
       typeof entry?.space.session.setRestrictHighEntropyUserAgentHints === 'function' ? 'native' : 'page',
     versions: { electron: process.versions.electron, chromium: process.versions.chrome },

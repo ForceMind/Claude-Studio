@@ -2,16 +2,25 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { app, session } from 'electron';
 import type { FromPartitionOptions, Session, WebContents, WebPreferences } from 'electron';
 import { startRelay } from '../relay.mjs';
+import { buildFingerprintInitScript, resolveDeviceFingerprint } from '../fingerprint.mjs';
 import { acceptLanguage, languagesFor } from './model';
 import { restrictDetailedClientHints } from './permissions-policy';
 import { ExitChecks, probeExit } from './environment';
 import { isClaudeSite, isMailboxSpace, partitionForSpace, transferableClaudeURL } from './mailbox-route';
-import type { Account, Profile, ShellState } from './model';
+import type { Account, DeviceFingerprint, Profile, ShellState } from './model';
 
 type Relay = Awaited<ReturnType<typeof startRelay>>;
 type AgentMetadata = Record<string, unknown> & { uaFullVersion?: string };
 type AccountSession = Session & { setRestrictHighEntropyUserAgentHints?(restricted: boolean): Promise<void> };
-type Space = { session: AccountSession; relay: Relay; profile: Profile; languages: string[]; agent?: AgentMetadata };
+type Space = {
+  accountId: Account;
+  session: AccountSession;
+  relay: Relay;
+  profile: Profile;
+  languages: string[];
+  deviceFingerprint?: DeviceFingerprint;
+  agent?: AgentMetadata;
+};
 type LinkRequest = (url: string) => void;
 type Connection = { status: ShellState['status']; pending: Promise<Space>; space?: Space };
 const webFilters = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] };
@@ -183,7 +192,8 @@ export class AccountNetwork {
       });
       await accountSession.closeAllConnections();
       await this.applyNativeClientHints(id, profile);
-      return { session: accountSession, relay, profile, languages };
+      const deviceFingerprint = isMailboxSpace(id) ? undefined : resolveDeviceFingerprint(id, profile);
+      return { accountId: id, session: accountSession, relay, profile, languages, deviceFingerprint };
     } catch (error) {
       relay.close();
       throw error;
@@ -259,6 +269,16 @@ export class AccountNetwork {
       if (space.profile.zone !== 'system') {
         step = '应用网页时区';
         await contents.debugger.sendCommand('Emulation.setTimezoneOverride', { timezoneId: space.profile.zone });
+      }
+      if (space.deviceFingerprint) {
+        step = '应用设备指纹';
+        await contents.debugger.sendCommand('Emulation.setHardwareConcurrencyOverride', {
+          hardwareConcurrency: space.deviceFingerprint.hardwareConcurrency
+        }).catch(() => {});
+        await contents.debugger.sendCommand('Page.enable').catch(() => {});
+        await contents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
+          source: buildFingerprintInitScript(space.deviceFingerprint)
+        });
       }
     }
 

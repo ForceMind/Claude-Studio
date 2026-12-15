@@ -105,7 +105,9 @@ test('同代理账号的字体权限和详细提示设置按稳定标识保存�
     assert.equal(restored.profiles.A.name, '改名');
     assert.deepEqual(restored.profiles.A.fingerprint, first);
     assert.deepEqual(restored.profiles.B.fingerprint, second);
-    assert.deepEqual(restored.profiles[id].fingerprint, second);
+    const { device: thirdDevice, ...thirdPrivacy } = restored.profiles[id].fingerprint;
+    assert.deepEqual(thirdPrivacy, second);
+    assert.match(thirdDevice?.seed ?? '', /^[0-9a-f]{16}$/);
     for (const origin of ['http://untrusted.test', 'https://x.test/path', 'https://x.test?private', '*', 42]) {
       assert.throws(() => checkProfile({ ...next.profiles.B, fingerprint: { version: 1, localFontsOrigin: origin } }));
     }
