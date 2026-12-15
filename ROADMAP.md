@@ -21,12 +21,17 @@
   - [check-main-isolated-mode.mjs](browser/tests/check-main-isolated-mode.mjs)（新增 `window.open` 原生弹窗 Cookie/语言继承 + `WM_CLOSE` 优雅关窗重启恢复 `/after-nav` 与持久 Cookie）：官方 Electron 45.4.1（`firstRequestMs=568.4 ms`）与本机实验 Electron 45.4.1（`firstRequestMs=1404.1 ms`）均通过。
   - [check-dual-instance-phase2.mjs](browser/tests/check-dual-instance-phase2.mjs)（含双内核 `clientHintsScope` 断言）：官方 Electron 45.4.1（`'page'`，`1136.8 ms`）与本机实验 Electron 45.4.1（`'native'`，`1754 ms`）9/9 项均通过。
 
-### 剩余待确认与未完成阶段（P2–P5）
+- **P3 默认开启与一键回退（`ae9cc13`）**：[main.ts](browser/shell/main.ts) 将独立实例切换为默认开启；设置 `CLAUDE_BROWSER_ISOLATED_INSTANCES=0` 或传入 `--shared-browser-process` 可立即切回单进程模式，原 `<root>/electron/` 资料全程只读保留。
+  - 官方内核 Windows CI [Run #49519962599](https://github.com/ForceMind/Claude-Studio/actions/runs/49519962599) 全部通过（4m21s），[check-isolated-packages.mjs](browser/tests/check-isolated-packages.mjs) 在不传任何环境变量的默认启动下通过便携版与安装版的 0.8.6 迁移、重启及原生清除 A 验收。
+  - 本机双内核默认启动验证（[check-main-isolated-mode.mjs](browser/tests/check-main-isolated-mode.mjs) 无环境变量）：官方 Electron 45.4.1（`670.3 ms`）与实验 Electron 45.4.1（`608.1 ms`）均通过；`npm.cmd test` 115 通过、1 跳过、0 失败；`check-page-publish.cjs` 单进程回退路径通过。
+- **P4 本机实验内核 `0.10.0` 打包校验与原位升级（已获授权完成）**：
+  - 复用已编译实验内核（`distribution-0e60defe21de37f2`）产出并通过 `verify-package.mjs` 全量解包校验：便携版（143,873,273 bytes，SHA-256 `78f7ee926f0a84cbe6437300fd669b2f3115cc612c985924d4fb27368b9b27e0`）与安装版（155,088,310 bytes，SHA-256 `d42f774818979db2917fd8c2c7d8ec96f39d09f69248337bf17218ab6df080c8`），均留存本机未公开分发。
+  - 经用户授权对本机安装版完成静默原位升级至 `0.10.0`（`SetupExitCode=0`），已核实安装目录 `app.asar` 版本为 `0.10.0` 且包含 `instance-worker.cjs`，系统卸载项更新为 `Claude Browser 0.10.0`，原有用户资料定位文件保留未动。
 
-- **P2（实验内核 0.10.0 双包 CI 验收）**：官方内核 0.10.0 双包已通过；实验内核 0.10.0 安装版与便携版完整验收待通过 `workflow_dispatch` 传入已校验实验内核 ZIP 执行。
-- **P3（默认启用策略确认）**：代码已具备 `--shared-browser-process` 与 `CLAUDE_BROWSER_ISOLATED_INSTANCES` 开关及 `<root>/electron/` 只读回滚备份；待确认是否在 0.10.0 切换为默认开启（以及实机多显示器人工拖屏复核）。
-- **P4（本机升级）**：保留现有用户资料的本机安装版原位升级演练与替换（需用户另行授权）。
-- **P5（文档与发行）**：更新面向用户的文档、正式签名与公开发行（需用户另行授权）。
+### 剩余未完成阶段（P5 与实机观察项）
+
+- **实机体验复核**：首次手动启动 `0.10.0` 时将按需无损迁移旧账号分区至 `instances/<space>/`（保留原 `electron/` 只读回滚备份）；多显示器跨屏高 DPI 拖动与真实站点登录由用户按实际场景体验确认。
+- **P5（文档与正式发行）**：更新面向用户的文档、正式受信任代码签名、独立 Ed25519 更新清单与公开发行（需用户另行授权）。
 
 ## Windows 独立实例双包升级验收
 
