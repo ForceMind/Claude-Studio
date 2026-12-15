@@ -74,16 +74,6 @@ jobs:
           Write-Host "Install fixtures on fixed drive: $testTemp"
           npm.cmd test
 
-      - name: Run synthetic account privacy tests
-        env:
-          NATIVE_EXE: ${{ steps.engine.outputs.executable }}
-        run: |
-          if ($env:NATIVE_EXE) {
-            node browser/tests/check-client-hint-runtime.mjs --native-privacy "--electron=$env:NATIVE_EXE"
-          } else {
-            node browser/tests/check-client-hint-runtime.mjs
-          }
-
       - name: Build and verify portable and installer
         id: packages
         env:
@@ -119,11 +109,6 @@ jobs:
           "installer=$root/$installer" >> $env:GITHUB_OUTPUT
           "checksum=$checksum" >> $env:GITHUB_OUTPUT
 
-      - name: Measure page load state messages
-        env:
-          NATIVE_EXE: ${{ steps.engine.outputs.executable }}
-        run: node browser/tests/check-page-publish.cjs
-
       - name: Verify old account data migration and restart
         env:
           NATIVE_EXE: ${{ steps.engine.outputs.executable }}
@@ -133,6 +118,21 @@ jobs:
           $native = @()
           if ($env:NATIVE_EXE) { $native = @("--native-electron=$env:NATIVE_EXE") }
           node browser/tests/check-client-hint-upgrade.mjs 0.8.2 $env:CURRENT_VERSION @native
+
+      - name: Measure page load state messages
+        env:
+          NATIVE_EXE: ${{ steps.engine.outputs.executable }}
+        run: node browser/tests/check-page-publish.cjs
+
+      - name: Run synthetic account privacy tests
+        env:
+          NATIVE_EXE: ${{ steps.engine.outputs.executable }}
+        run: |
+          if ($env:NATIVE_EXE) {
+            node browser/tests/check-client-hint-runtime.mjs --native-privacy "--electron=$env:NATIVE_EXE"
+          } else {
+            node browser/tests/check-client-hint-runtime.mjs
+          }
 
       - name: Upload verified Windows check packages
         if: vars.WINDOWS_CI_UPLOAD_EXES == 'true'
