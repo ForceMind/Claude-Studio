@@ -1567,7 +1567,8 @@ function createWindow(): void {
     network.close();
   });
   win.once('closed', () => { win = undefined; });
-  void win.loadFile(html).catch(() => {
+  // Use the exact URL checked by trusted(), including escaped '~' in Windows short TEMP paths.
+  void win.loadURL(shellURL).catch(() => {
     dialog.showErrorBox('Claude Browser', '应用界面文件无法加载。请重新获取完整的应用包。');
     app.quit();
   });

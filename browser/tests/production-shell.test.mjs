@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { defaults, loadSettings } from '../settings.mjs';
@@ -137,7 +137,7 @@ async function start(t, release, {
     isMinimized() { return false; }
     show() {}
     focus() { this.emit('focus'); }
-    async loadFile(file) { this.webContents.mainFrame = { url: pathToFileURL(file).href }; }
+    async loadURL(url) { this.webContents.mainFrame = { url }; }
   }
   class View {
     constructor({ webPreferences }) {

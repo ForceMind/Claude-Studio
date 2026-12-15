@@ -197,7 +197,7 @@ export async function verifyPackage(exe, { installer = false, verifierHash, elec
     assert.match(preload, /shell:settings-dirty/);
     assert.match(preload, /shell:discard-settings/);
     for (const marker of ['WebContentsView', 'setWindowOpenHandler', 'createWindow(options)', 'persist:account-',
-      'loadFile(html)', 'preload.cjs', 'preparePopup(guest, space,', 'adoptLinkedTab', 'foreground-tab',
+      'loadURL(shellURL)', 'preload.cjs', 'preparePopup(guest, space,', 'adoptLinkedTab', 'foreground-tab',
       'outlivesOpener: true', 'Emulation.setTimezoneOverride',
       'Emulation.setUserAgentOverride', 'proxyBypassRules', 'PORTABLE_EXECUTABLE_DIR']) {
       assert.ok(main.includes(marker), 'real app entry contains ' + marker);

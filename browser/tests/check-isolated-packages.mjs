@@ -34,6 +34,7 @@ async function shellClient(port, child) {
     return (await response.json()).find(p => p.type === 'page' && p.url.startsWith('file:///') &&
       p.url.endsWith('/resources/app.asar/dist-app/index.html'));
   }, 60000);
+  console.log('Packaged shell path uses short Windows name:', /(?:~|%7e)\d/i.test(page.url));
   const endpoint = new URL(page.webSocketDebuggerUrl);
   assert.equal(endpoint.host, loopback + ':' + port);
   const ws = new WebSocket(endpoint);

@@ -133,6 +133,15 @@ test('InstanceManager 隔离 A/B 生命周期、窗口几何同步与单实例�
   manager.setContentBounds({ x: 120, y: 180, width: 1020, height: 680 });
   assert.deepEqual(manager.snapshot('B').bounds, { x: 120, y: 180, width: 1020, height: 680 });
 
+  const messages = children[1].child.sent;
+  const previous = messages.length;
+  manager.setHostVisible(true);
+  manager.setContentBounds({ x: 120, y: 180, width: 1020, height: 680 });
+  assert.equal(messages.length, previous, 'unchanged layout must not echo worker state back to the worker');
+  manager.setHostVisible(false);
+  manager.setHostVisible(true);
+  assert.deepEqual(messages.slice(previous).map(m => m.type), ['hide', 'show']);
+
   // Simulate crash of instance A while B is active.
   const killedPid = manager.killForCrashTest('A');
   assert.equal(killedPid, snapA.pid);

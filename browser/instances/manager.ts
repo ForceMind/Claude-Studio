@@ -456,6 +456,9 @@ export class InstanceManager {
   }
 
   setContentBounds(bounds: Rect): void {
+    const prev = this.contentBounds;
+    if (prev && prev.x === bounds.x && prev.y === bounds.y &&
+        prev.width === bounds.width && prev.height === bounds.height) return;
     this.contentBounds = { ...bounds };
     if (!this.activeId || !this.hostVisible || this.pendingClaudeLink) return;
     const entry = this.entries.get(this.activeId);
@@ -466,6 +469,7 @@ export class InstanceManager {
   }
 
   setHostVisible(visible: boolean): void {
+    if (this.hostVisible === visible) return;
     this.hostVisible = visible;
     this.syncVisibility(false);
   }
@@ -475,6 +479,7 @@ export class InstanceManager {
     for (const [id, entry] of this.entries) {
       if (entry.status !== 'running') continue;
       if (!overlayActive && id === this.activeId && this.hostVisible && this.contentBounds) {
+        if (entry.visible && !focusActive) continue;
         this.send(entry, { type: 'show', bounds: this.contentBounds, focus: focusActive });
         entry.visible = true;
         entry.bounds = { ...this.contentBounds };
