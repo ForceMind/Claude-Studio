@@ -18,6 +18,7 @@ import { createProductionUpdates } from './production-updates';
 import type { ProductionUpdates } from './production-updates';
 import { choosePortableDirectory, installedMarker, readInstalledChoice, saveInstalledChoice, windowsTaskbarDetails } from './windows-edition';
 import { createElectronWorkerSpawner, InstanceManager } from '../instances/manager';
+import type { ShortcutAction } from '../instances/protocol';
 
 declare const __DESKTOP_RELEASE__: unknown;
 
@@ -34,7 +35,8 @@ const installDir = process.env.PORTABLE_EXECUTABLE_DIR ||
   (app.isPackaged ? path.dirname(process.execPath) : app.getAppPath());
 const productionBuild = app.isPackaged && typeof __DESKTOP_RELEASE__ !== 'undefined' && __DESKTOP_RELEASE__ !== null;
 const dataOverride = productionBuild ? undefined : process.env.CLAUDE_BROWSER_DATA_DIR;
-const isolatedInstances = process.env.CLAUDE_BROWSER_ISOLATED_INSTANCES === '1';
+const isolatedInstances = process.env.CLAUDE_BROWSER_ISOLATED_INSTANCES === '1' &&
+  !process.argv.includes('--shared-browser-process');
 const taskbar = windowsTaskbarDetails(installedEdition ? 'installed' : 'portable',
   installedEdition ? process.execPath : process.env.PORTABLE_EXECUTABLE_FILE);
 let root: string;
@@ -1496,8 +1498,37 @@ async function dispatch(command: Command): Promise<void> {
   }
 }
 
+function handleIsolatedShortcut(action: ShortcutAction): void {
+  if (!win || win.isDestroyed() || closing) return;
+  switch (action) {
+    case 'new-tab': menuAction({ type: 'new' })(); break;
+    case 'close-tab': menuAction({ type: 'close', id: selected().id })(); break;
+    case 'restore-tab': menuAction({ type: 'restore' })(); break;
+    case 'next-tab': stepTab(1); break;
+    case 'prev-tab': stepTab(-1); break;
+    case 'focus-address': win.focus(); focusAddress(); break;
+    case 'back': menuAction({ type: 'back' })(); break;
+    case 'forward': menuAction({ type: 'forward' })(); break;
+    case 'reload': menuAction({ type: 'reload' })(); break;
+    case 'force-reload': menuAction({ type: 'force-reload' })(); break;
+    case 'fullscreen': menuAction({ type: 'fullscreen' })(); break;
+    case 'switch-account-A':
+      if (Object.hasOwn(settings.profiles, 'A')) menuAction({ type: 'account', id: 'A' })();
+      break;
+    case 'switch-account-B':
+      if (Object.hasOwn(settings.profiles, 'B')) menuAction({ type: 'account', id: 'B' })();
+      break;
+    case 'add-account': menuAction({ type: 'add-account' })(); break;
+    case 'close-window': win.close(); break;
+  }
+}
+
 function pageTitle(tab: Tab): string {
-  return (tab.mailboxId && settings.mailboxes[tab.mailboxId]?.name) || live.get(tab.id)?.page.title || (tab.destination === 'claude' ? 'Claude' :
+  const spaceKey = pageSpace(account, tab.mailboxId);
+  const isolatedTitle = instances?.has(spaceKey)
+    ? instances.snapshot(spaceKey).tabs.find(item => item.id === tab.id)?.title
+    : undefined;
+  return (tab.mailboxId && settings.mailboxes[tab.mailboxId]?.name) || isolatedTitle || live.get(tab.id)?.page.title || (tab.destination === 'claude' ? 'Claude' :
     tab.destination === 'mail' ? '邮箱' : webURL(tab.url)?.host || '新标签页');
 }
 
@@ -1532,8 +1563,11 @@ function createWindow(): void {
   });
   win.on('resize', layout);
   win.on('move', layout);
+  win.on('maximize', layout);
+  win.on('unmaximize', layout);
   win.on('minimize', () => instances?.setHostVisible(false));
   win.on('restore', layout);
+  if (instances && typeof screen.on === 'function') screen.on('display-metrics-changed', layout);
   win.on('focus', () => {
     productionUpdates?.resume();
     instances?.syncVisibility(false);
@@ -1565,10 +1599,27 @@ function createWindow(): void {
     }
     for (const id of [...live.keys(), ...pending.keys()]) closeView(id);
     for (const popup of popups.keys()) if (!popup.isDestroyed()) popup.destroy();
-    void instances?.shutdownAll();
+    if (instances) {
+      event.preventDefault();
+      if (!window.isDestroyed()) window.hide();
+      const activeInstances = instances;
+      void Promise.race([
+        activeInstances.shutdownAll().catch(() => {}),
+        new Promise<void>(resolve => setTimeout(resolve, 3000))
+      ]).finally(() => {
+        network.close();
+        if (!window.isDestroyed()) window.destroy();
+      });
+      return;
+    }
     network.close();
   });
-  win.once('closed', () => { win = undefined; });
+  win.once('closed', () => {
+    if (instances && typeof screen.removeListener === 'function') {
+      screen.removeListener('display-metrics-changed', layout);
+    }
+    win = undefined;
+  });
   // Use the exact URL checked by trusted(), including escaped '~' in Windows short TEMP paths.
   void win.loadURL(shellURL).catch(() => {
     dialog.showErrorBox('Claude Browser', '应用界面文件无法加载。请重新获取完整的应用包。');
@@ -1675,7 +1726,8 @@ async function start(): Promise<void> {
           }
           return;
         }
-      }
+      },
+      onShortcut: handleIsolatedShortcut
     });
     syncInstanceSpecs();
   }

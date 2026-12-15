@@ -210,6 +210,7 @@ test('按账号独立 proxyPort 校验、持久化向后兼容与独立实例目
   const { spawnWorker, children } = makeFakeSpawner();
   const navigatedEvents = [];
   const claudeLinkEvents = [];
+  const shortcutEvents = [];
   const manager = new InstanceManager({
     dataRoot: root,
     proxyPort: 7890,
@@ -220,7 +221,8 @@ test('按账号独立 proxyPort 校验、持久化向后兼容与独立实例目
     ],
     spawnWorker,
     onNavigate: event => navigatedEvents.push(event),
-    onClaudeLink: link => claudeLinkEvents.push(link)
+    onClaudeLink: link => claudeLinkEvents.push(link),
+    onShortcut: action => shortcutEvents.push(action)
   });
 
   await manager.activate('A');
@@ -234,6 +236,10 @@ test('按账号独立 proxyPort 校验、持久化向后兼容与独立实例目
     type: 'navigated', spaceKey: 'A', tabId: 'tab-1', url: 'https://site.test/after-nav', sameDocument: false
   });
   assert.deepEqual(navigatedEvents, [{ spaceKey: 'A', tabId: 'tab-1', url: 'https://site.test/after-nav', sameDocument: false }]);
+  childA.emit('message', { type: 'shortcut', action: 'new-tab' });
+  childA.emit('message', { type: 'shortcut', action: 'restore-tab' });
+  childA.emit('message', { type: 'shortcut', action: 'focus-address' });
+  assert.deepEqual(shortcutEvents, ['new-tab', 'restore-tab', 'focus-address']);
 
   const childMail = children.find(c => c.config.accountId === 'mailbox:work').child;
   childMail.emit('message', {

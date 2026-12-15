@@ -2,6 +2,23 @@ import type { Account, PageReading, Profile } from '../shell/model.ts';
 
 export type Rect = { x: number; y: number; width: number; height: number };
 
+export type ShortcutAction =
+  | 'new-tab'
+  | 'close-tab'
+  | 'restore-tab'
+  | 'next-tab'
+  | 'prev-tab'
+  | 'focus-address'
+  | 'back'
+  | 'forward'
+  | 'reload'
+  | 'force-reload'
+  | 'fullscreen'
+  | 'switch-account-A'
+  | 'switch-account-B'
+  | 'add-account'
+  | 'close-window';
+
 export type InstanceStatus = 'stopped' | 'starting' | 'running' | 'crashed';
 
 export type TabSummary = {
@@ -92,6 +109,7 @@ export type WorkerToHostMessage =
     }
   | { type: 'claude-link'; spaceKey: Account; tabId: string; url: string }
   | { type: 'navigated'; spaceKey: Account; tabId: string; url: string; sameDocument: boolean }
+  | { type: 'shortcut'; action: ShortcutAction }
   | { type: 'focused' }
   | { type: 'command-result'; id: string; ok: boolean; value?: unknown; error?: string }
   | { type: 'eval-result'; id: string; ok: boolean; value?: unknown; error?: string }

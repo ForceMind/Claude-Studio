@@ -9,16 +9,22 @@
 3. **独立实例导航地址持久化闭环**：[protocol.ts](browser/instances/protocol.ts)、[worker-main.ts](browser/instances/worker-main.ts)、[manager.ts](browser/instances/manager.ts) 与 [main.ts](browser/shell/main.ts) 接入 `navigated` 事件（覆盖主框架 `did-navigate` 与 `did-navigate-in-page`），跨文档导航时失效旧网页环境读数，并同步写回 `saved.workspaces` 与 `window-state.json`。
 4. **内核详细浏览器信息限制能力如实上报**：[worker-main.ts](browser/instances/worker-main.ts) 在实例就绪时按实际内核 API（`setRestrictHighEntropyUserAgentHints`）动态检测并上报 `clientHintsScope`（实验内核 `'native'` / 官方内核 `'page'`），[main.ts](browser/shell/main.ts) 不再写死 `'native'`。
 
-### 0.10.0 P0/P1 本机验证结果（双内核）
+### 0.10.0 P0/P1 与 P3 交互/关窗加固结果（双内核）
 
-- `npm.cmd run typecheck` 通过；`npm.cmd test` 115 通过、1 按平台跳过、0 失败（含 [instances-manager.test.mjs](browser/tests/instances-manager.test.mjs) 新增的 `clientHintsScope`、`onNavigate` 与 `onClaudeLink` 断言）。
-- [check-main-isolated-mode.mjs](browser/tests/check-main-isolated-mode.mjs)（新增 `/start` → `/after-nav` 导航并校验 `window-state.json` 持久化）：官方 Electron 45.4.1（`firstRequestMs=1038 ms`）与本机实验 Electron 45.4.1（`firstRequestMs=1438.8 ms`）均通过。
-- [check-dual-instance-phase2.mjs](browser/tests/check-dual-instance-phase2.mjs)（新增双内核 `clientHintsScope` 断言）：官方 Electron 45.4.1（断言 `'page'`）与本机实验 Electron 45.4.1（断言 `'native'`）9/9 项均通过。
+- **P0 官方内核 Windows CI 验收通过**：`8aad0a0` 的 [Windows CI #49507686504](https://github.com/ForceMind/Claude-Studio/actions/runs/49507686504) 全部通过（4m50s，含双包校验、0.8.2/0.8.6 迁移、独立实例重启与清理）。
+- **P3 独立实例快捷键转发**：[protocol.ts](browser/instances/protocol.ts)、[worker-main.ts](browser/instances/worker-main.ts)、[manager.ts](browser/instances/manager.ts) 与 [main.ts](browser/shell/main.ts) 接入 `before-input-event` 快捷键转发（`Ctrl+T`/`W`/`Shift+T`/`Tab`/`Shift+Tab`/`L`/`R`/`Shift+R`/`F5`/`F11`/`Alt+Left`/`Right`/`Ctrl+Alt+1`/`2`/`Ctrl+Shift+N`/`W`），网页聚焦于独立子进程时壳快捷键仍可直达主壳。
+- **P3 窗口优雅退出刷盘与跨 DPI/最大化贴合**：
+  - [main.ts](browser/shell/main.ts) 在 `win.on('close')` 中改为隐藏窗口后等待 `instances.shutdownAll()`（上限 3 秒）刷盘并退出全部独立实例再销毁主窗口，修复关窗后立刻重开可能丢失独立实例近期 Cookie 的问题。
+  - [main.ts](browser/shell/main.ts) 补齐 `maximize`/`unmaximize`、`display-metrics-changed` 布局同步及标签菜单 `pageTitle` 独立实例标题读取；[worker-main.ts](browser/instances/worker-main.ts) 补齐跨 DPI 显示器 `setBounds` 二次校准；新增 `--shared-browser-process` 回退开关（保留原 `<root>/electron/` 只读备份）。
+- **双内核复测**：
+  - `npm.cmd run typecheck` 通过；`npm.cmd test` 115 通过、1 按平台跳过、0 失败（含 [instances-manager.test.mjs](browser/tests/instances-manager.test.mjs) 新增 `onShortcut`、`clientHintsScope`、`onNavigate`、`onClaudeLink` 断言）。
+  - [check-main-isolated-mode.mjs](browser/tests/check-main-isolated-mode.mjs)（新增 `window.open` 原生弹窗 Cookie/语言继承 + `WM_CLOSE` 优雅关窗重启恢复 `/after-nav` 与持久 Cookie）：官方 Electron 45.4.1（`firstRequestMs=568.4 ms`）与本机实验 Electron 45.4.1（`firstRequestMs=1404.1 ms`）均通过。
+  - [check-dual-instance-phase2.mjs](browser/tests/check-dual-instance-phase2.mjs)（含双内核 `clientHintsScope` 断言）：官方 Electron 45.4.1（`'page'`，`1136.8 ms`）与本机实验 Electron 45.4.1（`'native'`，`1754 ms`）9/9 项均通过。
 
-### 剩余未完成阶段（P2–P5）
+### 剩余待确认与未完成阶段（P2–P5）
 
-- **P2（双内核双包验收）**：官方内核 0.10.0 Windows CI 随本提交触发验证；实验内核 0.10.0 安装版与便携版完整验收待通过 `workflow_dispatch` 传入已校验实验内核 ZIP 执行。
-- **P3（体验回归与默认策略）**：高 DPI、多显示器跨屏移动与窗口 Z-order 遮挡、独立实例模式完整快捷键/弹窗/标签恢复回归，以及独立实例默认启用与回退方案确认。
+- **P2（实验内核 0.10.0 双包 CI 验收）**：官方内核 0.10.0 双包已通过；实验内核 0.10.0 安装版与便携版完整验收待通过 `workflow_dispatch` 传入已校验实验内核 ZIP 执行。
+- **P3（默认启用策略确认）**：代码已具备 `--shared-browser-process` 与 `CLAUDE_BROWSER_ISOLATED_INSTANCES` 开关及 `<root>/electron/` 只读回滚备份；待确认是否在 0.10.0 切换为默认开启（以及实机多显示器人工拖屏复核）。
 - **P4（本机升级）**：保留现有用户资料的本机安装版原位升级演练与替换（需用户另行授权）。
 - **P5（文档与发行）**：更新面向用户的文档、正式签名与公开发行（需用户另行授权）。
 

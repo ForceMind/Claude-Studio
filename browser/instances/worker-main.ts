@@ -2,11 +2,12 @@ import { X509Certificate } from 'node:crypto';
 import { readFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, session, WebContentsView } from 'electron';
+import type { Input } from 'electron';
 import { decodePageEnvironment, probeExit } from '../shell/environment.ts';
 import { isClaudeSite, isMailboxSpace, transferableClaudeURL } from '../shell/mailbox-route.ts';
 import { webURL } from '../shell/model.ts';
 import { AccountNetwork } from '../shell/network.ts';
-import type { HostToWorkerMessage, InstanceLaunchConfig, Rect, TabSummary, WorkerToHostMessage } from './protocol.ts';
+import type { HostToWorkerMessage, InstanceLaunchConfig, Rect, ShortcutAction, TabSummary, WorkerToHostMessage } from './protocol.ts';
 
 const rawConfig = process.env.CLAUDE_INSTANCE_CONFIG_B64;
 if (!rawConfig) {
@@ -107,6 +108,54 @@ function layoutViews(): void {
   }
 }
 
+function applyWindowBounds(bounds: Rect): void {
+  if (!win || win.isDestroyed()) return;
+  lastBounds = { ...bounds };
+  win.setBounds(bounds, false);
+  // Crossing Windows monitors with different DPI scale factors can shift the first setBounds call.
+  const actual = win.getBounds();
+  if (actual.x !== bounds.x || actual.y !== bounds.y ||
+      actual.width !== bounds.width || actual.height !== bounds.height) {
+    win.setBounds(bounds, false);
+  }
+  layoutViews();
+}
+
+function matchShellShortcut(input: Input): ShortcutAction | null {
+  if (input.type !== 'keyDown' || input.isAutoRepeat) return null;
+  const key = input.key.toLowerCase();
+  const ctrl = input.control && !input.meta;
+  const alt = input.alt;
+  const shift = input.shift;
+  if (ctrl && !alt && !shift) {
+    if (key === 't') return 'new-tab';
+    if (key === 'w') return 'close-tab';
+    if (key === 'l') return 'focus-address';
+    if (key === 'r') return 'reload';
+    if (key === 'tab') return 'next-tab';
+  }
+  if (ctrl && !alt && shift) {
+    if (key === 't') return 'restore-tab';
+    if (key === 'r') return 'force-reload';
+    if (key === 'tab') return 'prev-tab';
+    if (key === 'n') return 'add-account';
+    if (key === 'w') return 'close-window';
+  }
+  if (ctrl && alt && !shift) {
+    if (key === '1' || input.code === 'Digit1') return 'switch-account-A';
+    if (key === '2' || input.code === 'Digit2') return 'switch-account-B';
+  }
+  if (!ctrl && alt && !shift) {
+    if (key === 'arrowleft') return 'back';
+    if (key === 'arrowright') return 'forward';
+  }
+  if (!ctrl && !alt && !shift) {
+    if (key === 'f5') return 'reload';
+    if (key === 'f11') return 'fullscreen';
+  }
+  return null;
+}
+
 function publishState(): void {
   if (!win || win.isDestroyed()) return;
   const current = activeTabId ? tabs.get(activeTabId) : undefined;
@@ -197,6 +246,12 @@ async function createTab(tabId: string, url: string, activate = true): Promise<T
     throw new Error('无法初始化标签网页环境。');
   }
 
+  view.webContents.on('before-input-event', (event, input) => {
+    const action = matchShellShortcut(input);
+    if (!action) return;
+    event.preventDefault();
+    sendToHost({ type: 'shortcut', action });
+  });
   view.webContents.on('did-navigate', (_e, nextUrl) => {
     if (!mailboxInstance || !isClaudeSite(nextUrl)) {
       entry.url = nextUrl;
@@ -307,9 +362,7 @@ async function start(): Promise<void> {
     if (!raw || typeof raw !== 'object' || !win || win.isDestroyed()) return;
     const msg = raw as HostToWorkerMessage;
     if (msg.type === 'show') {
-      lastBounds = { ...msg.bounds };
-      win.setBounds(msg.bounds, false);
-      layoutViews();
+      applyWindowBounds(msg.bounds);
       if (msg.focus) {
         win.show();
         win.focus();
@@ -329,9 +382,7 @@ async function start(): Promise<void> {
       void network?.flushStorage().catch(() => {});
       publishState();
     } else if (msg.type === 'set-bounds') {
-      lastBounds = { ...msg.bounds };
-      win.setBounds(msg.bounds, false);
-      layoutViews();
+      applyWindowBounds(msg.bounds);
       publishState();
     } else if (msg.type === 'open-tab') {
       try {

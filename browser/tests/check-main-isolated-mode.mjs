@@ -22,10 +22,17 @@ const dataDir = await mkdtemp(path.join(parent, 'main-isolated-smoke-'));
 
 let receivedReq = null;
 let navigatedReq = false;
+let popupReq = null;
+let restartReq = null;
 let resolveReq;
 let resolveNav;
+let resolvePopup;
+let resolveRestart;
 const gotReq = new Promise(resolve => { resolveReq = resolve; });
 const gotNav = new Promise(resolve => { resolveNav = resolve; });
+const gotPopup = new Promise(resolve => { resolvePopup = resolve; });
+const gotRestart = new Promise(resolve => { resolveRestart = resolve; });
+let phase = 'first';
 
 const proxy = http.createServer((req, res) => {
   if (!receivedReq && req.url?.includes('isolated-shell.test/start')) {
@@ -35,16 +42,46 @@ const proxy = http.createServer((req, res) => {
       elapsedMs: +(performance.now() - t0).toFixed(1)
     };
     resolveReq();
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Set-Cookie': 'iso_a=persisted-val; Path=/; Max-Age=3600'
+    });
     res.end('<!doctype html><title>Start</title><script>location.href = "/after-nav";</script>');
     return;
   }
-  if (!navigatedReq && req.url?.includes('isolated-shell.test/after-nav')) {
-    navigatedReq = true;
-    resolveNav();
+  if (req.url?.includes('isolated-shell.test/after-nav')) {
+    if (phase === 'first' && !navigatedReq) {
+      navigatedReq = true;
+      resolveNav();
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><title>Formal Shell Isolated Mode</title><h1>OK</h1><script>window.open("/popup", "_blank");</script>');
+      return;
+    }
+    if (phase === 'restart' && !restartReq) {
+      restartReq = {
+        url: req.url,
+        cookie: req.headers.cookie || '',
+        acceptLanguage: req.headers['accept-language'] || ''
+      };
+      resolveRestart();
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><title>Formal Shell Isolated Mode</title><h1>OK</h1>');
+    return;
+  }
+  if (!popupReq && req.url?.includes('isolated-shell.test/popup')) {
+    popupReq = {
+      url: req.url,
+      cookie: req.headers.cookie || '',
+      acceptLanguage: req.headers['accept-language'] || ''
+    };
+    resolvePopup();
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><title>Popup OK</title><script>window.close();</script>');
+    return;
   }
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-  res.end('<!doctype html><title>Formal Shell Isolated Mode</title><h1>OK</h1>');
+  res.end('<!doctype html><title>Other</title>');
 });
 await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
 const port = proxy.address().port;
@@ -81,12 +118,15 @@ const child = spawn(executable, [path.join(root, 'dist-app', 'main.cjs')], {
 let stderr = '';
 child.stderr.on('data', chunk => { stderr += chunk.toString(); });
 
+let child2;
 try {
   await Promise.race([
-    Promise.all([gotReq, gotNav]),
+    Promise.all([gotReq, gotNav, gotPopup]),
     new Promise((_, reject) => setTimeout(() => reject(new Error('Formal shell isolated mode timed out')), 20_000))
   ]);
   assert.match(receivedReq.acceptLanguage, /^ja-JP/i, 'Account A isolated instance applies ja-JP Accept-Language');
+  assert.match(popupReq.cookie, /iso_a=persisted-val/, 'Isolated native popup inherits Account A cookie');
+  assert.match(popupReq.acceptLanguage, /^ja-JP/i, 'Isolated native popup inherits Account A Accept-Language');
 
   // Verify navigated URL is persisted back into window-state.json for restart recovery.
   let persistedUrl = '';
@@ -110,12 +150,44 @@ try {
   const partsA = await readdir(path.join(dataDir, 'instances', 'A', 'Partitions'));
   assert.deepEqual(partsA, ['account-a'], 'Formal shell created isolated userData root for Account A');
 
+  // Wait briefly for Chromium's isolated worker to flush cookie store on disconnect, then restart.
+  // First trigger a graceful window close via WM_CLOSE (taskkill without /F) so main.ts awaits shutdownAll().
+  const killer = spawn('taskkill.exe', ['/PID', String(child.pid)], { stdio: 'ignore' });
+  await new Promise(resolve => killer.once('exit', resolve));
+  await new Promise(resolve => {
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* exited */ }
+      resolve();
+    }, 6000);
+    child.once('exit', () => { clearTimeout(timer); resolve(); });
+  });
+  await new Promise(r => setTimeout(r, 300));
+  phase = 'restart';
+  child2 = spawn(executable, [path.join(root, 'dist-app', 'main.cjs')], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      CLAUDE_BROWSER_DATA_DIR: dataDir,
+      CLAUDE_BROWSER_ISOLATED_INSTANCES: '1'
+    }
+  });
+  child2.stderr.on('data', chunk => { stderr += chunk.toString(); });
+  await Promise.race([
+    gotRestart,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('Formal shell isolated restart timed out')), 20_000))
+  ]);
+  assert.match(restartReq.cookie, /iso_a=persisted-val/, 'Restarted isolated instance retains Account A cookie');
+  assert.match(restartReq.acceptLanguage, /^ja-JP/i, 'Restarted isolated instance retains Account A Accept-Language');
+
   console.log(JSON.stringify({
     engine: electronArg ? 'experimental-electron' : 'official-electron',
     formalShellPid: child.pid,
+    restartedShellPid: child2.pid,
     firstRequestMs: receivedReq.elapsedMs,
     acceptLanguage: receivedReq.acceptLanguage,
     persistedUrl,
+    popupCookieVerified: true,
+    restartRestoredAfterNav: true,
     instanceAPartitions: partsA,
     migrationKind: receipt.kind
   }, null, 2));
@@ -123,11 +195,14 @@ try {
   if (stderr) console.error('Formal shell stderr:\n' + stderr);
   throw error;
 } finally {
-  try { child.kill(); } catch { /* exited */ }
-  await new Promise(resolve => {
-    const timer = setTimeout(resolve, 3000);
-    child.once('exit', () => { clearTimeout(timer); resolve(); });
-  });
+  for (const proc of [child, child2]) {
+    if (!proc) continue;
+    try { proc.kill(); } catch { /* exited */ }
+    await new Promise(resolve => {
+      const timer = setTimeout(resolve, 3000);
+      proc.once('exit', () => { clearTimeout(timer); resolve(); });
+    });
+  }
   await new Promise(resolve => proxy.close(resolve));
   await rm(dataDir, { recursive: true, force: true, maxRetries: 15, retryDelay: 150 }).catch(() => {});
 }

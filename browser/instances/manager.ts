@@ -14,6 +14,7 @@ import type {
   InstanceStatus,
   PendingClaudeLink,
   Rect,
+  ShortcutAction,
   TabSummary,
   WorkerToHostMessage
 } from './protocol.ts';
@@ -102,6 +103,7 @@ export class InstanceManager {
   private readonly onChange: () => void;
   private readonly onClaudeLink?: (link: { spaceKey: Account; tabId: string; url: string }) => void;
   private readonly onNavigate?: (event: { spaceKey: Account; tabId: string; url: string; sameDocument: boolean }) => void;
+  private readonly onShortcut?: (action: ShortcutAction) => void;
   private activeId: Account | null = null;
   private pendingClaudeLink: PendingClaudeLink | null = null;
   private contentBounds: Rect | null = null;
@@ -117,6 +119,7 @@ export class InstanceManager {
     onChange?: () => void;
     onClaudeLink?: (link: { spaceKey: Account; tabId: string; url: string }) => void;
     onNavigate?: (event: { spaceKey: Account; tabId: string; url: string; sameDocument: boolean }) => void;
+    onShortcut?: (action: ShortcutAction) => void;
   }) {
     this.dataRoot = path.resolve(options.dataRoot);
     this.proxyPort = options.proxyPort;
@@ -125,6 +128,7 @@ export class InstanceManager {
     this.onChange = options.onChange ?? (() => {});
     this.onClaudeLink = options.onClaudeLink;
     this.onNavigate = options.onNavigate;
+    this.onShortcut = options.onShortcut;
     for (const spec of options.accounts) {
       this.registerAccount(spec);
     }
@@ -341,6 +345,8 @@ export class InstanceManager {
           url: msg.url,
           sameDocument: msg.sameDocument
         });
+      } else if (msg.type === 'shortcut') {
+        this.onShortcut?.(msg.action);
       } else if (msg.type === 'claude-link') {
         if (!isMailboxSpace(entry.spec.accountId)) return;
         if (this.onClaudeLink) {
