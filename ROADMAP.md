@@ -1,5 +1,22 @@
 # Windows 同桌面双空间路线图
 
+## Windows 0.11.0 账号环境专项验收
+
+2026-12-15，测试提交 `3123739`、`47efde7`、`02b836b`。[Windows CI 最终报告](https://github.com/ForceMind/Claude-Studio/actions/runs/49571120675) 使用官方 Electron 45.4.1、合成 A/B 资料和两个仅通过回环代理访问的 HTTPS 测试站点。重启及存储隔离通过，**跨环境读数一致性未通过**。本轮只变更测试和文档，没有修改应用行为、替换本机安装或使用真实账号。实验内核未重跑这组专项。
+
+- [独立实例验收](browser/tests/fixtures/account-contexts.mjs) 先按 A/B 顺序启动，完全退出两个账号进程后重新从磁盘读取设置，按 B/A 顺序再启动。A 使用旧资料的缺省配置，B 使用显式保存的配置。核对进程正常退出、切换和重启前后各自读数、Cookie、localStorage、Cache Storage 及 Service Worker 注册。合成标记未串号。两次启动中各环境自身读数稳定。
+- 同一账号各环境与主页面比较共 28 组（2 个账号 × 2 次启动 × 7 种环境）。4 组一致，24 组存在差异或有字段不可用。在 Actions 摘要单列 `INCOMPLETE` 并发出警告。CI 成功表示存储、重启及构建等强制断言通过，不能据此判断所有环境读数一致。
+
+| 环境 | 与主页面的比较 |
+| --- | --- |
+| 第二站点顶层标签 | A、B 首次和重启后均一致，第二站点各自保留独立存储 |
+| Dedicated、Shared、Service Worker | CPU、内存读数均有差异，A 的 Dedicated Worker 另有语言差异 |
+| 跨站 iframe | 时区、CPU、内存、屏幕、音频有差异，A 另有语言差异，GPU 读数不可用 |
+| 同源原生弹窗首屏及再次导航 | Cookie、存储、语言、时区符合预期，CPU、内存、屏幕、音频有差异，GPU 读数不可用 |
+
+- [正式入口双包验收](browser/tests/check-isolated-packages.mjs) 在安装版和便携版分别完成 0.8.6 合成迁移、完整退出重开和清除 A 再重开。两账号主页面读数保持各自基线，B 与共享邮箱保留合成登录，旧分区摘要不变，回退后 A 未恢复旧登录。另有 0.8.2、0.8.6 共享模式迁移重启检查。类型检查通过，单测 118 通过、1 跳过、0 失败。
+- 范围限制：完整跨环境矩阵运行于源码构建的独立账号进程，双包验收读取顶层页面。测试只检验应用级行为，不能证明物理设备不同或真实服务会接受登录。检查报告只记录差异项，不输出原始设备读数和 Cookie。
+
 ## Windows 0.11.0 独立账号设备指纹引擎（第一层）
 
 2026-12-15，按已更新的项目约定（[AGENTS.md](AGENTS.md)，提交 `de7f332`），在独立浏览器主进程与独立资料目录基础上落地 `0.11.0` 第一层每账号确定性设备指纹引擎（无需重编 Chromium，完全向后兼容既有 `settings.json`）：
@@ -8,7 +25,7 @@
   - 每个账号支持持久化的 `fingerprint.device`（16 位十六进制 `seed`、`hardwareConcurrency`、`deviceMemory`、`screenWidth`/`screenHeight`/`devicePixelRatio`、Windows ANGLE `webglVendor`/`webglRenderer`、`canvasNoise`/`audioNoise`）。
   - 既有账号未显式保存 `device` 时按稳定账号 ID 自动派生确定性且互不相同的设备指纹；新增账号自动生成随机种子并持久化；支持严格输入校验与零破坏迁移。
 - **CDP + 页面早期注入引擎（[network.ts](browser/shell/network.ts)）**：
-  - 在 `AccountNetwork.applyEnvironment` 中通过 CDP `Emulation.setHardwareConcurrencyOverride` 与 `Page.addScriptToEvaluateOnNewDocument` 在页面任何脚本执行前注入（覆盖主文档、子 iframe 与原生弹窗），并保留 `Function.prototype.toString` 的 `[native code]` 表现。
+  - 在 `AccountNetwork.applyEnvironment` 中通过 CDP `Emulation.setHardwareConcurrencyOverride` 与 `Page.addScriptToEvaluateOnNewDocument` 为顶层页面配置环境（跨站 iframe 与弹窗的实测限制见上方专项验收），并保留 `Function.prototype.toString` 的 `[native code]` 表现。
   - Canvas 2D（`toDataURL`/`toBlob`/`getImageData`）与 AudioBuffer（`getChannelData`）基于账号稳定种子施加轻量确定性微扰，保证同一账号多次读取一致、不同账号结果互异。
 - **设置与环境卡 UI（[main.ts](browser/shell/main.ts)、[renderer.tsx](browser/shell/renderer.tsx)）**：
   - 账户设置面板展示当前账号的设备指纹摘要并提供「重新生成指纹」按钮（保存后仅重启对应账号实例）。
