@@ -285,7 +285,7 @@ test('邮箱分区拦截 Claude 请求，只向已登记的顶层 GET 发起选�
   assert.deepEqual(offered, [url]);
 });
 
-test('only child frames receive the owner locale and no navigation is paused', async () => {
+test('dedicated workers receive only language, child frames also receive timezone, navigation stays live', async () => {
   const { network } = makeNetwork();
   const owner = await network.connect('A', 42873, { ...profile, language: 'ja-JP', zone: 'Asia/Tokyo' });
   const sent = [];
@@ -298,10 +298,14 @@ test('only child frames receive the owner locale and no navigation is paused', a
       targetInfo: { type }, sessionId, waitingForDebugger: false
     });
   }
-  emit('worker', 'unrelated');
+  emit('service_worker', 'unrelated');
+  emit('shared_worker', 'unrelated');
+  emit('worker', 'dedicated');
   emit('iframe', 'nested');
   await new Promise(resolve => setImmediate(resolve));
-  assert.ok(sent.every(item => item.session === 'nested'));
+  assert.deepEqual(sent.filter(item => item.session !== 'nested'), [
+    { command: 'Emulation.setUserAgentOverride', params: { userAgent: '', acceptLanguage: 'ja-JP,ja' }, session: 'dedicated' }
+  ]);
   assert.equal(sent.find(item => item.command === 'Emulation.setTimezoneOverride').params.timezoneId, 'Asia/Tokyo');
   assert.equal(sent.find(item => item.command === 'Emulation.setUserAgentOverride').params.acceptLanguage, 'ja-JP,ja');
   assert.equal(sent.find(item => item.command === 'Target.setAutoAttach').params.waitForDebuggerOnStart, false);

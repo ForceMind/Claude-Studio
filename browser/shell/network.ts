@@ -26,34 +26,35 @@ type Connection = { status: ShellState['status']; pending: Promise<Space>; space
 const webFilters = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] };
 const detailedClientHintHeaders = new Set(['sec-ch-ua-arch', 'sec-ch-ua-bitness', 'sec-ch-ua-platform-version']);
 
-// Out-of-process frames have a separate locale context. Only forward the site's
-// language and timezone preferences. No page scripts or changes to worker targets.
-async function localizeFrames(contents: WebContents, space: Space): Promise<void> {
+// Chromium may map a browser UI locale to a language-only resource pack.
+// Keep the exact page language for dedicated workers and cross-process frames.
+async function localizeChildren(contents: WebContents, space: Space): Promise<void> {
   const { profile, languages } = space;
   if (profile.language === 'system' && profile.zone === 'system') return;
   const client = contents.debugger;
   const attach = {
     autoAttach: true, flatten: true, waitForDebuggerOnStart: false,
-    filter: [{ type: 'iframe' }, { exclude: true }]
+    filter: [{ type: 'iframe' }, { type: 'worker' }, { exclude: true }]
   };
   const onMessage = (_event: unknown, method: string, params: {
     targetInfo?: { type: string }; sessionId?: string
   }) => {
-    if (method !== 'Target.attachedToTarget' || params.targetInfo?.type !== 'iframe' || !params.sessionId) return;
+    const kind = params.targetInfo?.type;
+    if (method !== 'Target.attachedToTarget' || !params.sessionId || (kind !== 'iframe' && kind !== 'worker')) return;
     const session = params.sessionId;
     const send = async (name: string, args: object) => client.sendCommand(name, args, session);
     const pending = [];
     if (profile.language !== 'system') {
       pending.push(send('Emulation.setUserAgentOverride', { userAgent: '', acceptLanguage: languages.join(',') }));
     }
-    if (profile.zone !== 'system') {
+    if (kind === 'iframe' && profile.zone !== 'system') {
       pending.push(send('Emulation.setTimezoneOverride', { timezoneId: profile.zone }));
     }
-    pending.push(send('Target.setAutoAttach', attach));
+    if (kind === 'iframe') pending.push(send('Target.setAutoAttach', attach));
     // Never suspend navigation or worker startup to configure a child frame.
     void Promise.allSettled(pending).then(results => {
       if (!contents.isDestroyed() && results.some(result => result.status === 'rejected')) {
-        console.warn('Frame locale was not fully applied');
+        console.warn('Child locale was not fully applied');
       }
     });
   };
@@ -64,7 +65,7 @@ async function localizeFrames(contents: WebContents, space: Space): Promise<void
     await client.sendCommand('Target.setAutoAttach', attach);
   } catch {
     cleanup();
-    throw new Error('Frame locale setup failed');
+    throw new Error('Child locale setup failed');
   }
 }
 
@@ -312,8 +313,6 @@ export class AccountNetwork {
         step = '应用网页时区';
         await contents.debugger.sendCommand('Emulation.setTimezoneOverride', { timezoneId: space.profile.zone });
       }
-      step = '应用子页面语言和时区';
-      await localizeFrames(contents, space);
       if (space.deviceFingerprint) {
         step = '应用设备指纹';
         await contents.debugger.sendCommand('Emulation.setHardwareConcurrencyOverride', {
@@ -324,6 +323,10 @@ export class AccountNetwork {
           source: buildFingerprintInitScript(space.deviceFingerprint)
         });
       }
+      // Register child locales after the parent preferences, without interleaving
+      // a cross-process round trip with a native popup's initial navigation.
+      step = '应用子页面语言和时区';
+      await localizeChildren(contents, space);
     }
 
     let timer: ReturnType<typeof setTimeout> | undefined;
