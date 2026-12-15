@@ -76,7 +76,8 @@ async function shellClient(port, child) {
 // Confirm only the native account-clear action in this disposable Windows job.
 async function confirmClear() {
   const script = [
-    'Add-Type -AssemblyName UIAutomationClient',
+    '$ErrorActionPreference = "Stop"',
+    'Add-Type -AssemblyName UIAutomationTypes,UIAutomationClient',
     '$ui = [System.Windows.Automation.AutomationElement]',
     '$scope = [System.Windows.Automation.TreeScope]',
     '$name = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty, "清除本机登录")',
