@@ -193,7 +193,7 @@ export async function checkAccountContexts({ root, temp, executable, origin, cro
     assert.deepEqual(profiles, config.profiles);
     const spawnWorker = createElectronWorkerSpawner({ workerEntryPath, electronExecutable: executable,
       trustedHosts: [origin, crossOrigin].map(url => new URL(url).hostname),
-      trustedCertPemPath: path.join(temp, 'fixture.cer') });
+      trustedCertPemPath: path.join(temp, 'fixture.pem') });
     const children = [];
     const manager = new InstanceManager({
       dataRoot, proxyPort: port, spawnWorker(config) {

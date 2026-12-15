@@ -192,7 +192,9 @@ let target;
 let proxy;
 try {
   generateFixtureCertificate(temp);
-  const certificatePin = new X509Certificate(await readFile(path.join(temp, 'fixture.cer'))).fingerprint256;
+  const certificate = new X509Certificate(await readFile(path.join(temp, 'fixture.cer')));
+  const certificatePin = certificate.fingerprint256;
+  await writeFile(path.join(temp, 'fixture.pem'), certificate.toString(), { flag: 'wx' });
   target = https.createServer({ pfx: await readFile(path.join(temp, 'fixture.pfx')), passphrase }, serve);
   const sitePort = await listen(target);
   const authority = originHost + ':' + sitePort;
