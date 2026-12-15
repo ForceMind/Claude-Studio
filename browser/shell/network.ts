@@ -26,6 +26,54 @@ type Connection = { status: ShellState['status']; pending: Promise<Space>; space
 const webFilters = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] };
 const detailedClientHintHeaders = new Set(['sec-ch-ua-arch', 'sec-ch-ua-bitness', 'sec-ch-ua-platform-version']);
 
+// Out-of-process frames have a separate locale context. Only forward the site's
+// language and timezone preferences. No page scripts or changes to worker targets.
+async function localizeFrames(contents: WebContents, space: Space): Promise<void> {
+  const { profile, languages } = space;
+  if (profile.language === 'system' && profile.zone === 'system') return;
+  const client = contents.debugger;
+  const attach = {
+    autoAttach: true, flatten: true, waitForDebuggerOnStart: true,
+    filter: [{ type: 'iframe' }, { exclude: true }]
+  };
+  const onMessage = (_event: unknown, method: string, params: {
+    targetInfo?: { type: string }; sessionId?: string; waitingForDebugger?: boolean
+  }) => {
+    if (method !== 'Target.attachedToTarget' || params.targetInfo?.type !== 'iframe' || !params.sessionId) return;
+    const session = params.sessionId;
+    const send = async (name: string, args: object) => client.sendCommand(name, args, session);
+    const pending = [];
+    if (profile.language !== 'system') {
+      pending.push(send('Emulation.setUserAgentOverride', { userAgent: '', acceptLanguage: languages.join(',') }));
+    }
+    if (profile.zone !== 'system') {
+      pending.push(send('Emulation.setTimezoneOverride', { timezoneId: profile.zone }));
+    }
+    pending.push(send('Target.setAutoAttach', attach));
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 1500); });
+    void Promise.race([Promise.allSettled(pending), timeout]).then(results => {
+      clearTimeout(timer);
+      if (!results || results.some(result => result.status === 'rejected')) {
+        console.warn('Frame locale was not fully applied');
+      }
+      if (params.waitingForDebugger && !contents.isDestroyed() && client.isAttached()) {
+        // Navigation may have already destroyed the frame.
+        return send('Runtime.runIfWaitingForDebugger', {}).catch(() => {});
+      }
+    });
+  };
+  client.on('message', onMessage);
+  const cleanup = () => client.removeListener('message', onMessage);
+  contents.once('destroyed', cleanup);
+  try {
+    await client.sendCommand('Target.setAutoAttach', attach);
+  } catch {
+    cleanup();
+    throw new Error('Frame locale setup failed');
+  }
+}
+
 export const securePreferences: WebPreferences = {
   sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false,
   webSecurity: true, allowRunningInsecureContent: false, devTools: false
@@ -270,6 +318,8 @@ export class AccountNetwork {
         step = '应用网页时区';
         await contents.debugger.sendCommand('Emulation.setTimezoneOverride', { timezoneId: space.profile.zone });
       }
+      step = '应用子页面语言和时区';
+      await localizeFrames(contents, space);
       if (space.deviceFingerprint) {
         step = '应用设备指纹';
         await contents.debugger.sendCommand('Emulation.setHardwareConcurrencyOverride', {

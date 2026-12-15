@@ -81,7 +81,14 @@ export function createElectronWorkerSpawner(options: {
       trustedCertPemPath: config.trustedCertPemPath ?? options.trustedCertPemPath,
       trustedHosts: config.trustedHosts ?? options.trustedHosts
     }), 'utf8').toString('base64');
-    const args = options.workerEntryPath ? [options.workerEntryPath] : [];
+    // Electron initializes the browser locale before the worker entry point runs.
+    // A renderer's additionalArguments do not set the language for dedicated workers.
+    const args: string[] = [];
+    if (config.profile.language !== 'system') {
+      const [locale] = Intl.getCanonicalLocales(config.profile.language);
+      args.push('--lang=' + locale);
+    }
+    if (options.workerEntryPath) args.push(options.workerEntryPath);
     return spawn(options.electronExecutable, args, {
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       env: {

@@ -98,7 +98,7 @@ function makeContents(id, session, sendCommand) {
     stop() { this.stopped = true; },
     isDestroyed() { return false; },
     getUserAgent() { return 'Chromium test'; },
-    debugger: { attach() {}, sendCommand }
+    debugger: Object.assign(new EventEmitter(), { attach() {}, isAttached: () => true, sendCommand })
   });
 }
 
@@ -283,4 +283,50 @@ test('邮箱分区拦截 Claude 请求，只向已登记的顶层 GET 发起选�
   source.emit('destroyed');
   assert.deepEqual(await navigation(mailbox.session, request), { cancel: true });
   assert.deepEqual(offered, [url]);
+});
+
+test('only child frames receive the owner locale and each paused frame is resumed', async () => {
+  const { network } = makeNetwork();
+  const owner = await network.connect('A', 42873, { ...profile, language: 'ja-JP', zone: 'Asia/Tokyo' });
+  const sent = [];
+  const popup = makeContents(67, owner.session, async (command, params, session) => {
+    if (session) sent.push({ command, params, session });
+  });
+  assert.equal(await network.preparePopup(popup, owner), undefined);
+  function emit(type, sessionId) {
+    popup.debugger.emit('message', {}, 'Target.attachedToTarget', {
+      targetInfo: { type }, sessionId, waitingForDebugger: true
+    });
+  }
+  emit('worker', 'unrelated');
+  emit('iframe', 'nested');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(sent.every(item => item.session === 'nested'));
+  assert.equal(sent.find(item => item.command === 'Emulation.setTimezoneOverride').params.timezoneId, 'Asia/Tokyo');
+  assert.equal(sent.find(item => item.command === 'Emulation.setUserAgentOverride').params.acceptLanguage, 'ja-JP,ja');
+  assert.equal(sent.at(-1).command, 'Runtime.runIfWaitingForDebugger');
+  popup.emit('destroyed');
+  assert.equal(popup.debugger.listenerCount('message'), 0);
+});
+
+test('system locale skips child setup, a rejected setting never leaves the frame paused', async () => {
+  const { network } = makeNetwork();
+  const system = await network.connect('B', 42873, { ...profile, language: 'system', zone: 'system' });
+  const local = makeContents(68, system.session, async command => {
+    assert.notEqual(command, 'Target.setAutoAttach');
+  });
+  assert.equal(await network.preparePopup(local, system), undefined);
+  assert.equal(local.debugger.listenerCount('message'), 0);
+  const owner = await network.connect('A', 42873, profile);
+  const resumed = [];
+  const popup = makeContents(69, owner.session, async (command, params, session) => {
+    if (session && command === 'Emulation.setTimezoneOverride') throw Error('Frame navigated');
+    if (command === 'Runtime.runIfWaitingForDebugger') resumed.push(session);
+  });
+  assert.equal(await network.preparePopup(popup, owner), undefined);
+  popup.debugger.emit('message', {}, 'Target.attachedToTarget', {
+    targetInfo: { type: 'iframe' }, sessionId: 'closing', waitingForDebugger: true
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(resumed, ['closing']);
 });

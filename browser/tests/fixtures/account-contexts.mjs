@@ -191,6 +191,10 @@ function verifyContexts(id, profile, page, result, restart, summary) {
     comparison[key] = Object.keys(checks).filter(field => !checks[field]);
     const missingGPU = row.reading && (!page.webglRenderer || !reading.webglRenderer);
     if (missingGPU) comparison[key] = comparison[key].map(k => k === 'gpu' ? 'gpu-unavailable' : k);
+    if (comparison[key].includes('language')) {
+      console.log('LAB-LOCALE', label, key, 'same primary language',
+        new Intl.Locale(row.language).language === new Intl.Locale(profile.language).language);
+    }
     const verdict = comparison[key].length ? 'INCOMPLETE: ' + comparison[key].join(', ') : 'MATCH';
     summary.push('| ' + label + ' | ' + key + ' | ' + verdict + ' |');
     snapshots[key] = digest(row);
