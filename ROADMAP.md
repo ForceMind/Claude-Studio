@@ -16,7 +16,9 @@
 - **双内核实测结果**：
   - `npm.cmd run typecheck` 通过；`npm.cmd test` 118 通过、1 按平台跳过、0 失败（含 [fingerprint.test.mjs](browser/tests/fingerprint.test.mjs)）。
   - [check-dual-account-fingerprints.mjs](browser/tests/check-dual-account-fingerprints.mjs) 在官方 Electron 45.4.1 与实验 Electron 45.4.1 双内核均通过：实测网页主世界读回账号 A（`8 核 / 8 GB / 1920x1080@1.25 / RTX 3060 / Canvas 79200ec693ec9625`）与账号 B（`12 核 / 4 GB / 2560x1440@1.5 / RX 6600 / Canvas ffbfac8f8941a99e`）全部稳定且互不相同。
-- **已知边界（第二层待按需评估）**：应用层 + CDP 注入尚未覆盖 Dedicated/Service Worker 内部原生 C++ 硬件接口与底层 TLS/HTTP2（JA3/JA4）指纹；本机安装版 `0.11.0` 升级与正式发版待用户确认后执行。
+  - 官方内核 Windows CI [Run #49555439887](https://github.com/ForceMind/Claude-Studio/actions/runs/49555439887)（`c304b25`）全部通过（3m56s）。
+  - 本机实验内核 `0.11.0` 双包构建并通过全量解包校验：便携版（143,877,370 bytes，SHA-256 `b020bbbdd5392537214d7dd0794aa1a2e6b3e4cd5403f9111cfee15735cda522`）与安装版（155,092,993 bytes，SHA-256 `5e3401d707d0d79c2e9819274bb19748d062081b1a0d699421517e6f8de8fe44`）；经授权完成本机安装版静默原位升级至 `0.11.0`（`SetupExitCode=0`），已核实 `app.asar` 版本 `0.11.0` 含独立实例与设备指纹引擎，原用户资料完好保留。
+- **已知边界（第二层待按需评估）**：应用层 + CDP 注入尚未覆盖 Dedicated/Service Worker 内部原生 C++ 硬件接口与底层 TLS/HTTP2（JA3/JA4）指纹；正式签名与公开发行待用户确认后执行。
 
 ## Windows 0.10.0 文档与官网
 
