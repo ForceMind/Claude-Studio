@@ -8,10 +8,10 @@ import { addMailbox, addProfile, checkPort, checkProfile, loadSettings, moveProf
 import { effectiveMailbox } from '../preferences.mjs';
 import { detectWindowsProxyPort } from './proxy-detection';
 import { AccountNetwork, securePreferences } from './network';
-import { address, compareRenderers, environmentWidth, home, linkedTabMode, maxTabs, profileName, restorableURL, sameAccountEnvironment, webURL } from './model';
+import { address, compareRenderers, effectiveProxyPort, environmentWidth, home, linkedTabMode, maxTabs, profileName, restorableURL, sameAccountEnvironment, webURL } from './model';
 import { configuredPageEnvironment, decodePageEnvironment } from './environment';
 import { isClaudeSite, mailboxSpaceKey, restorableHandoffURL, transferableClaudeURL } from './mailbox-route';
-import type { Account, Command, Destination, Mailbox, Page, PageCheck, Profile, Saved, Settings, SettingsPanelKind, ShellState, Tab } from './model';
+import type { Account, Command, Destination, ExitState, Mailbox, Page, PageCheck, Profile, Saved, Settings, SettingsPanelKind, ShellState, Tab } from './model';
 import { initialWorkspace, insertLinkedTab, loadState, makeTab, saveState, saveTabSelection } from './state';
 import { cacheablePageURL, ClosedPages } from './closed-pages';
 import { createProductionUpdates } from './production-updates';
@@ -89,6 +89,7 @@ let queued: Promise<unknown> = Promise.resolve();
 const network = new AccountNetwork(publish);
 let instances: InstanceManager | undefined;
 const instancePageEnv = new Map<string, PageCheck>();
+const instanceExits = new Map<Account, ExitState>();
 const live = new Map<string, LiveTab>();
 let environmentEntry: LiveTab | undefined;
 const closedPages = new ClosedPages(closeView);
@@ -167,7 +168,8 @@ function activeEnvironment(): ShellState['environment'] {
       application === 'applied' && currentPid && others.length
         ? compareRenderers(account, [...runningAccountPids.entries()])
         : 'pending';
-    const status: ShellState['status'] = !settings.port ? 'unset' :
+    const effectivePort = effectiveProxyPort(activeTab.mailboxId ? undefined : settings.profiles[account], settings.port);
+    const status: ShellState['status'] = !effectivePort ? 'unset' :
       snap?.status === 'running' ? 'online' : snap?.status === 'starting' ? 'connecting' : 'offline';
     return {
       configured: configuredPageEnvironment(
@@ -177,7 +179,7 @@ function activeEnvironment(): ShellState['environment'] {
       clientHintsScope: application !== 'applied' ? undefined : 'native',
       versions: { electron: process.versions.electron, chromium: process.versions.chrome },
       status,
-      exit: network.exits.read(account)
+      exit: instanceExits.get(account) ?? { state: 'unmeasured' }
     };
   }
   const entry = live.get(tabId);
@@ -211,7 +213,8 @@ function snapshot(): ShellState {
     const activeTab = space.tabs.find(tab => tab.id === space.active);
     const activeSpaceKey = pageSpace(account, activeTab?.mailboxId);
     const activeSnap = instances.has(activeSpaceKey) ? instances.snapshot(activeSpaceKey) : undefined;
-    const status: ShellState['status'] = !settings.port ? 'unset' :
+    const effectivePort = effectiveProxyPort(activeTab?.mailboxId ? undefined : settings.profiles[account], settings.port);
+    const status: ShellState['status'] = !effectivePort ? 'unset' :
       activeSnap?.status === 'running' ? 'online' : activeSnap?.status === 'starting' ? 'connecting' : 'offline';
     return {
       account, active: space.active, canRestore: space.closed.length > 0,
@@ -254,7 +257,8 @@ function layout(): void {
     const pageHeight = Math.max(content.height - shellHeight, 1);
     const activeSpace = pageSpace(account, selected().mailboxId);
     const crashed = instances.has(activeSpace) && instances.snapshot(activeSpace).status === 'crashed';
-    instances.setHostVisible(!pageOverlay() && !win.isMinimized() && !crashed && Boolean(settings.port));
+    const effectivePort = effectiveProxyPort(selected().mailboxId ? undefined : settings.profiles[account], settings.port);
+    instances.setHostVisible(!pageOverlay() && !win.isMinimized() && !crashed && Boolean(effectivePort));
     instances.setContentBounds({ x: content.x, y: content.y + shellHeight, width: pageWidth, height: pageHeight });
     return;
   }
@@ -729,13 +733,14 @@ function mount(owner: Account, tab: Tab): Promise<LiveTab | undefined> {
   if (opening) return opening;
   const existing = live.get(tab.id);
   if (existing && !existing.view.webContents.isDestroyed()) return Promise.resolve(existing);
-  if (!settings.port || closing || resettingAccount === owner) return Promise.resolve(undefined);
-  failures.delete(tab.id);
-
   const mailboxId = tab.mailboxId;
   if (mailboxId && !Object.hasOwn(settings.mailboxes, mailboxId)) return Promise.resolve(undefined);
   const profile = mailboxId ? { language: 'system', zone: 'system', mail: '' } : settings.profiles[owner];
-  const task = network.connect(pageSpace(owner, mailboxId), settings.port, profile).then(async space => {
+  const targetPort = effectiveProxyPort(mailboxId ? undefined : profile, settings.port);
+  if (!targetPort || closing || resettingAccount === owner) return Promise.resolve(undefined);
+  failures.delete(tab.id);
+
+  const task = network.connect(pageSpace(owner, mailboxId), targetPort, profile).then(async space => {
     if (pending.get(tab.id) !== task || closing) return;
     const entry = constructTab(owner, tab, space);
     const ok = await network.prepare(entry.view.webContents, space, emptyPage,
@@ -788,6 +793,7 @@ function syncInstanceSpecs(): void {
     instances.registerAccount({
       accountId: id,
       profile,
+      proxyPort: effectiveProxyPort(profile, settings.port) ?? undefined,
       initialUrl: firstTab?.url || home,
       initialTabId: firstTab?.id
     });
@@ -796,6 +802,7 @@ function syncInstanceSpecs(): void {
     instances.registerAccount({
       accountId: mailboxSpaceKey(id),
       profile: { language: 'system', zone: 'system', mail: '' },
+      proxyPort: settings.port ?? undefined,
       initialUrl: mailbox.url
     });
   }
@@ -804,7 +811,8 @@ function syncInstanceSpecs(): void {
 function showTab(owner = account, tab = selected(), target?: string, focus = true): void {
   if (instances) {
     publish();
-    if (!settings.port || closing || resettingAccount === owner) return;
+    const targetPort = effectiveProxyPort(tab.mailboxId ? undefined : settings.profiles[owner], settings.port);
+    if (!targetPort || closing || resettingAccount === owner) return;
     syncInstanceSpecs();
     const spaceKey = pageSpace(owner, tab.mailboxId);
     const handoff = handoffTargets.get(tab.id);
@@ -1058,6 +1066,11 @@ async function resetAccount(id: Account, remove: boolean): Promise<void> {
   try {
     await closeAccountContents(id);
     if (closing) return;
+    if (instances) {
+      instanceExits.delete(id);
+      if (remove) await instances.deleteInstanceData(id);
+      else await instances.clearInstanceLogin(id);
+    }
     await network.clearAccountData(id, settings.profiles[id]);
     if (remove) {
       await saveSettings(root, next);
@@ -1306,7 +1319,25 @@ async function dispatch(command: Command): Promise<void> {
       if (!environmentVisible() || command.id !== account || command.tabId !== workspace().active)
         throw new Error('环境卡已切换，请在当前账户重新检测。');
       readActivePageEnvironment(true);
-      if (network.status(account, settings.port) === 'online') network.checkExit(account);
+      if (instances) {
+        const snap = instances.has(account) ? instances.snapshot(account) : undefined;
+        if (snap?.status === 'running' && instanceExits.get(account)?.state !== 'checking') {
+          const targetAccount = account;
+          instanceExits.set(targetAccount, { state: 'checking' });
+          void instances.checkExit(targetAccount).then(
+            address => {
+              instanceExits.set(targetAccount, { state: 'checked', address, checkedAt: Date.now() });
+              if (account === targetAccount && environmentVisible()) publish();
+            },
+            () => {
+              instanceExits.set(targetAccount, { state: 'failed', checkedAt: Date.now() });
+              if (account === targetAccount && environmentVisible()) publish();
+            }
+          );
+        }
+      } else if (network.status(account, effectiveProxyPort(settings.profiles[account], settings.port)) === 'online') {
+        network.checkExit(account);
+      }
       publish();
       break;
     case 'settings':

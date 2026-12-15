@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { ensureInstanceMigrated } from '../instances/migration.ts';
 import { instanceDataDir, InstanceManager } from '../instances/manager.ts';
+import { checkProfile, loadSettings, saveSettings } from '../settings.mjs';
 
 function makeFakeSpawner() {
   let nextPid = 41000;
@@ -173,4 +174,55 @@ test('InstanceManager 隔离 A/B 生命周期、窗口几何同步与单实例�
   assert.equal(manager.snapshot('B').status, 'stopped');
   assert.equal(manager.snapshot('mailbox:work').status, 'stopped');
   assert.equal(children.length, 4);
+});
+
+test('按账号独立 proxyPort 校验、持久化向后兼容与独立实例目录清理', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cb-acct-proxy-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  assert.throws(() => checkProfile({ language: 'en-US', zone: 'UTC', mail: '', proxyPort: 70000 }), /1–65535/);
+  const saved = {
+    port: 7890,
+    profiles: {
+      A: checkProfile({ name: '账号 A', language: 'en-US', zone: 'America/Los_Angeles', mail: '', proxyPort: 18081 }),
+      B: checkProfile({ name: '账号 B', language: 'ja-JP', zone: 'Asia/Tokyo', mail: '' })
+    },
+    mailboxes: {}
+  };
+  await saveSettings(root, saved);
+  const reloaded = await loadSettings(root);
+  assert.equal(reloaded.profiles.A.proxyPort, 18081);
+  assert.equal(reloaded.profiles.B.proxyPort, undefined);
+
+  const { spawnWorker, children } = makeFakeSpawner();
+  const manager = new InstanceManager({
+    dataRoot: root,
+    proxyPort: 7890,
+    accounts: [
+      { accountId: 'A', profile: reloaded.profiles.A, initialUrl: 'https://site.test/a' },
+      { accountId: 'B', profile: reloaded.profiles.B, initialUrl: 'https://site.test/b' }
+    ],
+    spawnWorker
+  });
+
+  await manager.activate('A');
+  await manager.activate('B');
+  const cfgA = children.find(c => c.config.accountId === 'A').config;
+  const cfgB = children.find(c => c.config.accountId === 'B').config;
+  assert.equal(cfgA.proxyPort, 18081, 'Account A uses its dedicated proxyPort');
+  assert.equal(cfgB.proxyPort, 7890, 'Account B inherits shared proxyPort');
+
+  // Seed fake partition files and verify clearInstanceLogin preserves migration-v1.json.
+  const partA = path.join(instanceDataDir(root, 'A'), 'Partitions', 'account-a');
+  await mkdir(partA, { recursive: true });
+  await writeFile(path.join(partA, 'Cookies'), 'a-cookie');
+  await manager.clearInstanceLogin('A');
+  await assert.rejects(readFile(path.join(partA, 'Cookies')));
+  const receiptA = JSON.parse(await readFile(path.join(instanceDataDir(root, 'A'), 'migration-v1.json'), 'utf8'));
+  assert.equal(receiptA.version, 1, 'clearInstanceLogin preserves migration receipt to prevent legacy re-import');
+
+  // deleteInstanceData removes the entire instance directory.
+  await manager.deleteInstanceData('B');
+  await assert.rejects(readFile(path.join(instanceDataDir(root, 'B'), 'migration-v1.json')));
+  await manager.shutdownAll();
 });

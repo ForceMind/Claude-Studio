@@ -61,6 +61,7 @@ export type HostToWorkerMessage =
   | { type: 'focus' }
   | { type: 'eval'; id: string; tabId?: string; code: string }
   | { type: 'read-env'; id: string; tabId?: string }
+  | { type: 'check-exit'; id: string }
   | { type: 'shutdown' };
 
 export type WorkerToHostMessage =
@@ -92,4 +93,5 @@ export type WorkerToHostMessage =
   | { type: 'command-result'; id: string; ok: boolean; value?: unknown; error?: string }
   | { type: 'eval-result'; id: string; ok: boolean; value?: unknown; error?: string }
   | { type: 'env-result'; id: string; ok: boolean; reading?: PageReading; error?: string }
+  | { type: 'exit-result'; id: string; ok: boolean; address?: string; error?: string }
   | { type: 'error'; message: string };

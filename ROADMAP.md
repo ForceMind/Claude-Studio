@@ -54,7 +54,12 @@
 - **正式 `main.ts` 受控独立实例模式集成（已双内核实测）**：
   - [main.ts](browser/shell/main.ts) 在保持默认模式 100% 兼容的前提下，接入 `CLAUDE_BROWSER_ISOLATED_INSTANCES=1` 受控开关：启用后直接复用正式 React 主窗口 UI（标签栏、地址栏、账号切换、环境卡、设置表单、共享邮箱选择器、Claude 链接确认框与错误重试页），底层账号/共享邮箱网页托管全部交由 `InstanceManager` + 独立浏览器主进程，覆盖 `move`/`resize`/`minimize`/`restore`/`close` 同步、前进/后退/刷新/停止、隔离世界环境读数、设置保存后仅重启受影响实例、以及单实例崩溃后点击「重试」恢复。
   - 真实启动正式 `dist-app/main.cjs`（`CLAUDE_BROWSER_ISOLATED_INSTANCES=1`，[check-main-isolated-mode.mjs](browser/tests/check-main-isolated-mode.mjs)）双内核均通过：官方 Electron 45.4.1 首请求 `1172.3 ms`，实验 Electron 45.4.1 首请求 `1418.3 ms`，均确认经账号 A 独立主进程发出 `Accept-Language: ja-JP,ja;q=0.9` 并在 `instances/A/Partitions/account-a` 生成独立资料根与 `migration-v1.json`。
-- **尚未验证 / 后续切换默认模式前置项**：高 DPI 多显示器跨屏拖动与 Win32 Owner Z-order 实机交互体验；`CLAUDE_BROWSER_ISOLATED_INSTANCES=1` 模式下的全套交互（账号移除清理独立目录、0.8.2/0.8.6 正式安装包端到端升级）及是否将其设为默认运行模式的最终决策。
+- **按账号独立代理端口、独立出口检测与实例目录清理（已双内核实测）**：
+  - [settings.mjs](browser/settings.mjs)、[model.ts](browser/shell/model.ts)、[renderer.tsx](browser/shell/renderer.tsx) 新增可选的账号级 `proxyPort`（留空继承共用 `settings.port`，完全向后兼容旧资料）；环境卡标注账号独立端口，独立实例模式下 `check-exit` 由对应账号主进程经各自代理执行 `probeExit`。
+  - [manager.ts](browser/instances/manager.ts) 与 [main.ts](browser/shell/main.ts) 补齐 `clearInstanceLogin`（仅清理 `Partitions`/`Cache`，保留 `migration-v1.json` 防止重启后从旧 `electron/` 迁回已清除登录）与 `deleteInstanceData`（移除账号时停止并删除对应 `instances/<id>` 根目录）。
+  - 双内核真实多进程实测（[check-per-account-proxy.mjs](browser/tests/check-per-account-proxy.mjs)）：官方（A `28212` / B `42124`）与实验（A `48484` / B `41348`）均验证 A 仅走 P1（`en-US/Los_Angeles/available`）、B 仅走 P2（`ja-JP/Tokyo/limited`），停止 P1 后 B 仍经 P2 返回 HTTP 200。
+- **尚未验证 / 后续切换默认模式前置项**：高 DPI 多显示器跨屏拖动与 Win32 Owner Z-order 实机交互体验；以及正式安装版/便携包启用 `CLAUDE_BROWSER_ISOLATED_INSTANCES=1` 的端到端升级演练与是否将其设为默认运行模式的最终决策。
+- **诚实边界重申**：每账号现已具备「独立浏览器主进程 + 独立 `userData` 根目录 + 独立代理端口/语言/时区/字体权限/详细提示限制（实验内核覆盖 Service Worker & SharedWorker）+ 独立清理/崩溃恢复」，属于**应用级独立实例与环境配置隔离**，不伪造物理硬件特征，也不替代 Windows 独立用户/系统级沙盒。
 
 ## Windows 同窗账号进程边界
 

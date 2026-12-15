@@ -2,7 +2,7 @@ import { X509Certificate } from 'node:crypto';
 import { readFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, session, WebContentsView } from 'electron';
-import { decodePageEnvironment } from '../shell/environment.ts';
+import { decodePageEnvironment, probeExit } from '../shell/environment.ts';
 import { isClaudeSite, isMailboxSpace, transferableClaudeURL } from '../shell/mailbox-route.ts';
 import { webURL } from '../shell/model.ts';
 import { AccountNetwork } from '../shell/network.ts';
@@ -390,6 +390,16 @@ async function start(): Promise<void> {
       } catch (err) {
         sendToHost({ type: 'env-result', id: msg.id, ok: false, error: String(err) });
       }
+    } else if (msg.type === 'check-exit') {
+      if (!space?.relay.online) {
+        sendToHost({ type: 'exit-result', id: msg.id, ok: false, error: '本地代理未连通。' });
+        return;
+      }
+      const controller = new AbortController();
+      void probeExit(space.session, space.relay.port, controller.signal).then(
+        address => sendToHost({ type: 'exit-result', id: msg.id, ok: true, address }),
+        err => sendToHost({ type: 'exit-result', id: msg.id, ok: false, error: String(err) })
+      );
     } else if (msg.type === 'shutdown') {
       await shutdown();
     }

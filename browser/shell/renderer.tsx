@@ -5,7 +5,7 @@ import {
   languageOptions, timeZoneOptions, zoneWithCity, mailboxOptions, preferenceGroups,
   chineseLanguage, chineseZone, chineseMailbox, checkLocalFontsOrigin, effectiveMailbox
 } from '../preferences.mjs';
-import { compareEnvironment, environmentWidth, home, profileName, sameAccountEnvironment, webURL } from './model';
+import { compareEnvironment, effectiveProxyPort, environmentWidth, home, profileName, sameAccountEnvironment, webURL } from './model';
 import type { Account, AccountEnvironment, Bridge, Command, Profile, ShellState } from './model';
 import { visibleTabs } from './tab-layout';
 import './renderer.css';
@@ -93,6 +93,7 @@ function accountSettingsForm(profile: Profile | undefined, id: Account) {
     language: profile?.language ?? 'en-US',
     zone: profile?.zone ?? 'system',
     mail: effectiveMailbox(profile?.mail ?? ''),
+    proxyPort: profile?.proxyPort ? String(profile.proxyPort) : '',
     fontAccess: localFontsOrigin ? 'site' : 'blocked',
     localFontsOrigin,
     limitClientHints: profile?.fingerprint?.limitClientHints ?? false
@@ -124,7 +125,7 @@ function SettingsPanel({ state, send }: {
   }
   const dirty = port !== (state.settings.port?.toString() ?? '') ||
     form.name !== stored.name || form.language !== stored.language || form.zone !== stored.zone ||
-    form.mail !== stored.mail || form.fontAccess !== stored.fontAccess || form.limitClientHints !== stored.limitClientHints ||
+    form.mail !== stored.mail || form.proxyPort !== stored.proxyPort || form.fontAccess !== stored.fontAccess || form.limitClientHints !== stored.limitClientHints ||
     (form.fontAccess === 'site' && form.localFontsOrigin !== stored.localFontsOrigin);
   const profileIds = Object.keys(state.settings.profiles);
   const position = profileIds.indexOf(id);
@@ -184,8 +185,10 @@ function SettingsPanel({ state, send }: {
         return;
       }
     }
+    const trimmedProxy = form.proxyPort.trim();
     const profile: Profile = {
       name: form.name.trim(), language: form.language.trim(), zone: form.zone.trim(), mail: form.mail.trim(),
+      ...(trimmedProxy ? { proxyPort: Number(trimmedProxy) } : {}),
       fingerprint: { version: 1, localFontsOrigin, limitClientHints: form.limitClientHints }
     };
     setSaving(true);
@@ -245,6 +248,10 @@ function SettingsPanel({ state, send }: {
     <label>账号名称
       <input autoFocus={adding} required maxLength={40} value={form.name} placeholder="例如：个人、工作"
         disabled={busy} onChange={e => setForm({ ...form, name: e.target.value })}/>
+    </label>
+    <label>此账号独立代理端口（可选）
+      <input type="number" min="1" max="65535" step="1" value={form.proxyPort} placeholder="留空则使用上方共用代理端口"
+        disabled={busy} onChange={e => setForm({ ...form, proxyPort: e.target.value })}/>
     </label>
     <fieldset className="font-access-settings" disabled={busy}>
       <legend>账号环境 · {form.name.trim() || '新账号'}</legend>
@@ -478,7 +485,12 @@ function EnvironmentCard({ state, environment, send }: {
         <dt>代理状态</dt>
         <dd>
           <span className="proxy-status" data-status={status}>{statusText[status]}</span>
-          {state.settings.port && <small>127.0.0.1:{state.settings.port}</small>}
+          {(() => {
+            const activePort = effectiveProxyPort(mailbox ? undefined : profile, state.settings.port);
+            if (!activePort) return null;
+            const dedicated = !mailbox && Boolean(profile.proxyPort);
+            return <small>127.0.0.1:{activePort}{dedicated ? '（账号独立）' : ''}</small>;
+          })()}
         </dd>
       </div>
       <div>

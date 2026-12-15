@@ -32,9 +32,10 @@ export function checkPort(value) {
 
 export function checkProfile(profile) {
   if (!profile || typeof profile !== 'object') throw new Error('账户设置格式错误。');
-  const { language, zone, mail, name } = profile;
+  const { language, zone, mail, name, proxyPort } = profile;
   if (typeof language !== 'string' || typeof zone !== 'string' || typeof mail !== 'string')
     throw new Error('账户设置格式错误。');
+  if (proxyPort !== undefined && proxyPort !== null) checkPort(proxyPort);
   try {
     if (language !== 'system') Intl.getCanonicalLocales(language);
     if (zone !== 'system') new Intl.DateTimeFormat('en', { timeZone: zone });
@@ -49,7 +50,11 @@ export function checkProfile(profile) {
     throw new Error('请输入 1–40 个字符的账号名称。');
   }
   const fingerprint = profile.fingerprint;
-  const checked = { language, zone, mail, ...(name !== undefined ? { name: name.trim() } : {}) };
+  const checked = {
+    language, zone, mail,
+    ...(name !== undefined ? { name: name.trim() } : {}),
+    ...(proxyPort !== undefined && proxyPort !== null ? { proxyPort } : {})
+  };
   if (fingerprint === undefined) return checked;
   if (fingerprint?.version !== 1) throw new Error('指纹隐私配置版本无效。');
   const origin = fingerprint.localFontsOrigin;

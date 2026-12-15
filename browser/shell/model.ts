@@ -5,8 +5,14 @@ export type Profile = {
   zone: string;
   mail: string;
   name?: string;
+  proxyPort?: number | null;
   fingerprint?: { version: 1; localFontsOrigin: string | null; limitClientHints?: boolean };
 };
+
+export function effectiveProxyPort(profile: Profile | undefined, sharedPort: number | null): number | null {
+  return profile?.proxyPort ?? sharedPort;
+}
+
 // Resolve legacy settings without rewriting the user's profile on startup.
 export function accountEnvironment(profile: Profile) {
   return {
@@ -20,7 +26,8 @@ export function sameAccountEnvironment(a: Profile, b: Profile): boolean {
   const left = accountEnvironment(a);
   const right = accountEnvironment(b);
   return left.language === right.language && left.zone === right.zone &&
-    left.localFontsOrigin === right.localFontsOrigin && left.limitClientHints === right.limitClientHints;
+    left.localFontsOrigin === right.localFontsOrigin && left.limitClientHints === right.limitClientHints &&
+    (a.proxyPort ?? null) === (b.proxyPort ?? null);
 }
 
 export type SettingsPanelKind = 'settings' | 'add-account' | 'mailboxes' | null;

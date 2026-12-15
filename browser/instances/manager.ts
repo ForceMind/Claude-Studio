@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
@@ -24,6 +25,7 @@ export type SpawnWorker = (config: InstanceLaunchConfig) => ManagedChild;
 export type AccountSpec = {
   accountId: Account;
   profile: Profile;
+  proxyPort?: number;
   initialUrl: string;
   initialTabId?: string;
 };
@@ -265,10 +267,11 @@ export class InstanceManager {
     entry.lastSignal = null;
     entry.visible = false;
 
+    const effectivePort = entry.spec.proxyPort ?? entry.spec.profile.proxyPort ?? this.proxyPort;
     const child = this.spawnWorker({
       accountId: entry.spec.accountId,
       userDataDir: entry.userDataDir,
-      proxyPort: this.proxyPort,
+      proxyPort: effectivePort,
       profile: entry.spec.profile,
       initialUrl: entry.url || entry.spec.initialUrl,
       initialTabId: entry.spec.initialTabId
@@ -352,6 +355,12 @@ export class InstanceManager {
         entry.pendingRequests.delete(msg.id);
         if (msg.ok && msg.reading) pending.resolve(msg.reading);
         else pending.reject(new Error(msg.error || '无法读取实例网页环境。'));
+      } else if (msg.type === 'exit-result') {
+        const pending = entry.pendingRequests.get(msg.id);
+        if (!pending) return;
+        entry.pendingRequests.delete(msg.id);
+        if (msg.ok && msg.address) pending.resolve(msg.address);
+        else pending.reject(new Error(msg.error || '无法检测实例出口地址。'));
       }
     });
 
@@ -497,6 +506,32 @@ export class InstanceManager {
 
   readPageEnvironment(accountId: Account, tabId?: string): Promise<PageReading> {
     return this.request<PageReading>(accountId, id => ({ type: 'read-env', id, tabId }));
+  }
+
+  checkExit(accountId: Account): Promise<string> {
+    return this.request<string>(accountId, id => ({ type: 'check-exit', id }));
+  }
+
+  /**
+   * Clears login/site data inside an isolated instance while keeping `migration-v1.json`
+   * so restarting the instance does not re-import cleared legacy credentials.
+   */
+  async clearInstanceLogin(accountId: Account): Promise<void> {
+    const entry = this.requireEntry(accountId);
+    await this.stop(accountId);
+    await rm(path.join(entry.userDataDir, 'Partitions'), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await rm(path.join(entry.userDataDir, 'Cache'), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  /**
+   * Stops and removes the entire isolated instance root directory when an account is removed.
+   */
+  async deleteInstanceData(accountId: Account): Promise<void> {
+    const entry = this.entries.get(accountId);
+    if (!entry) return;
+    const dir = entry.userDataDir;
+    await this.removeAccount(accountId);
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 
   async stop(accountId: Account): Promise<void> {
