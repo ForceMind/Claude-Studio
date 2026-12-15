@@ -1,7 +1,7 @@
 // Run only behind the existing two-host HTTPS loopback fixture.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { copyFile } from 'node:fs/promises';
+import { appendFile, copyFile } from 'node:fs/promises';
 import path from 'node:path';
 import { build } from 'esbuild';
 import { createElectronWorkerSpawner, InstanceManager } from '../../instances/manager.ts';
@@ -35,11 +35,12 @@ export function serveContext(req, res, pathname, origin) {
   }
   if (!['main', 'frame', 'popup', 'next'].includes(route)) return res.writeHead(404).end();
   const headers = { 'Content-Type': 'text/html; charset=utf-8' };
-  const reply = route === 'main' ? '' : `<script>
+  const language = JSON.stringify(req.headers['accept-language']?.split(',')[0] ?? '').replaceAll('<', '\\u003c');
+  const reply = route === 'main' ? `<script>window.fixtureLanguage = ${language}</script>` : `<script>
     const target = window.opener || parent;
     const report = { route: ${JSON.stringify(route)}, reading: ${probeCode},
       language: navigator.language, zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      http: ${JSON.stringify(req.headers['accept-language']?.split(',')[0] ?? '').replaceAll('<', '\\u003c')},
+      http: ${language},
       owner: localStorage.getItem('owner'), cookie: document.cookie };
     target.postMessage(report, ${JSON.stringify(origin)});
     if (report.route === 'popup') location.replace('./next');
@@ -135,7 +136,29 @@ export function verifyPage(read, device, label) {
   return digest(read);
 }
 
-function verifyContexts(id, profile, page, result, restart) {
+async function readOtherSite(manager, id, crossOrigin, restart) {
+  const tab = 'other-site';
+  await manager.openTab(id, tab, crossOrigin + prefix + 'main', false);
+  try {
+    const row = await manager.evalInPage(id, `(() => {
+      const previous = localStorage.getItem('other-owner');
+      if (!${restart}) localStorage.setItem('other-owner', ${JSON.stringify(id)});
+      return { reading: ${probeCode}, language: navigator.language, http: window.fixtureLanguage,
+        zone: Intl.DateTimeFormat().resolvedOptions().timeZone, origin: location.origin,
+        previous, owner: localStorage.getItem('other-owner'), primary: localStorage.getItem('owner'), cookie: document.cookie };
+    })()`, tab);
+    assert.equal(row.origin, crossOrigin);
+    assert.equal(row.primary, null, 'primary site storage must not reach other site');
+    assert.equal(row.previous, restart ? id : null, id + ' other site persisted owner');
+    assert.equal(row.cookie, '', 'primary site cookie must not reach other site');
+    delete row.previous;
+    return row;
+  } finally {
+    manager.closeTab(id, tab);
+  }
+}
+
+function verifyContexts(id, profile, page, result, restart, summary) {
   const label = id + (restart ? '/restart' : '/first');
   assert.deepEqual(result.previous, restart ? [id, id, 'owner=' + id] : [null, null, ''], label + ' persisted stores');
   assert.equal(result.existing, restart, label + ' service registration');
@@ -143,7 +166,7 @@ function verifyContexts(id, profile, page, result, restart) {
   assert.equal(result.zone, profile.zone);
   const comparison = {};
   const snapshots = {};
-  for (const key of ['dedicatedWorker', 'sharedWorker', 'serviceWorker', 'frame', 'popup', 'next']) {
+  for (const key of ['dedicatedWorker', 'sharedWorker', 'serviceWorker', 'otherSite', 'frame', 'popup', 'next']) {
     const row = result[key];
     const reading = row.reading ?? row;
     assert.ok(row.language && row.zone && Number.isInteger(reading.hardwareConcurrency), label + '/' + key);
@@ -152,7 +175,7 @@ function verifyContexts(id, profile, page, result, restart) {
       assert.equal(row.cookie, '', 'cross-origin frame must not inherit primary cookie');
     } else {
       assert.equal(row.owner, id, label + '/' + key + ' storage');
-      if (row.reading) assert.equal(row.cookie, 'owner=' + id, label + '/' + key + ' cookie');
+      if (key === 'popup' || key === 'next') assert.equal(row.cookie, 'owner=' + id, label + '/' + key + ' cookie');
     }
     const checks = {
       language: row.language === profile.language, timezone: row.zone === profile.zone,
@@ -166,6 +189,10 @@ function verifyContexts(id, profile, page, result, restart) {
       audio: reading.audioStable && reading.audioSum === page.audioSum
     });
     comparison[key] = Object.keys(checks).filter(field => !checks[field]);
+    const missingGPU = row.reading && (!page.webglRenderer || !reading.webglRenderer);
+    if (missingGPU) comparison[key] = comparison[key].map(k => k === 'gpu' ? 'gpu-unavailable' : k);
+    const verdict = comparison[key].length ? 'INCOMPLETE: ' + comparison[key].join(', ') : 'MATCH';
+    summary.push('| ' + label + ' | ' + key + ' | ' + verdict + ' |');
     snapshots[key] = digest(row);
   }
   console.log('LAB-CONTEXT', label, 'storage OK; differing or unavailable fields', JSON.stringify(comparison));
@@ -188,6 +215,9 @@ export async function checkAccountContexts({ root, temp, executable, origin, cro
   await saveSettings(dataRoot, config);
   const baseline = {};
   const contexts = {};
+  const summary = ['### Account context comparisons', '',
+    'Restart stability and storage isolation are enforced separately. INCOMPLETE means the context did not pass full parity.',
+    '', '| Account / launch | Context | Compared with main document |', '|---|---|---|'];
   for (const restart of [false, true]) {
     const { profiles, port } = await loadSettings(dataRoot);
     assert.deepEqual(profiles, config.profiles);
@@ -210,7 +240,8 @@ export async function checkAccountContexts({ root, temp, executable, origin, cro
         const page = await manager.evalInPage(id, probeCode);
         const actual = verifyPage(page, resolveDeviceFingerprint(id, profiles[id]), id);
         const result = await manager.evalInPage(id, '(' + collect + ')(...' + JSON.stringify([id, restart, crossOrigin]) + ')');
-        const current = verifyContexts(id, profiles[id], page, result, restart);
+        result.otherSite = await readOtherSite(manager, id, crossOrigin, restart);
+        const current = verifyContexts(id, profiles[id], page, result, restart, summary);
         if (restart) {
           assert.ok(actual === baseline[id], id + ' primary reading changed after restart');
           for (const key of Object.keys(current)) {
@@ -233,4 +264,9 @@ export async function checkAccountContexts({ root, temp, executable, origin, cro
     assert.ok(children.every(child => child.exitCode === 0), 'Both account processes must exit cleanly');
   }
   console.log('LAB-CONTEXT A/B switch, cold restart and storage isolation passed');
+  const failed = summary.filter(line => line.includes('| INCOMPLETE:')).length;
+  if (failed) console.warn('::warning::Account context parity incomplete for ' + failed + ' observations. See comparison table.');
+  if (process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_STEP_SUMMARY) {
+    await appendFile(process.env.GITHUB_STEP_SUMMARY, summary.join('\n') + '\n');
+  }
 }
