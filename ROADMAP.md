@@ -5,7 +5,13 @@
 - 已复现。基线 `f640cfe` 上以合成 A、B 在无端口、实例未启动时清除 A 并移除 B，主壳仍向 `persist:account-A`、`persist:account-B` 各调用一次清理。与旧分区作为回滚备份的约定冲突。
 - 独立模式不再清理旧分区。清除或移除前按账号在 `instances/.login-resets/` 原子更新随机代号。迁移与本版本共享模式识别代号，已清账号在共享模式改用新的分区，重复清理会更换代号。未清账号和邮箱沿用原分区。清理等待在途迁移并阻止迟到启动。
 - 保护范围为旧 `electron/Partitions/` 中的账号数据。主壳仍将 `electron/` 用作 userData，整个目录并非只读。保留的旧数据未物理擦除，旧 EXE 不识别新标记。不能把运行旧 EXE 视为本版本的回退开关。
-- 本地类型检查及 36 项针对性合成测试通过，含未迁移、清理并发、移除重用、损坏记录和单进程回退。双包实测待回填。
+- 本地类型检查及 36 项针对性合成测试通过，含未迁移、清理并发、移除重用、损坏记录和单进程回退。[官方 Windows CI](https://github.com/ForceMind/Claude-Studio/actions/runs/49536971271/job/152515719995) 在 `8fb5a19` 上通过，117 通过、1 跳过。两种 EXE 均验证 0.8.6 合成资料迁移、清除 A 后独立模式重启，旧分区文件清单和内容摘要未变，B 与邮箱登录仍在，单进程回退时 A 的首请求不带旧 Cookie。[实验内核 Windows CI](https://github.com/ForceMind/Claude-Studio/actions/runs/49540697261/job/152528786652) 在同一提交复验通过，117 通过、1 跳过、0 失败。ZIP 和 EXE 摘要符合固定值；两包通过相同的分区摘要、Cookie 及回退断言。移除账号和迁移并发使用合成单测，双包原生对话框实测的是清除 A。
+- [实验内核 0.10.0 未签名检查包和 SHA256SUMS.txt](https://github.com/ForceMind/Claude-Studio/actions/runs/49540697261/artifacts/16879523982) 保留 3 天。下表为 Windows runner 启动到合成 A 页面就绪的单次读数。测试使用合成资料，未操作真实账号、替换本机安装或公开发布。临时草稿、分片、密钥及哈希变量均已清理。
+
+| 实验内核检查包 | 首次迁移 | 重启 | 清除后重启 | SHA-256 |
+| --- | ---: | ---: | ---: | --- |
+| ClaudeBrowser.exe | 10890 ms | 12338 ms | 9434 ms | `5f2d1296c2b2387302b2f38c303e6af0a231d35d1ca56b9a12ce977f3b4d72d1` |
+| ClaudeBrowser-Setup.exe 安装后 | 1304 ms | 962 ms | 1067 ms | `81660d063b52ce4a183e321acad44e5410f2643595cc0a0eb319f5e8f6ba9a71` |
 
 ## Windows 0.10.0 独立实例 P0 修复与接手
 
