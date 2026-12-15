@@ -35,7 +35,7 @@ const installDir = process.env.PORTABLE_EXECUTABLE_DIR ||
   (app.isPackaged ? path.dirname(process.execPath) : app.getAppPath());
 const productionBuild = app.isPackaged && typeof __DESKTOP_RELEASE__ !== 'undefined' && __DESKTOP_RELEASE__ !== null;
 const dataOverride = productionBuild ? undefined : process.env.CLAUDE_BROWSER_DATA_DIR;
-const isolatedInstances = process.env.CLAUDE_BROWSER_ISOLATED_INSTANCES === '1' &&
+const isolatedInstances = process.env.CLAUDE_BROWSER_ISOLATED_INSTANCES !== '0' &&
   !process.argv.includes('--shared-browser-process');
 const taskbar = windowsTaskbarDetails(installedEdition ? 'installed' : 'portable',
   installedEdition ? process.execPath : process.env.PORTABLE_EXECUTABLE_FILE);

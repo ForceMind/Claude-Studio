@@ -105,14 +105,12 @@ await writeFile(path.join(dataDir, 'window-state.json'), JSON.stringify({
   bounds: { width: 1080, height: 740, maximized: false }
 }));
 
+const launchEnv = { ...process.env, CLAUDE_BROWSER_DATA_DIR: dataDir };
+delete launchEnv.CLAUDE_BROWSER_ISOLATED_INSTANCES;
 const t0 = performance.now();
 const child = spawn(executable, [path.join(root, 'dist-app', 'main.cjs')], {
   stdio: ['ignore', 'pipe', 'pipe'],
-  env: {
-    ...process.env,
-    CLAUDE_BROWSER_DATA_DIR: dataDir,
-    CLAUDE_BROWSER_ISOLATED_INSTANCES: '1'
-  }
+  env: launchEnv
 });
 
 let stderr = '';
@@ -165,11 +163,7 @@ try {
   phase = 'restart';
   child2 = spawn(executable, [path.join(root, 'dist-app', 'main.cjs')], {
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      CLAUDE_BROWSER_DATA_DIR: dataDir,
-      CLAUDE_BROWSER_ISOLATED_INSTANCES: '1'
-    }
+    env: launchEnv
   });
   child2.stderr.on('data', chunk => { stderr += chunk.toString(); });
   await Promise.race([

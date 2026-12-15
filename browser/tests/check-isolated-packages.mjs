@@ -133,8 +133,10 @@ async function exercise({ exe, data, edition, phase, observed, a, b, mail, accou
   await new Promise(resolve => probe.close(resolve));
   observed.length = 0;
   const start = performance.now();
+  const env = { ...process.env };
+  delete env.CLAUDE_BROWSER_ISOLATED_INSTANCES;
   const child = spawn(exe, ['--remote-debugging-address=' + loopback, '--remote-debugging-port=' + port], {
-    env: { ...process.env, CLAUDE_BROWSER_ISOLATED_INSTANCES: '1' }, stdio: 'ignore', timeout: 120000
+    env, stdio: 'ignore', timeout: 120000
   });
   const exit = once(child, 'exit');
   exit.catch(() => {});

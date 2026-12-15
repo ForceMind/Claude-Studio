@@ -217,7 +217,9 @@ async function start(t, release, {
   if (installed) process.resourcesPath = resources;
   const previous = process.env.PORTABLE_EXECUTABLE_DIR;
   const previousOverride = process.env.CLAUDE_BROWSER_DATA_DIR;
+  const previousIsolated = process.env.CLAUDE_BROWSER_ISOLATED_INSTANCES;
   process.env.PORTABLE_EXECUTABLE_DIR = root;
+  process.env.CLAUDE_BROWSER_ISOLATED_INSTANCES = '0';
   if (release) process.env.CLAUDE_BROWSER_DATA_DIR = path.join(root, 'should-not-be-used');
   else delete process.env.CLAUDE_BROWSER_DATA_DIR;
   dispose = async () => {
@@ -233,6 +235,8 @@ async function start(t, release, {
     else process.env.PORTABLE_EXECUTABLE_DIR = previous;
     if (previousOverride === undefined) delete process.env.CLAUDE_BROWSER_DATA_DIR;
     else process.env.CLAUDE_BROWSER_DATA_DIR = previousOverride;
+    if (previousIsolated === undefined) delete process.env.CLAUDE_BROWSER_ISOLATED_INSTANCES;
+    else process.env.CLAUDE_BROWSER_ISOLATED_INSTANCES = previousIsolated;
   };
   const nativeRequire = createRequire(import.meta.url);
   const module = { exports: {} };

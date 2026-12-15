@@ -33,7 +33,7 @@ async function runParent() {
     } }));
     const child = spawn(process.env.NATIVE_EXE || require('electron'),
       ['--user-data-dir=' + path.join(data, 'electron'), __filename], {
-        env: { ...process.env, CLAUDE_BROWSER_DATA_DIR: data }, stdio: 'inherit', timeout: 60000
+        env: { ...process.env, CLAUDE_BROWSER_DATA_DIR: data, CLAUDE_BROWSER_ISOLATED_INSTANCES: '0' }, stdio: 'inherit', timeout: 60000
       });
     const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
     assert.equal(code, 0, 'page publish probe');

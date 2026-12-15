@@ -118,7 +118,7 @@ try {
       const unpacked = path.join(root, 'shell-' + source + '-' + phase);
       extractAll(archive, unpacked);
       const entry = path.join(unpacked, 'dist-app', 'main.cjs');
-      const env = { ...process.env, CLAUDE_BROWSER_DATA_DIR: data };
+      const env = { ...process.env, CLAUDE_BROWSER_DATA_DIR: data, CLAUDE_BROWSER_ISOLATED_INSTANCES: '0' };
       delete env.ELECTRON_RUN_AS_NODE;
       delete env.PORTABLE_EXECUTABLE_DIR;
       // Pass one JSON argument so Electron's launcher does not parse a positional URL as its target.
