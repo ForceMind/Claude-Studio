@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -125,6 +125,18 @@ throw "Missing native account-clear confirmation"
     Buffer.from(script, 'utf16le').toString('base64')], { timeout: 16000 });
 }
 
+async function legacyDigest(data) {
+  const root = path.join(data, 'electron', 'Partitions');
+  const hash = createHash('sha256');
+  for (const item of (await readdir(root, { recursive: true, withFileTypes: true }))
+    .map(d => ({ name: path.relative(root, path.join(d.parentPath, d.name)), file: d.isFile() }))
+    .sort((a, b) => a.name.localeCompare(b.name))) {
+    hash.update(JSON.stringify(item));
+    if (item.file) hash.update(createHash('sha256').update(await readFile(path.join(root, item.name))).digest());
+  }
+  return hash.digest('hex');
+}
+
 async function exercise({ exe, data, edition, phase, observed, a, b, mail, accountBTab }) {
   const probe = http.createServer();
   probe.listen(0, loopback);
@@ -135,6 +147,7 @@ async function exercise({ exe, data, edition, phase, observed, a, b, mail, accou
   const start = performance.now();
   const env = { ...process.env };
   delete env.CLAUDE_BROWSER_ISOLATED_INSTANCES;
+  if (phase === 'rollback') env.CLAUDE_BROWSER_ISOLATED_INSTANCES = '0';
   const child = spawn(exe, ['--remote-debugging-address=' + loopback, '--remote-debugging-port=' + port], {
     env, stdio: 'ignore', timeout: 120000
   });
@@ -155,8 +168,16 @@ async function exercise({ exe, data, edition, phase, observed, a, b, mail, accou
       });
       assert.deepEqual(observed.filter(hit => hit.route === route).map(hit => hit.cookie), [cookie], route);
     };
-    await expectTab('A', a, 'a', phase === 'cleared' ? '' : 'legacy=account-a');
+    await expectTab('A', a, 'a', ['cleared', 'rollback'].includes(phase) ? '' : 'legacy=account-a');
     const firstMs = Math.round(performance.now() - start);
+    if (phase === 'rollback') {
+      await shell.send({ type: 'environment', open: true });
+      assert.equal((await shell.read()).environment?.processIsolation, 'shared-browser');
+      shell.close();
+      assert.equal((await exit)[0], 0);
+      console.log(edition, 'shared rollback A has no legacy cookie');
+      return;
+    }
     await shell.send({ type: 'account', id: 'B' });
     await expectTab('B', b, 'mail', 'legacy=mail');
     await shell.send({ type: 'select', id: accountBTab });
@@ -232,12 +253,16 @@ export async function checkIsolatedPackages({ packages, root, seed, a, b, mail }
           ['/S', '/D=' + installed], { timeout: 90000 });
       }
       const exe = path.join(isSetup ? installed : portable, 'ClaudeBrowser.exe');
+      const before = await legacyDigest(data);
       let receipts;
       for (const phase of ['upgrade', 'restart', 'cleared']) {
         const result = await exercise({ exe, data, edition, phase, observed, a, b, mail, accountBTab });
         if (receipts) assert.deepEqual(result, receipts, 'migration must not repeat');
         receipts = result;
+        assert.equal(await legacyDigest(data), before, edition + ' ' + phase + ': legacy partitions changed');
       }
+      console.log(edition, 'legacy partitions unchanged across migration, clear and restart');
+      await exercise({ exe, data, edition, phase: 'rollback', observed, a, b, mail, accountBTab });
     }
   } finally {
     proxy.closeAllConnections();

@@ -18,6 +18,7 @@ import { createProductionUpdates } from './production-updates';
 import type { ProductionUpdates } from './production-updates';
 import { choosePortableDirectory, installedMarker, readInstalledChoice, saveInstalledChoice, windowsTaskbarDetails } from './windows-edition';
 import { createElectronWorkerSpawner, InstanceManager } from '../instances/manager';
+import { sharedPartition } from '../instances/migration';
 import type { ShortcutAction } from '../instances/protocol';
 
 declare const __DESKTOP_RELEASE__: unknown;
@@ -88,7 +89,7 @@ const stateWriteError = '无法保存标签和窗口状态。请检查应用目�
 let navigationSaveTimer: NodeJS.Timeout | undefined;
 let queued: Promise<unknown> = Promise.resolve();
 
-const network = new AccountNetwork(publish);
+const network = new AccountNetwork(publish, id => sharedPartition(root, id));
 let instances: InstanceManager | undefined;
 const instancePageEnv = new Map<string, PageCheck>();
 const instanceExits = new Map<Account, ExitState>();
@@ -1066,6 +1067,7 @@ async function resetAccount(id: Account, remove: boolean): Promise<void> {
   const { response } = await dialog.showMessageBox(win!, {
     type: 'warning', message: action + '「' + label + '」？',
     detail: '将关闭该账号的网页，清除其 Cookie、网站存储和缓存，网站本地草稿也可能丢失。邮箱空间的登录由邮箱空间保存。' +
+      (instances ? '旧版备份会保留，本版本不会再载入该账号的旧登录。' : '') +
       (remove ? '该账号的设置和本机标签记录也会删除。' : '该账号的设置和已保存的标签地址会保留。'),
     buttons: ['取消', action], defaultId: 0, cancelId: 0, noLink: true
   });
@@ -1078,8 +1080,9 @@ async function resetAccount(id: Account, remove: boolean): Promise<void> {
       instanceExits.delete(id);
       if (remove) await instances.deleteInstanceData(id);
       else await instances.clearInstanceLogin(id);
+    } else {
+      await network.clearAccountData(id, settings.profiles[id]);
     }
-    await network.clearAccountData(id, settings.profiles[id]);
     if (remove) {
       await saveSettings(root, next);
       settings = next;

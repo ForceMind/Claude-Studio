@@ -29,8 +29,8 @@ function restrictClientHints(id: Account, profile?: Profile): boolean {
 // Claims persist for the lifetime of the Electron session, including reconnects and cleanup.
 const sessionOwners = new WeakMap<Session, Account>();
 
-export function openAccountSession(id: Account, profile?: Profile): AccountSession {
-  const current = resolvePartition(id, profile);
+export function openAccountSession(id: Account, profile?: Profile, partition = partitionForSpace(id)): AccountSession {
+  const current = resolvePartition(id, profile, partition);
   const owner = sessionOwners.get(current);
   if (current === session.defaultSession || (owner !== undefined && owner !== id)) {
     throw new Error('账号会话归属冲突，已阻止使用该会话。');
@@ -39,8 +39,7 @@ export function openAccountSession(id: Account, profile?: Profile): AccountSessi
   return current;
 }
 
-function resolvePartition(id: Account, profile?: Profile): AccountSession {
-  const partition = partitionForSpace(id);
+function resolvePartition(id: Account, profile: Profile | undefined, partition: string): AccountSession {
   const candidate = session.defaultSession as AccountSession | undefined;
   if (typeof candidate?.setRestrictHighEntropyUserAgentHints !== 'function') {
     return session.fromPartition(partition);
@@ -59,7 +58,7 @@ export class AccountNetwork {
 
   readonly exits: ExitChecks;
 
-  constructor(private changed: () => void) {
+  constructor(private changed: () => void, private readonly partition = partitionForSpace) {
     this.exits = new ExitChecks(changed);
   }
 
@@ -99,7 +98,7 @@ export class AccountNetwork {
     });
     try {
       const configured = this.sessions.get(id);
-      const accountSession = configured ?? openAccountSession(id, profile);
+      const accountSession = configured ?? openAccountSession(id, profile, this.partition(id));
       const languages = languagesFor(profile.language, app.getPreferredSystemLanguages());
       const header = acceptLanguage(languages);
       const limitClientHints = restrictClientHints(id, profile);
@@ -308,7 +307,7 @@ export class AccountNetwork {
 
   async clearAccountData(id: Account, profile: Profile): Promise<void> {
     await this.disconnect(id);
-    const accountSession = this.sessions.get(id) ?? openAccountSession(id, profile);
+    const accountSession = this.sessions.get(id) ?? openAccountSession(id, profile, this.partition(id));
     await accountSession.closeAllConnections();
     await accountSession.clearData();
     await accountSession.clearAuthCache();

@@ -1,5 +1,12 @@
 # Windows 同桌面双空间路线图
 
+## Windows 0.10.0 独立实例清理与旧分区保护
+
+- 已复现。基线 `f640cfe` 上以合成 A、B 在无端口、实例未启动时清除 A 并移除 B，主壳仍向 `persist:account-A`、`persist:account-B` 各调用一次清理。与旧分区作为回滚备份的约定冲突。
+- 独立模式不再清理旧分区。清除或移除前按账号在 `instances/.login-resets/` 原子更新随机代号。迁移与本版本共享模式识别代号，已清账号在共享模式改用新的分区，重复清理会更换代号。未清账号和邮箱沿用原分区。清理等待在途迁移并阻止迟到启动。
+- 保护范围为旧 `electron/Partitions/` 中的账号数据。主壳仍将 `electron/` 用作 userData，整个目录并非只读。保留的旧数据未物理擦除，旧 EXE 不识别新标记。不能把运行旧 EXE 视为本版本的回退开关。
+- 本地类型检查及 36 项针对性合成测试通过，含未迁移、清理并发、移除重用、损坏记录和单进程回退。双包实测待回填。
+
 ## Windows 0.10.0 独立实例 P0 修复与接手
 
 2026-12-15，将版本号由 `0.9.1` 升级为 `0.10.0`（区分于早期不含独立实例功能的 `0.9.1` 本机安装版），修复源码审查发现的 4 项高优先级（P0）问题并补齐对应回归测试：
@@ -15,13 +22,13 @@
 - **P3 独立实例快捷键转发**：[protocol.ts](browser/instances/protocol.ts)、[worker-main.ts](browser/instances/worker-main.ts)、[manager.ts](browser/instances/manager.ts) 与 [main.ts](browser/shell/main.ts) 接入 `before-input-event` 快捷键转发（`Ctrl+T`/`W`/`Shift+T`/`Tab`/`Shift+Tab`/`L`/`R`/`Shift+R`/`F5`/`F11`/`Alt+Left`/`Right`/`Ctrl+Alt+1`/`2`/`Ctrl+Shift+N`/`W`），网页聚焦于独立子进程时壳快捷键仍可直达主壳。
 - **P3 窗口优雅退出刷盘与跨 DPI/最大化贴合**：
   - [main.ts](browser/shell/main.ts) 在 `win.on('close')` 中改为隐藏窗口后等待 `instances.shutdownAll()`（上限 3 秒）刷盘并退出全部独立实例再销毁主窗口，修复关窗后立刻重开可能丢失独立实例近期 Cookie 的问题。
-  - [main.ts](browser/shell/main.ts) 补齐 `maximize`/`unmaximize`、`display-metrics-changed` 布局同步及标签菜单 `pageTitle` 独立实例标题读取；[worker-main.ts](browser/instances/worker-main.ts) 补齐跨 DPI 显示器 `setBounds` 二次校准；新增 `--shared-browser-process` 回退开关（保留原 `<root>/electron/` 只读备份）。
+  - [main.ts](browser/shell/main.ts) 补齐 `maximize`/`unmaximize`、`display-metrics-changed` 布局同步及标签菜单 `pageTitle` 独立实例标题读取；[worker-main.ts](browser/instances/worker-main.ts) 补齐跨 DPI 显示器 `setBounds` 二次校准；新增 `--shared-browser-process` 回退开关（保留原账号分区作为备份）。
 - **双内核复测**：
   - `npm.cmd run typecheck` 通过；`npm.cmd test` 115 通过、1 按平台跳过、0 失败（含 [instances-manager.test.mjs](browser/tests/instances-manager.test.mjs) 新增 `onShortcut`、`clientHintsScope`、`onNavigate`、`onClaudeLink` 断言）。
   - [check-main-isolated-mode.mjs](browser/tests/check-main-isolated-mode.mjs)（新增 `window.open` 原生弹窗 Cookie/语言继承 + `WM_CLOSE` 优雅关窗重启恢复 `/after-nav` 与持久 Cookie）：官方 Electron 45.4.1（`firstRequestMs=568.4 ms`）与本机实验 Electron 45.4.1（`firstRequestMs=1404.1 ms`）均通过。
   - [check-dual-instance-phase2.mjs](browser/tests/check-dual-instance-phase2.mjs)（含双内核 `clientHintsScope` 断言）：官方 Electron 45.4.1（`'page'`，`1136.8 ms`）与本机实验 Electron 45.4.1（`'native'`，`1754 ms`）9/9 项均通过。
 
-- **P3 默认开启与一键回退（`ae9cc13`）**：[main.ts](browser/shell/main.ts) 将独立实例切换为默认开启；设置 `CLAUDE_BROWSER_ISOLATED_INSTANCES=0` 或传入 `--shared-browser-process` 可立即切回单进程模式，原 `<root>/electron/` 资料全程只读保留。
+- **P3 默认开启与一键回退（`ae9cc13`）**：[main.ts](browser/shell/main.ts) 将独立实例切换为默认开启；设置 `CLAUDE_BROWSER_ISOLATED_INSTANCES=0` 或传入 `--shared-browser-process` 可立即切回单进程模式，旧账号分区的保护范围见本页清理说明。
   - 官方内核 Windows CI [Run #49519962599](https://github.com/ForceMind/Claude-Studio/actions/runs/49519962599) 全部通过（4m21s），[check-isolated-packages.mjs](browser/tests/check-isolated-packages.mjs) 在不传任何环境变量的默认启动下通过便携版与安装版的 0.8.6 迁移、重启及原生清除 A 验收。
   - 本机双内核默认启动验证（[check-main-isolated-mode.mjs](browser/tests/check-main-isolated-mode.mjs) 无环境变量）：官方 Electron 45.4.1（`670.3 ms`）与实验 Electron 45.4.1（`608.1 ms`）均通过；`npm.cmd test` 115 通过、1 跳过、0 失败；`check-page-publish.cjs` 单进程回退路径通过。
 - **P4 本机实验内核 `0.10.0` 打包校验与原位升级（已获授权完成）**：
@@ -30,7 +37,7 @@
 
 ### 剩余未完成阶段（P5 与实机观察项）
 
-- **实机体验复核**：首次手动启动 `0.10.0` 时将按需无损迁移旧账号分区至 `instances/<space>/`（保留原 `electron/` 只读回滚备份）；多显示器跨屏高 DPI 拖动与真实站点登录由用户按实际场景体验确认。
+- **实机体验复核**：首次手动启动 `0.10.0` 时将按需无损迁移旧账号分区至 `instances/<space>/`（保留旧账号分区）；多显示器跨屏高 DPI 拖动与真实站点登录由用户按实际场景体验确认。
 - **P5（文档与正式发行）**：更新面向用户的文档、正式受信任代码签名、独立 Ed25519 更新清单与公开发行（需用户另行授权）。
 
 ## Windows 独立实例双包升级验收

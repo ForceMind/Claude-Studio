@@ -6,7 +6,7 @@ import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import type { Account, PageReading, Profile } from '../shell/model.ts';
 import { isMailboxSpace } from '../shell/mailbox-route.ts';
-import { ensureInstanceMigrated, instanceDirectoryName } from './migration.ts';
+import { ensureInstanceMigrated, instanceDirectoryName, retireLegacyLogin } from './migration.ts';
 import type {
   HostToWorkerMessage,
   InstanceLaunchConfig,
@@ -96,6 +96,8 @@ export function createElectronWorkerSpawner(options: {
 
 export class InstanceManager {
   private readonly entries = new Map<Account, ManagedEntry>();
+  private readonly migrations = new Map<Account, ReturnType<typeof ensureInstanceMigrated>>();
+  private readonly resetting = new Set<Account>();
   private readonly dataRoot: string;
   private proxyPort: number;
   private readonly spawnWorker: SpawnWorker;
@@ -258,6 +260,7 @@ export class InstanceManager {
 
   async ensureRunning(accountId: Account, firstTab?: { id: string; url: string }): Promise<InstanceSnapshot> {
     if (this.shuttingDown) throw new Error('协调壳正在关闭。');
+    if (this.resetting.has(accountId)) throw new Error('账号正在清理。');
     const entry = this.requireEntry(accountId);
     if (entry.status === 'running' && entry.child) return this.snapshot(accountId);
     if (entry.status === 'starting' && entry.readyPromise) {
@@ -266,7 +269,21 @@ export class InstanceManager {
     }
 
     if (this.migrateLegacy) {
-      await ensureInstanceMigrated(this.dataRoot, entry.spec.accountId, entry.userDataDir);
+      const pending = this.migrations.get(accountId);
+      if (pending) {
+        await pending;
+        return this.ensureRunning(accountId, firstTab);
+      }
+      const migration = ensureInstanceMigrated(this.dataRoot, accountId, entry.userDataDir);
+      this.migrations.set(accountId, migration);
+      try {
+        await migration;
+      } finally {
+        this.migrations.delete(accountId);
+      }
+      if (this.resetting.has(accountId) || this.shuttingDown || this.entries.get(accountId) !== entry) {
+        throw new Error('账号启动已取消。');
+      }
     }
 
     const wasCrashed = entry.status === 'crashed';
@@ -539,26 +556,35 @@ export class InstanceManager {
     return this.request<string>(accountId, id => ({ type: 'check-exit', id }));
   }
 
-  /**
-   * Clears login/site data inside an isolated instance while keeping `migration-v1.json`
-   * so restarting the instance does not re-import cleared legacy credentials.
-   */
-  async clearInstanceLogin(accountId: Account): Promise<void> {
-    const entry = this.requireEntry(accountId);
-    await this.stop(accountId);
-    await rm(path.join(entry.userDataDir, 'Partitions'), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    await rm(path.join(entry.userDataDir, 'Cache'), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  clearInstanceLogin(accountId: Account): Promise<void> {
+    return this.resetData(accountId, false);
   }
 
-  /**
-   * Stops and removes the entire isolated instance root directory when an account is removed.
-   */
-  async deleteInstanceData(accountId: Account): Promise<void> {
-    const entry = this.entries.get(accountId);
-    if (!entry) return;
-    const dir = entry.userDataDir;
-    await this.removeAccount(accountId);
-    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  deleteInstanceData(accountId: Account): Promise<void> {
+    return this.resetData(accountId, true);
+  }
+
+  private async resetData(accountId: Account, remove: boolean): Promise<void> {
+    if (isMailboxSpace(accountId) || this.resetting.has(accountId)) throw new Error('无法清理该账号。');
+    const dir = instanceDataDir(this.dataRoot, accountId);
+    this.resetting.add(accountId);
+    try {
+      // Drain any copy before deleting its destination. The launcher checks resetting before spawning.
+      await this.migrations.get(accountId);
+      if (this.entries.has(accountId)) await this.stop(accountId);
+      await retireLegacyLogin(this.dataRoot, accountId);
+      const options = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 };
+      if (remove) {
+        await rm(dir, options);
+        await this.removeAccount(accountId);
+      } else {
+        // Keep any existing migration receipt. The external reset survives a missing receipt too.
+        await rm(path.join(dir, 'Partitions'), options);
+        await rm(path.join(dir, 'Cache'), options);
+      }
+    } finally {
+      this.resetting.delete(accountId);
+    }
   }
 
   async stop(accountId: Account): Promise<void> {

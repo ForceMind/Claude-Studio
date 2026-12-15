@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Account } from '../shell/model.ts';
@@ -29,6 +31,41 @@ export function partitionFolderName(spaceKey: Account): string {
   const partition = partitionForSpace(spaceKey);
   const raw = partition.startsWith('persist:') ? partition.slice('persist:'.length) : partition;
   return raw.toLowerCase();
+}
+
+// Keep the opt-out outside the removable instance. A new generation also retires
+// sessions created by an earlier run with --shared-browser-process.
+function resetFile(root: string, id: Account): string {
+  return path.join(root, 'instances', '.login-resets', instanceDirectoryName(id));
+}
+
+export function sharedPartition(root: string, id: Account): string {
+  const original = partitionForSpace(id);
+  if (isMailboxSpace(id)) return original;
+  let generation: string;
+  try {
+    generation = readFileSync(resetFile(root, id), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return original;
+    throw error;
+  }
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(generation)) {
+    throw new Error('账号清理记录损坏，已阻止打开旧登录。');
+  }
+  return original + '-reset-' + generation;
+}
+
+export async function retireLegacyLogin(root: string, id: Account): Promise<void> {
+  if (isMailboxSpace(id)) throw new Error('账号清理不能操作共享邮箱。');
+  const file = resetFile(root, id);
+  await mkdir(path.dirname(file), { recursive: true });
+  const tmp = file + '.' + randomUUID() + '.tmp';
+  try {
+    await writeFile(tmp, randomUUID(), { flag: 'wx', flush: true });
+    await rename(tmp, file);
+  } finally {
+    await rm(tmp, { force: true });
+  }
 }
 
 async function pathExists(target: string): Promise<boolean> {
@@ -97,7 +134,7 @@ export async function ensureInstanceMigrated(dataRoot: string, spaceKey: Account
   }
 
   const legacyPartition = path.join(path.resolve(dataRoot), 'electron', 'Partitions', partitionName);
-  if (!await pathExists(legacyPartition)) {
+  if (sharedPartition(dataRoot, spaceKey) !== partitionForSpace(spaceKey) || !await pathExists(legacyPartition)) {
     const receipt: MigrationReceipt = {
       version: 1,
       spaceKey,

@@ -49,7 +49,7 @@ async function until(condition) {
 }
 
 async function start(t, release, {
-  port = 30202, decisions = [], failClear, fakePages = false, installed, savedSettings = defaults, failSettingsSave, failStateSave, afterSelectionWrite, applyNativeHints
+  port = 30202, decisions = [], isolated = false, failClear, fakePages = false, installed, savedSettings = defaults, failSettingsSave, failStateSave, afterSelectionWrite, applyNativeHints
 } = {}) {
   const parent = path.resolve(tmpdir());
   const root = await mkdtemp(path.join(parent, 'claude-production-shell-'));
@@ -119,6 +119,7 @@ async function start(t, release, {
       this.contentView = { addChildView: view => attached.add(view), removeChildView: view => attached.delete(view) };
     }
     getContentSize() { return [900, 650]; }
+    getContentBounds() { return this.getNormalBounds(); }
     getNormalBounds() { return { width: 900, height: 650 }; }
     isFullScreen() { return false; }
     isMaximized() { return false; }
@@ -219,7 +220,7 @@ async function start(t, release, {
   const previousOverride = process.env.CLAUDE_BROWSER_DATA_DIR;
   const previousIsolated = process.env.CLAUDE_BROWSER_ISOLATED_INSTANCES;
   process.env.PORTABLE_EXECUTABLE_DIR = root;
-  process.env.CLAUDE_BROWSER_ISOLATED_INSTANCES = '0';
+  process.env.CLAUDE_BROWSER_ISOLATED_INSTANCES = isolated ? '1' : '0';
   if (release) process.env.CLAUDE_BROWSER_DATA_DIR = path.join(root, 'should-not-be-used');
   else delete process.env.CLAUDE_BROWSER_DATA_DIR;
   dispose = async () => {
@@ -327,6 +328,18 @@ test('主进程确认后只清理指定账号，设置和其他账号保留', wi
   assert.equal(shell.state().account, 'A');
   assert.deepEqual(Object.keys(JSON.parse(await readFile(path.join(shell.user, 'settings.json'), 'utf8')).profiles), ['B', 'A']);
   assert.equal(await readFile(path.join(legacy, 'edge.txt'), 'utf8'), 'legacy');
+});
+
+test('独立模式清除或移除未启动的账号时绝不清理旧分区', windows, async t => {
+  const shell = await start(t, null, { isolated: true, port: null, decisions: [1, 1] });
+  const legacy = path.join(shell.user, 'electron', 'Partitions', 'account-a');
+  await mkdir(legacy, { recursive: true });
+  await writeFile(path.join(legacy, 'Cookies'), 'synthetic-before-migration');
+  assert.equal(await shell.send({ type: 'account-clear', id: 'A' }), undefined);
+  assert.equal(await shell.send({ type: 'account-remove', id: 'B' }), undefined);
+  assert.deepEqual(shell.clear, []);
+  assert.deepEqual(Object.keys(shell.state().settings.profiles), ['A']);
+  assert.equal(await readFile(path.join(legacy, 'Cookies'), 'utf8'), 'synthetic-before-migration');
 });
 
 test('清理失败时保留账号配置，网页帧无权发送清理命令', windows, async t => {

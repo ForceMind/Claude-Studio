@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { ensureInstanceMigrated } from '../instances/migration.ts';
+import { ensureInstanceMigrated, sharedPartition } from '../instances/migration.ts';
 import { instanceDataDir, InstanceManager } from '../instances/manager.ts';
 import { checkProfile, loadSettings, saveSettings } from '../settings.mjs';
 
@@ -100,6 +100,47 @@ test('ensureInstanceMigrated 无损复制旧分区与 Local State、保持原目
   const fresh = await ensureInstanceMigrated(root, 'B', instanceDataDir(root, 'B'));
   assert.equal(fresh.kind, 'fresh');
   assert.equal(fresh.copiedFiles, 0);
+});
+
+test('清理先于迁移、迁移中清理和移除重建均不回流，单进程回退隔离旧代登录', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cb-reset-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { spawnWorker, children } = makeFakeSpawner();
+  const profile = { language: 'en-US', zone: 'UTC', mail: '' };
+  const spec = { accountId: 'A', profile, initialUrl: 'https://site.test/a' };
+  const manager = new InstanceManager({ dataRoot: root, proxyPort: 7890, accounts: [spec], spawnWorker });
+  const old = path.join(root, 'electron', 'Partitions');
+  for (const id of ['a', 'b']) {
+    await mkdir(path.join(old, 'account-' + id), { recursive: true });
+    await writeFile(path.join(old, 'account-' + id, 'Cookies'), 'legacy-' + id);
+  }
+  assert.equal(sharedPartition(root, 'A'), 'persist:account-A');
+  const starting = manager.ensureRunning('A');
+  const cleaning = manager.clearInstanceLogin('A');
+  await Promise.all([assert.rejects(starting, /启动已取消/), cleaning]);
+  assert.equal(children.length, 0);
+  const first = sharedPartition(root, 'A');
+  assert.match(first, /^persist:account-A-reset-/);
+  assert.equal(sharedPartition(root, 'B'), 'persist:account-B');
+  assert.equal(sharedPartition(root, 'mailbox:work'), 'persist:mailbox-work');
+  await manager.clearInstanceLogin('A');
+  assert.notEqual(sharedPartition(root, 'A'), first);
+  await manager.deleteInstanceData('A');
+  manager.registerAccount(spec);
+  await manager.activate('A');
+  await manager.clearInstanceLogin('B'); // no registration, worker or receipt yet
+  manager.registerAccount({ ...spec, accountId: 'B' });
+  await manager.activate('B');
+  for (const id of ['A', 'B']) {
+    const dir = instanceDataDir(root, id);
+    const receipt = JSON.parse(await readFile(path.join(dir, 'migration-v1.json'), 'utf8'));
+    assert.equal(receipt.kind, 'fresh');
+    assert.equal(await readFile(path.join(old, receipt.partitionName, 'Cookies'), 'utf8'), 'legacy-' + id.toLowerCase());
+    await assert.rejects(readFile(path.join(dir, 'Partitions', receipt.partitionName, 'Cookies')), { code: 'ENOENT' });
+  }
+  await manager.shutdownAll();
+  await writeFile(path.join(root, 'instances', '.login-resets', 'A'), 'broken');
+  assert.throws(() => sharedPartition(root, 'A'), /记录损坏/);
 });
 
 test('InstanceManager 隔离 A/B 生命周期、窗口几何同步与单实例崩溃恢复', async () => {
