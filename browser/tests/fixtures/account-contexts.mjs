@@ -158,7 +158,7 @@ async function readOtherSite(manager, id, crossOrigin, restart) {
   }
 }
 
-function verifyContexts(id, profile, page, result, restart, summary) {
+function verifyContexts(id, profile, page, result, restart, summary, failures) {
   const label = id + (restart ? '/restart' : '/first');
   assert.deepEqual(result.previous, restart ? [id, id, 'owner=' + id] : [null, null, ''], label + ' persisted stores');
   assert.equal(result.existing, restart, label + ' service registration');
@@ -191,9 +191,8 @@ function verifyContexts(id, profile, page, result, restart, summary) {
     comparison[key] = Object.keys(checks).filter(field => !checks[field]);
     const missingGPU = row.reading && (!page.webglRenderer || !reading.webglRenderer);
     if (missingGPU) comparison[key] = comparison[key].map(k => k === 'gpu' ? 'gpu-unavailable' : k);
-    if (comparison[key].includes('language')) {
-      console.log('LAB-LOCALE', label, key, 'same primary language',
-        new Intl.Locale(row.language).language === new Intl.Locale(profile.language).language);
+    for (const field of ['language', 'timezone', 'requestLanguage']) {
+      if (checks[field] === false) failures.push(label + '/' + key + ' ' + field + ' differs from profile');
     }
     const verdict = comparison[key].length ? 'INCOMPLETE: ' + comparison[key].join(', ') : 'MATCH';
     summary.push('| ' + label + ' | ' + key + ' | ' + verdict + ' |');
@@ -219,6 +218,7 @@ export async function checkAccountContexts({ root, temp, executable, origin, cro
   await saveSettings(dataRoot, config);
   const baseline = {};
   const contexts = {};
+  const failures = [];
   const summary = ['### Account context comparisons', '',
     'Restart stability and storage isolation are enforced separately. INCOMPLETE means the context did not pass full parity.',
     '', '| Account / launch | Context | Compared with main document |', '|---|---|---|'];
@@ -245,11 +245,11 @@ export async function checkAccountContexts({ root, temp, executable, origin, cro
         const actual = verifyPage(page, resolveDeviceFingerprint(id, profiles[id]), id);
         const result = await manager.evalInPage(id, '(' + collect + ')(...' + JSON.stringify([id, restart, crossOrigin]) + ')');
         result.otherSite = await readOtherSite(manager, id, crossOrigin, restart);
-        const current = verifyContexts(id, profiles[id], page, result, restart, summary);
+        const current = verifyContexts(id, profiles[id], page, result, restart, summary, failures);
         if (restart) {
-          assert.ok(actual === baseline[id], id + ' primary reading changed after restart');
+          if (actual !== baseline[id]) failures.push(id + ' primary reading changed after restart');
           for (const key of Object.keys(current)) {
-            assert.ok(current[key] === contexts[id][key], id + ' ' + key + ' changed after restart');
+            if (current[key] !== contexts[id][key]) failures.push(id + ' ' + key + ' changed after restart');
           }
         } else {
           baseline[id] = actual;
@@ -267,10 +267,13 @@ export async function checkAccountContexts({ root, temp, executable, origin, cro
     }
     assert.ok(children.every(child => child.exitCode === 0), 'Both account processes must exit cleanly');
   }
-  console.log('LAB-CONTEXT A/B switch, cold restart and storage isolation passed');
   const failed = summary.filter(line => line.includes('| INCOMPLETE:')).length;
   if (failed) console.warn('::warning::Account context parity incomplete for ' + failed + ' observations. See comparison table.');
+  if (failures.length) summary.push('', '### Required checks failed', ...failures.map(message => '- ' + message));
   if (process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_STEP_SUMMARY) {
     await appendFile(process.env.GITHUB_STEP_SUMMARY, summary.join('\n') + '\n');
   }
+  // Complete both accounts before failing CI. Never skip a restart comparison.
+  assert.deepEqual(failures, [], 'Account locale or restart consistency failed');
+  console.log('LAB-CONTEXT A/B switch, cold restart, locale and storage isolation passed');
 }
