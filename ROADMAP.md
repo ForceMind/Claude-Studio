@@ -3,7 +3,7 @@
 ## Windows 独立实例双包升级验收
 
 - 已核对 `e5e27ba` 与 [Windows CI](https://github.com/ForceMind/Claude-Studio/actions/runs/49478055614)。原测试验证两包内容，并用便携版 ASAR 检查旧版升级，未运行开启独立实例的两个成品。
-- 本轮在 GitHub 托管的 Windows 临时环境中用合成资料验证两包的账号及邮箱迁移、重启和单账号清理。保持默认模式，暂不改动本机安装。已将验收接入旧版迁移脚本，并修正恢复时共享邮箱先打开主页、账号进程可能先加载邮箱网址的问题。[首跑](https://github.com/ForceMind/Claude-Studio/actions/runs/49498871101) 双包解包校验通过，便携版运行时壳读取被拒。统一加载与校验的本地 URL，并消除窗口状态回传时重复发出的显隐与尺寸消息，[第二轮](https://github.com/ForceMind/Claude-Studio/actions/runs/49499884627) 确认 Windows 短路径下便携包首次迁移通过，重启后自动确认脚本缺少 UIAutomationTypes，补齐后复验。
+- 本轮在 GitHub 托管的 Windows 临时环境中用合成资料验证两包的账号及邮箱迁移、重启和单账号清理。保持默认模式，暂不改动本机安装。已将验收接入旧版迁移脚本，并修正恢复时共享邮箱先打开主页、账号进程可能先加载邮箱网址的问题。[首跑](https://github.com/ForceMind/Claude-Studio/actions/runs/49498871101) 双包解包校验通过，便携版运行时壳读取被拒。统一加载与校验的本地 URL，并消除窗口状态回传时重复发出的显隐与尺寸消息，[第二轮](https://github.com/ForceMind/Claude-Studio/actions/runs/49499884627) 确认 Windows 短路径下便携包首次迁移通过，重启后自动确认脚本缺少 UIAutomationTypes，[第三轮](https://github.com/ForceMind/Claude-Studio/actions/runs/49500752699) 组件已加载，自动化树查询超时。改用 Win32 按进程、对话框、按钮类名和文字确认合成账号清理。
 
 ## Windows 独立账号浏览器实例（第一阶段：最小双实例原型）
 

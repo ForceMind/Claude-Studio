@@ -75,25 +75,52 @@ async function shellClient(port, child) {
 
 // Confirm only the native account-clear action in this disposable Windows job.
 async function confirmClear() {
-  const script = [
-    '$ErrorActionPreference = "Stop"',
-    'Add-Type -AssemblyName UIAutomationTypes,UIAutomationClient',
-    '$ui = [System.Windows.Automation.AutomationElement]',
-    '$scope = [System.Windows.Automation.TreeScope]',
-    '$name = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty, "清除本机登录")',
-    'for ($i = 0; $i -lt 80; $i++) {',
-    '  foreach ($p in Get-Process -Name ClaudeBrowser -ErrorAction SilentlyContinue) {',
-    '    $owned = [System.Windows.Automation.PropertyCondition]::new($ui::ProcessIdProperty, $p.Id)',
-    '    foreach ($w in $ui::RootElement.FindAll($scope::Children, $owned)) {',
-    '      if ($w.Current.ClassName -ne "#32770") { continue }',
-    '      $button = $w.FindFirst($scope::Descendants, $name)',
-    '      if ($button) { $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); exit 0 }',
-    '    }',
-    '  }',
-    '  Start-Sleep -Milliseconds 120',
-    '}',
-    'throw "Missing account-clear confirmation"'
-  ].join('\n');
+  const script = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class ClearDialog {
+  public delegate bool Visitor(IntPtr window, IntPtr arg);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Visitor visit, IntPtr arg);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr window, Visitor visit, IntPtr arg);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr window, uint msg, IntPtr size, StringBuilder text);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint msg, IntPtr w, IntPtr l);
+  static string ClassName(IntPtr window) {
+    var name = new StringBuilder(128);
+    GetClassName(window, name, name.Capacity);
+    return name.ToString();
+  }
+  public static bool Confirm(int[] processes) {
+    bool clicked = false;
+    EnumWindows((dialog, arg) => {
+      uint pid;
+      GetWindowThreadProcessId(dialog, out pid);
+      if (Array.IndexOf(processes, (int)pid) < 0 || ClassName(dialog) != "#32770") return true;
+      EnumChildWindows(dialog, (button, ignored) => {
+        if (ClassName(button) != "Button") return true;
+        var name = new StringBuilder(128);
+        SendMessage(button, 0x000D, (IntPtr)name.Capacity, name); // WM_GETTEXT
+        if (name.ToString() == "清除本机登录")
+          clicked = PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero); // BM_CLICK
+        return !clicked;
+      }, IntPtr.Zero);
+      return !clicked;
+    }, IntPtr.Zero);
+    return clicked;
+  }
+}
+'@
+$ids = @(Get-Process -Name ClaudeBrowser | Select-Object -ExpandProperty Id)
+for ($i = 0; $i -lt 80; $i++) {
+  if ([ClearDialog]::Confirm($ids)) { exit 0 }
+  Start-Sleep -Milliseconds 100
+}
+throw "Missing native account-clear confirmation"
+`;
   await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
     Buffer.from(script, 'utf16le').toString('base64')], { timeout: 16000 });
 }
