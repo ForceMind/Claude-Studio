@@ -537,7 +537,9 @@ function EnvironmentCard({ state, environment, send }: {
       </div>
       <div>
         <dt>设备</dt>
-        <dd>各账号共用电脑和浏览器主进程
+        <dd>{environment.processIsolation === 'isolated-instance'
+          ? '各账号共用本机设备，独立浏览器主进程与资料目录'
+          : '各账号共用电脑和浏览器主进程'}
           <small data-renderers={environment.renderers}>{rendererText}</small>
           {!mailbox && Object.keys(state.settings.profiles).length > 1 && <small>
             {sameSettings ? `另有 ${sameSettings} 个账号的四项环境设置完全相同` : '四项环境设置与其他账号至少有一项不同'}

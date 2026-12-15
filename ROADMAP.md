@@ -1,5 +1,27 @@
 # Windows 同桌面双空间路线图
 
+## Windows 0.10.0 独立实例 P0 修复与接手
+
+2026-12-15，将版本号由 `0.9.1` 升级为 `0.10.0`（区分于早期不含独立实例功能的 `0.9.1` 本机安装版），修复源码审查发现的 4 项高优先级（P0）问题并补齐对应回归测试：
+
+1. **环境卡进程隔离展示不再写死**：[model.ts](browser/shell/model.ts)、[main.ts](browser/shell/main.ts) 与 [renderer.tsx](browser/shell/renderer.tsx) 新增 `processIsolation` 字段；独立实例模式展示「各账号共用本机设备，独立浏览器主进程与资料目录」，默认模式保持「各账号共用电脑和浏览器主进程」。仍明确区分应用级实例隔离与物理设备身份。
+2. **共享邮箱 Claude 链接来源账号按真实 `tabId` 解析**：[main.ts](browser/shell/main.ts) 收到独立共享邮箱实例的 `claude-link` 后，改为在 `saved.workspaces` 中按 `tabId` 与 `mailboxId` 反查所属账号，避免快速切账号时将来源误归属到当前选中账号。
+3. **独立实例导航地址持久化闭环**：[protocol.ts](browser/instances/protocol.ts)、[worker-main.ts](browser/instances/worker-main.ts)、[manager.ts](browser/instances/manager.ts) 与 [main.ts](browser/shell/main.ts) 接入 `navigated` 事件（覆盖主框架 `did-navigate` 与 `did-navigate-in-page`），跨文档导航时失效旧网页环境读数，并同步写回 `saved.workspaces` 与 `window-state.json`。
+4. **内核详细浏览器信息限制能力如实上报**：[worker-main.ts](browser/instances/worker-main.ts) 在实例就绪时按实际内核 API（`setRestrictHighEntropyUserAgentHints`）动态检测并上报 `clientHintsScope`（实验内核 `'native'` / 官方内核 `'page'`），[main.ts](browser/shell/main.ts) 不再写死 `'native'`。
+
+### 0.10.0 P0/P1 本机验证结果（双内核）
+
+- `npm.cmd run typecheck` 通过；`npm.cmd test` 115 通过、1 按平台跳过、0 失败（含 [instances-manager.test.mjs](browser/tests/instances-manager.test.mjs) 新增的 `clientHintsScope`、`onNavigate` 与 `onClaudeLink` 断言）。
+- [check-main-isolated-mode.mjs](browser/tests/check-main-isolated-mode.mjs)（新增 `/start` → `/after-nav` 导航并校验 `window-state.json` 持久化）：官方 Electron 45.4.1（`firstRequestMs=1038 ms`）与本机实验 Electron 45.4.1（`firstRequestMs=1438.8 ms`）均通过。
+- [check-dual-instance-phase2.mjs](browser/tests/check-dual-instance-phase2.mjs)（新增双内核 `clientHintsScope` 断言）：官方 Electron 45.4.1（断言 `'page'`）与本机实验 Electron 45.4.1（断言 `'native'`）9/9 项均通过。
+
+### 剩余未完成阶段（P2–P5）
+
+- **P2（双内核双包验收）**：官方内核 0.10.0 Windows CI 随本提交触发验证；实验内核 0.10.0 安装版与便携版完整验收待通过 `workflow_dispatch` 传入已校验实验内核 ZIP 执行。
+- **P3（体验回归与默认策略）**：高 DPI、多显示器跨屏移动与窗口 Z-order 遮挡、独立实例模式完整快捷键/弹窗/标签恢复回归，以及独立实例默认启用与回退方案确认。
+- **P4（本机升级）**：保留现有用户资料的本机安装版原位升级演练与替换（需用户另行授权）。
+- **P5（文档与发行）**：更新面向用户的文档、正式签名与公开发行（需用户另行授权）。
+
 ## Windows 独立实例双包升级验收
 
 - 已核对 `e5e27ba` 与 [Windows CI](https://github.com/ForceMind/Claude-Studio/actions/runs/49478055614)。原测试验证两包内容，并用便携版 ASAR 检查旧版升级，未运行开启独立实例的两个成品。

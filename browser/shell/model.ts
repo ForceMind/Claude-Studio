@@ -77,6 +77,7 @@ export function compareRenderers(current: Account, frames: Iterable<readonly [Ac
 
 export type AccountEnvironment = {
   renderers: RendererComparison;
+  processIsolation?: 'shared-browser' | 'isolated-instance';
   configured: PageEnvironment;
   application: 'pending' | 'failed' | 'applied' | 'mailbox';
   clientHintsScope?: 'page' | 'native';

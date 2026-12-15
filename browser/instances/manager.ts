@@ -39,6 +39,7 @@ type ManagedEntry = {
   rendererPid: number | null;
   activeTabId: string | null;
   tabs: TabSummary[];
+  clientHintsScope?: 'native' | 'page';
   url: string;
   title: string;
   visible: boolean;
@@ -100,6 +101,7 @@ export class InstanceManager {
   private readonly migrateLegacy: boolean;
   private readonly onChange: () => void;
   private readonly onClaudeLink?: (link: { spaceKey: Account; tabId: string; url: string }) => void;
+  private readonly onNavigate?: (event: { spaceKey: Account; tabId: string; url: string; sameDocument: boolean }) => void;
   private activeId: Account | null = null;
   private pendingClaudeLink: PendingClaudeLink | null = null;
   private contentBounds: Rect | null = null;
@@ -114,6 +116,7 @@ export class InstanceManager {
     migrateLegacy?: boolean;
     onChange?: () => void;
     onClaudeLink?: (link: { spaceKey: Account; tabId: string; url: string }) => void;
+    onNavigate?: (event: { spaceKey: Account; tabId: string; url: string; sameDocument: boolean }) => void;
   }) {
     this.dataRoot = path.resolve(options.dataRoot);
     this.proxyPort = options.proxyPort;
@@ -121,6 +124,7 @@ export class InstanceManager {
     this.migrateLegacy = options.migrateLegacy !== false;
     this.onChange = options.onChange ?? (() => {});
     this.onClaudeLink = options.onClaudeLink;
+    this.onNavigate = options.onNavigate;
     for (const spec of options.accounts) {
       this.registerAccount(spec);
     }
@@ -194,6 +198,7 @@ export class InstanceManager {
       userDataDir: entry.userDataDir,
       activeTabId: entry.activeTabId,
       tabs: entry.tabs.map(tab => ({ ...tab })),
+      clientHintsScope: entry.clientHintsScope,
       url: entry.url,
       title: entry.title,
       visible: entry.visible,
@@ -309,6 +314,7 @@ export class InstanceManager {
         entry.rendererPid = msg.rendererPid;
         entry.activeTabId = msg.activeTabId;
         entry.tabs = msg.tabs;
+        entry.clientHintsScope = msg.clientHintsScope;
         entry.url = msg.url;
         entry.title = msg.title;
         entry.visible = msg.visible;
@@ -328,6 +334,13 @@ export class InstanceManager {
         entry.visible = msg.visible;
         entry.bounds = msg.bounds;
         this.onChange();
+      } else if (msg.type === 'navigated') {
+        this.onNavigate?.({
+          spaceKey: msg.spaceKey,
+          tabId: msg.tabId,
+          url: msg.url,
+          sameDocument: msg.sameDocument
+        });
       } else if (msg.type === 'claude-link') {
         if (!isMailboxSpace(entry.spec.accountId)) return;
         if (this.onClaudeLink) {
@@ -371,6 +384,7 @@ export class InstanceManager {
       entry.child = null;
       entry.pid = null;
       entry.rendererPid = null;
+      entry.clientHintsScope = undefined;
       entry.visible = false;
       entry.lastExitCode = code;
       entry.lastSignal = signal;

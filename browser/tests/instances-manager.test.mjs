@@ -47,6 +47,7 @@ function makeFakeSpawner() {
         userDataDir: config.userDataDir,
         activeTabId: 'tab-1',
         tabs: [{ id: 'tab-1', url: config.initialUrl, title: 'Synthetic ' + config.accountId, rendererPid: pid + 1000 }],
+        clientHintsScope: config.accountId === 'A' ? 'page' : 'native',
         url: config.initialUrl,
         title: 'Synthetic ' + config.accountId,
         visible: false,
@@ -207,18 +208,39 @@ test('按账号独立 proxyPort 校验、持久化向后兼容与独立实例目
   assert.equal(reloaded.profiles.B.proxyPort, undefined);
 
   const { spawnWorker, children } = makeFakeSpawner();
+  const navigatedEvents = [];
+  const claudeLinkEvents = [];
   const manager = new InstanceManager({
     dataRoot: root,
     proxyPort: 7890,
     accounts: [
       { accountId: 'A', profile: reloaded.profiles.A, initialUrl: 'https://site.test/a' },
-      { accountId: 'B', profile: reloaded.profiles.B, initialUrl: 'https://site.test/b' }
+      { accountId: 'B', profile: reloaded.profiles.B, initialUrl: 'https://site.test/b' },
+      { accountId: 'mailbox:work', profile: { language: 'system', zone: 'system', mail: '' }, initialUrl: 'https://mail.test/' }
     ],
-    spawnWorker
+    spawnWorker,
+    onNavigate: event => navigatedEvents.push(event),
+    onClaudeLink: link => claudeLinkEvents.push(link)
   });
 
   await manager.activate('A');
   await manager.activate('B');
+  await manager.activate('mailbox:work');
+  assert.equal(manager.snapshot('A').clientHintsScope, 'page', 'reports actual page scope when non-native');
+  assert.equal(manager.snapshot('B').clientHintsScope, 'native', 'reports actual native scope when supported');
+
+  const childA = children.find(c => c.config.accountId === 'A').child;
+  childA.emit('message', {
+    type: 'navigated', spaceKey: 'A', tabId: 'tab-1', url: 'https://site.test/after-nav', sameDocument: false
+  });
+  assert.deepEqual(navigatedEvents, [{ spaceKey: 'A', tabId: 'tab-1', url: 'https://site.test/after-nav', sameDocument: false }]);
+
+  const childMail = children.find(c => c.config.accountId === 'mailbox:work').child;
+  childMail.emit('message', {
+    type: 'claude-link', spaceKey: 'mailbox:work', tabId: 'source-tab-a', url: 'https://claude.ai/login?token=xyz'
+  });
+  assert.deepEqual(claudeLinkEvents, [{ spaceKey: 'mailbox:work', tabId: 'source-tab-a', url: 'https://claude.ai/login?token=xyz' }]);
+
   const cfgA = children.find(c => c.config.accountId === 'A').config;
   const cfgB = children.find(c => c.config.accountId === 'B').config;
   assert.equal(cfgA.proxyPort, 18081, 'Account A uses its dedicated proxyPort');

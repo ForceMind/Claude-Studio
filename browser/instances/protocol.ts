@@ -22,6 +22,7 @@ export type InstanceSnapshot = {
   userDataDir: string;
   activeTabId: string | null;
   tabs: TabSummary[];
+  clientHintsScope?: 'native' | 'page';
   url: string;
   title: string;
   visible: boolean;
@@ -73,6 +74,7 @@ export type WorkerToHostMessage =
       userDataDir: string;
       activeTabId: string;
       tabs: TabSummary[];
+      clientHintsScope: 'native' | 'page';
       url: string;
       title: string;
       visible: boolean;
@@ -89,6 +91,7 @@ export type WorkerToHostMessage =
       bounds: Rect | null;
     }
   | { type: 'claude-link'; spaceKey: Account; tabId: string; url: string }
+  | { type: 'navigated'; spaceKey: Account; tabId: string; url: string; sameDocument: boolean }
   | { type: 'focused' }
   | { type: 'command-result'; id: string; ok: boolean; value?: unknown; error?: string }
   | { type: 'eval-result'; id: string; ok: boolean; value?: unknown; error?: string }

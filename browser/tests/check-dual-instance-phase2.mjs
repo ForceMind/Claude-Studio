@@ -278,6 +278,9 @@ try {
 
   assert.equal(new Set([initialState.hostPid, snapA.pid, snapB.pid, snapMail.pid]).size, 4,
     'Host, Account A, Account B, and Shared Mailbox must run in 4 distinct OS browser main processes');
+  const expectedScope = electronArg ? 'native' : 'page';
+  assert.equal(snapA.clientHintsScope, expectedScope, `Account A reports real kernel scope (${expectedScope})`);
+  assert.equal(snapB.clientHintsScope, expectedScope, `Account B reports real kernel scope (${expectedScope})`);
   observedPids.add(snapA.pid);
   observedPids.add(snapB.pid);
   observedPids.add(snapMail.pid);

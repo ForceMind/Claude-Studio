@@ -198,12 +198,16 @@ async function createTab(tabId: string, url: string, activate = true): Promise<T
   }
 
   view.webContents.on('did-navigate', (_e, nextUrl) => {
-    if (!mailboxInstance || !isClaudeSite(nextUrl)) entry.url = nextUrl;
+    if (!mailboxInstance || !isClaudeSite(nextUrl)) {
+      entry.url = nextUrl;
+      sendToHost({ type: 'navigated', spaceKey: config.accountId, tabId, url: nextUrl, sameDocument: false });
+    }
     publishState();
   });
   view.webContents.on('did-navigate-in-page', (_e, nextUrl, mainFrame) => {
     if (mainFrame && (!mailboxInstance || !isClaudeSite(nextUrl))) {
       entry.url = nextUrl;
+      sendToHost({ type: 'navigated', spaceKey: config.accountId, tabId, url: nextUrl, sameDocument: true });
       publishState();
     }
   });
@@ -409,6 +413,9 @@ async function start(): Promise<void> {
     void shutdown();
   });
 
+  const clientHintsScope: 'native' | 'page' =
+    typeof space.session.setRestrictHighEntropyUserAgentHints === 'function' ? 'native' : 'page';
+
   sendToHost({
     type: 'ready',
     accountId: config.accountId,
@@ -417,6 +424,7 @@ async function start(): Promise<void> {
     userDataDir: config.userDataDir,
     activeTabId: firstTab.id,
     tabs: summarizeTabs(),
+    clientHintsScope,
     url: firstTab.url,
     title: firstTab.title,
     visible: win.isVisible(),

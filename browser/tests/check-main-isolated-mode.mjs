@@ -21,8 +21,11 @@ await mkdir(parent, { recursive: true });
 const dataDir = await mkdtemp(path.join(parent, 'main-isolated-smoke-'));
 
 let receivedReq = null;
+let navigatedReq = false;
 let resolveReq;
+let resolveNav;
 const gotReq = new Promise(resolve => { resolveReq = resolve; });
+const gotNav = new Promise(resolve => { resolveNav = resolve; });
 
 const proxy = http.createServer((req, res) => {
   if (!receivedReq && req.url?.includes('isolated-shell.test/start')) {
@@ -32,6 +35,13 @@ const proxy = http.createServer((req, res) => {
       elapsedMs: +(performance.now() - t0).toFixed(1)
     };
     resolveReq();
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><title>Start</title><script>location.href = "/after-nav";</script>');
+    return;
+  }
+  if (!navigatedReq && req.url?.includes('isolated-shell.test/after-nav')) {
+    navigatedReq = true;
+    resolveNav();
   }
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end('<!doctype html><title>Formal Shell Isolated Mode</title><h1>OK</h1>');
@@ -73,10 +83,26 @@ child.stderr.on('data', chunk => { stderr += chunk.toString(); });
 
 try {
   await Promise.race([
-    gotReq,
+    Promise.all([gotReq, gotNav]),
     new Promise((_, reject) => setTimeout(() => reject(new Error('Formal shell isolated mode timed out')), 20_000))
   ]);
   assert.match(receivedReq.acceptLanguage, /^ja-JP/i, 'Account A isolated instance applies ja-JP Accept-Language');
+
+  // Verify navigated URL is persisted back into window-state.json for restart recovery.
+  let persistedUrl = '';
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    try {
+      const stateJson = JSON.parse(await readFile(path.join(dataDir, 'window-state.json'), 'utf8'));
+      const savedTab = stateJson.workspaces?.A?.tabs?.find(t => t.id === tabId);
+      if (savedTab?.url === 'http://isolated-shell.test/after-nav') {
+        persistedUrl = savedTab.url;
+        break;
+      }
+    } catch { /* wait for atomic rename */ }
+    await new Promise(r => setTimeout(r, 80));
+  }
+  assert.equal(persistedUrl, 'http://isolated-shell.test/after-nav', 'Navigated URL in isolated instance is persisted to window-state.json');
 
   const receipt = JSON.parse(await readFile(path.join(dataDir, 'instances', 'A', 'migration-v1.json'), 'utf8'));
   assert.equal(receipt.version, 1);
@@ -89,6 +115,7 @@ try {
     formalShellPid: child.pid,
     firstRequestMs: receivedReq.elapsedMs,
     acceptLanguage: receivedReq.acceptLanguage,
+    persistedUrl,
     instanceAPartitions: partsA,
     migrationKind: receipt.kind
   }, null, 2));

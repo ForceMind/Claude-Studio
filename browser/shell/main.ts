@@ -176,7 +176,8 @@ function activeEnvironment(): ShellState['environment'] {
         settings.profiles[account], app.getPreferredSystemLanguages(), Intl.DateTimeFormat().resolvedOptions().timeZone
       ),
       page, pageOrigin, application, renderers,
-      clientHintsScope: application !== 'applied' ? undefined : 'native',
+      processIsolation: 'isolated-instance',
+      clientHintsScope: application !== 'applied' ? undefined : snap?.clientHintsScope,
       versions: { electron: process.versions.electron, chromium: process.versions.chrome },
       status,
       exit: instanceExits.get(account) ?? { state: 'unmeasured' }
@@ -199,6 +200,7 @@ function activeEnvironment(): ShellState['environment'] {
     page, pageOrigin, application,
     renderers: application === 'mailbox' ? 'mailbox' :
       application === 'applied' && pageOrigin ? compareRenderers(account, accountFrames()) : 'pending',
+    processIsolation: 'shared-browser',
     clientHintsScope: application !== 'applied' ? undefined :
       typeof entry?.space.session.setRestrictHighEntropyUserAgentHints === 'function' ? 'native' : 'page',
     versions: { electron: process.versions.electron, chromium: process.versions.chrome },
@@ -1652,9 +1654,27 @@ async function start(): Promise<void> {
         dispatchViaMain: true
       }),
       onChange: publish,
-      onClaudeLink: ({ spaceKey, url }) => {
+      onClaudeLink: ({ spaceKey, tabId, url }) => {
         const mailboxId = spaceKey.slice('mailbox:'.length);
-        offerClaudeLink(account, selected().id, mailboxId, url);
+        const ownerEntry = Object.entries(saved.workspaces).find(([, work]) =>
+          work.tabs.some(item => item.id === tabId && item.mailboxId === mailboxId));
+        if (!ownerEntry) return;
+        offerClaudeLink(ownerEntry[0], tabId, mailboxId, url);
+      },
+      onNavigate: ({ spaceKey, tabId, url, sameDocument }) => {
+        for (const [owner, work] of Object.entries(saved.workspaces)) {
+          const targetTab = work.tabs.find(item => item.id === tabId && pageSpace(owner, item.mailboxId) === spaceKey);
+          if (!targetTab) continue;
+          if (targetTab.mailboxId && isClaudeSite(url)) return;
+          const clean = handoffTargets.has(tabId) ? restorableHandoffURL(url) : restorableURL(url);
+          if (!sameDocument) instancePageEnv.delete(tabId);
+          if (clean && clean !== targetTab.url) {
+            targetTab.url = clean;
+            if (sameDocument) scheduleNavigationSave();
+            else persist();
+          }
+          return;
+        }
       }
     });
     syncInstanceSpecs();
