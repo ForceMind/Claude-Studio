@@ -247,7 +247,7 @@ export class InstanceManager {
     });
   }
 
-  async ensureRunning(accountId: Account): Promise<InstanceSnapshot> {
+  async ensureRunning(accountId: Account, firstTab?: { id: string; url: string }): Promise<InstanceSnapshot> {
     if (this.shuttingDown) throw new Error('协调壳正在关闭。');
     const entry = this.requireEntry(accountId);
     if (entry.status === 'running' && entry.child) return this.snapshot(accountId);
@@ -273,8 +273,8 @@ export class InstanceManager {
       userDataDir: entry.userDataDir,
       proxyPort: effectivePort,
       profile: entry.spec.profile,
-      initialUrl: entry.url || entry.spec.initialUrl,
-      initialTabId: entry.spec.initialTabId
+      initialUrl: firstTab?.url ?? (entry.url || entry.spec.initialUrl),
+      initialTabId: firstTab?.id ?? entry.spec.initialTabId
     });
     entry.child = child;
     entry.pid = child.pid ?? null;
@@ -394,7 +394,9 @@ export class InstanceManager {
     return this.snapshot(accountId);
   }
 
-  async activate(accountId: Account, { focus = true } = {}): Promise<InstanceSnapshot> {
+  async activate(accountId: Account, { focus = true, firstTab }: {
+    focus?: boolean; firstTab?: { id: string; url: string };
+  } = {}): Promise<InstanceSnapshot> {
     this.requireEntry(accountId);
     this.activeId = accountId;
     for (const [id, entry] of this.entries) {
@@ -404,7 +406,7 @@ export class InstanceManager {
       }
     }
     this.onChange();
-    const snap = await this.ensureRunning(accountId);
+    const snap = await this.ensureRunning(accountId, firstTab);
     this.syncVisibility(focus);
     return snap;
   }

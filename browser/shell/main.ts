@@ -789,7 +789,7 @@ function syncInstanceSpecs(): void {
   if (settings.port) instances.setProxyPort(settings.port);
   for (const [id, profile] of Object.entries(settings.profiles)) {
     const work = saved.workspaces[id];
-    const firstTab = work?.tabs.find(t => t.id === work.active) ?? work?.tabs[0];
+    const firstTab = work?.tabs.find(t => t.id === work.active && !t.mailboxId) ?? work?.tabs.find(t => !t.mailboxId);
     instances.registerAccount({
       accountId: id,
       profile,
@@ -818,12 +818,16 @@ function showTab(owner = account, tab = selected(), target?: string, focus = tru
     const handoff = handoffTargets.get(tab.id);
     if (handoff) handoffTargets.delete(tab.id);
     const desiredUrl = handoff ?? target ?? tab.url;
-    void instances.activate(spaceKey, { focus: focus && !pageOverlay() }).then(async snap => {
+    // Restore the selected tab directly. A mailbox homepage or a stale tab may belong to a different session.
+    const cold = ['stopped', 'crashed'].includes(instances.snapshot(spaceKey).status);
+    void instances.activate(spaceKey, {
+      focus: focus && !pageOverlay(), firstTab: { id: tab.id, url: desiredUrl }
+    }).then(async snap => {
       if (closing || owner !== account || tab.id !== workspace().active) return;
       const existingTab = snap.tabs.find(item => item.id === tab.id);
       if (!existingTab) {
         await instances!.openTab(spaceKey, tab.id, desiredUrl, true);
-      } else if (target || handoff) {
+      } else if (!cold && (target || handoff)) {
         instancePageEnv.delete(tab.id);
         await instances!.navigate(spaceKey, desiredUrl, tab.id);
       } else {

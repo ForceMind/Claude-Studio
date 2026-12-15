@@ -60,6 +60,7 @@ const driver = [
   "    const {cookies} = session.fromPartition(partition);",
   "    if (phase === 'seed') {",
   "      await cookies.set({url:origin,name:'fixture',value,secure:true,expirationDate:Math.floor(Date.now()/1000)+3600});",
+  "      if (initial) await cookies.set({url:'http://isolated-upgrade.test',name:'legacy',value,expirationDate:Math.floor(Date.now()/1000)+3600});",
   "      await cookies.flushStore();",
   "    } else {",
   "      assert.deepEqual((await cookies.get({url:origin,name:'fixture'})).map(entry=>entry.value), [value]);",
@@ -128,6 +129,11 @@ try {
       child.stdout.pipe(process.stdout, { end: false });
       const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
       assert.equal(code, 0, source + ' to ' + version + ' ' + phase);
+      if (modern && phase === 'seed' && process.env.GITHUB_ACTIONS === 'true') {
+        const { checkIsolatedPackages } = await import('./check-isolated-packages.mjs');
+        const packages = path.join(workspace, 'release/windows', candidateEngine ? 'native-checks' : 'checks', candidate);
+        await checkIsolatedPackages({ packages, root, seed: data, a, b, mail });
+      }
     }
   }
 } finally {

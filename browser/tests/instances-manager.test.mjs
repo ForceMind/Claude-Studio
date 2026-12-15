@@ -150,7 +150,10 @@ test('InstanceManager 隔离 A/B 生命周期、窗口几何同步与单实例�
   assert.equal(manager.snapshot('B').status, 'running');
   assert.equal(manager.snapshot('B').pid, snapB.pid);
 
-  await manager.activate('mailbox:work');
+  const restored = { id: 'mail-saved', url: 'https://mail.test/inbox' };
+  await manager.activate('mailbox:work', { firstTab: restored });
+  assert.equal(children.at(-1).config.initialTabId, restored.id);
+  assert.equal(children.at(-1).config.initialUrl, restored.url);
   const mailChild = children.at(-1).child;
   mailChild.emit('message', {
     type: 'claude-link', spaceKey: 'mailbox:work', tabId: 'tab-1', url: 'https://claude.ai/login?token=demo'
