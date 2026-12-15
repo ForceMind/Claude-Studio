@@ -8,6 +8,9 @@ import http from 'node:http';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { probeCode } from './fixtures/page-readings.mjs';
+import { verifyPage } from './fixtures/account-contexts.mjs';
+import { resolveDeviceFingerprint } from '../fingerprint.mjs';
 
 const execute = promisify(execFile);
 const json = async file => JSON.parse(await readFile(file, 'utf8'));
@@ -216,16 +219,34 @@ export async function checkIsolatedPackages({ packages, root, seed, a, b, mail }
   assert.equal(process.env.GITHUB_ACTIONS, 'true');
   assert.equal(process.platform, 'win32');
   const observed = [];
+  const readings = new Map();
   const proxy = http.createServer((req, res) => {
     const target = new URL(req.url, origin);
     const route = target.pathname.slice(1);
+    if (target.origin === origin && req.method === 'POST' && ['/check/a', '/check/b'].includes(target.pathname)) {
+      let text = '';
+      req.setEncoding('utf8');
+      req.on('data', chunk => {
+        text += chunk;
+        if (text.length > 128 * 1024) req.destroy();
+      });
+      req.on('end', () => {
+        readings.set(route.slice(-1).toUpperCase(), text);
+        res.writeHead(204).end();
+      });
+      return;
+    }
     if (target.origin !== origin || !['a', 'mail', 'b'].includes(route)) {
       res.writeHead(404).end();
       return;
     }
     observed.push({ route, cookie: req.headers.cookie ?? '' });
     res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
-    res.end('<!doctype html><title>' + route + '</title>');
+    // Publish the title only after the synthetic origin has received the reading.
+    if (route === 'mail') return res.end('<!doctype html><title>mail</title>');
+    res.end('<!doctype html><body><script>fetch("/check/' + route +
+      '",{method:"POST",body:JSON.stringify(' + probeCode + ')}).then(r=>{if(r.ok)document.title="' +
+      route + '"})</script>');
   });
   proxy.on('connect', (_, socket) => socket.destroy());
   proxy.listen(0, loopback);
@@ -255,8 +276,18 @@ export async function checkIsolatedPackages({ packages, root, seed, a, b, mail }
       const exe = path.join(isSetup ? installed : portable, 'ClaudeBrowser.exe');
       const before = await legacyDigest(data);
       let receipts;
+      const baseline = {};
       for (const phase of ['upgrade', 'restart', 'cleared']) {
+        readings.clear();
         const result = await exercise({ exe, data, edition, phase, observed, a, b, mail, accountBTab });
+        for (const id of ['A', 'B']) {
+          assert.ok(readings.has(id), edition + ' ' + id + ' missing page evidence');
+          const snapshot = verifyPage(JSON.parse(readings.get(id)), resolveDeviceFingerprint(id, settings.profiles[id]), id);
+          if (phase === 'upgrade') baseline[id] = snapshot;
+          else assert.ok(snapshot === baseline[id], edition + ' ' + id + ' ' + phase + ' changed page reading');
+        }
+        assert.notEqual(baseline.A, baseline.B);
+        console.log(edition, phase, 'A/B page readings match profiles and remain distinct');
         if (receipts) assert.deepEqual(result, receipts, 'migration must not repeat');
         receipts = result;
         assert.equal(await legacyDigest(data), before, edition + ' ' + phase + ': legacy partitions changed');

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import electron from 'electron';
 import { build } from 'esbuild';
+import { checkAccountContexts, serveContext } from './fixtures/account-contexts.mjs';
 import { loadSettings, saveSettings } from '../settings.mjs';
 
 assert.equal(process.platform, 'win32');
@@ -87,6 +88,7 @@ function serve(req, res) {
   requestedHosts.add(target.hostname);
   const sitePort = target.port;
   const crossOrigin = 'https://' + crossHost + ':' + sitePort;
+  if (path.startsWith('/account-lab/')) return serveContext(req, res, path, 'https://' + originHost + ':' + sitePort);
   const policy = path === '/delegated'
     ? ['ch-ua-high-entropy-values=(self "' + crossOrigin + '")', ...hintHeaders.map(name =>
         name.toLowerCase().replace(/^sec-/, '') + '=(self "' + crossOrigin + '")')].join(', ')
@@ -268,6 +270,7 @@ try {
     assert.deepEqual([...requestedHosts].sort(), [originHost, crossHost].sort(), 'the server must see both fixture hosts');
     console.log(JSON.stringify({ ...JSON.parse(evidence.slice('LAB-EVIDENCE '.length)), connections }));
   }
+  await checkAccountContexts({ root, temp, executable, origin, crossOrigin, proxyPort });
 } finally {
   for (const socket of hops) socket.destroy();
   await Promise.all([close(proxy), close(target)]);
