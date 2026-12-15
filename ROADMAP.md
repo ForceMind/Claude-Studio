@@ -3,7 +3,17 @@
 ## Windows 独立实例双包升级验收
 
 - 已核对 `e5e27ba` 与 [Windows CI](https://github.com/ForceMind/Claude-Studio/actions/runs/49478055614)。原测试验证两包内容，并用便携版 ASAR 检查旧版升级，未运行开启独立实例的两个成品。
-- 本轮在 GitHub 托管的 Windows 临时环境中用合成资料验证两包的账号及邮箱迁移、重启和单账号清理。保持默认模式，暂不改动本机安装。已将验收接入旧版迁移脚本，并修正恢复时共享邮箱先打开主页、账号进程可能先加载邮箱网址的问题。[首跑](https://github.com/ForceMind/Claude-Studio/actions/runs/49498871101) 双包解包校验通过，便携版运行时壳读取被拒。统一加载与校验的本地 URL，并消除窗口状态回传时重复发出的显隐与尺寸消息，[第二轮](https://github.com/ForceMind/Claude-Studio/actions/runs/49499884627) 确认 Windows 短路径下便携包首次迁移通过，重启后自动确认脚本缺少 UIAutomationTypes，[第三轮](https://github.com/ForceMind/Claude-Studio/actions/runs/49500752699) 组件已加载，自动化树查询超时。改用 Win32 按进程、对话框、按钮类名和文字确认合成账号清理。
+- `1b76c85` 的 [Windows CI](https://github.com/ForceMind/Claude-Studio/actions/runs/49501748302/job/152393669154) 通过。官方 Electron 45.4.1，0.9.1 无签名检查包，类型检查通过，单测 115 通过、1 跳过、0 失败。两份 EXE 分别解包校验。[检查包和 SHA256SUMS.txt](https://github.com/ForceMind/Claude-Studio/actions/runs/49501748302/artifacts/16860761434) 保留 3 天。
+- 从 [旧版回归](browser/tests/check-client-hint-upgrade.mjs) 接入 [双包运行测试](browser/tests/check-isolated-packages.mjs)。保留 0.8.2 与 0.8.6 的 ASAR 升级检查。新增场景在一次性 Windows runner 中从 0.8.6 ASAR 生成合成分区，分别启动便携 EXE、静默安装后启动安装版 EXE。仅测试进程设置 `CLAUDE_BROWSER_ISOLATED_INSTANCES=1`。
+- 两包均通过首次迁移、正常重启、原生确认清除 A 后再重启。每轮检查 A 账号页、B 的共享邮箱页及 B 账号页的标签 ID、请求顺序和同源 Cookie，三份迁移回执保持不变。清理后 A 的请求不再带旧 Cookie，B 和共享邮箱仍各自携带正确值。
+
+| 从启动 EXE 到 A 合成页面就绪，单次读数 | 首次迁移 | 正常重启 | 清除 A 后重启 |
+| --- | ---: | ---: | ---: |
+| 便携版（含自解压） | 8529 ms | 7180 ms | 6175 ms |
+| 安装版（不含安装） | 938 ms | 487 ms | 896 ms |
+
+- 修复恢复时误加载邮箱地址或重复打开首页，统一 Windows 短路径下主壳加载与来源校验的 URL，消除相同布局的显隐和尺寸消息回传循环。[首跑](https://github.com/ForceMind/Claude-Studio/actions/runs/49498871101) 发现主壳读取被拒，随后两轮定位到原生确认自动化问题，最终按进程、窗口类及按钮文字匹配。
+- 默认模式未改。此次仅验证旧资料迁移，未执行旧安装程序原位覆盖、真实站点登录、本机替换或发布。合成资料随一次性 runner 销毁。
 
 ## Windows 独立账号浏览器实例（第一阶段：最小双实例原型）
 
@@ -63,7 +73,7 @@
   - [settings.mjs](browser/settings.mjs)、[model.ts](browser/shell/model.ts)、[renderer.tsx](browser/shell/renderer.tsx) 新增可选的账号级 `proxyPort`（留空继承共用 `settings.port`，完全向后兼容旧资料）；环境卡标注账号独立端口，独立实例模式下 `check-exit` 由对应账号主进程经各自代理执行 `probeExit`。
   - [manager.ts](browser/instances/manager.ts) 与 [main.ts](browser/shell/main.ts) 补齐 `clearInstanceLogin`（仅清理 `Partitions`/`Cache`，保留 `migration-v1.json` 防止重启后从旧 `electron/` 迁回已清除登录）与 `deleteInstanceData`（移除账号时停止并删除对应 `instances/<id>` 根目录）。
   - 双内核真实多进程实测（[check-per-account-proxy.mjs](browser/tests/check-per-account-proxy.mjs)）：官方（A `28212` / B `42124`）与实验（A `48484` / B `41348`）均验证 A 仅走 P1（`en-US/Los_Angeles/available`）、B 仅走 P2（`ja-JP/Tokyo/limited`），停止 P1 后 B 仍经 P2 返回 HTTP 200。
-- **尚未验证 / 后续切换默认模式前置项**：高 DPI 多显示器跨屏拖动与 Win32 Owner Z-order 实机交互体验；以及正式安装版/便携包启用 `CLAUDE_BROWSER_ISOLATED_INSTANCES=1` 的端到端升级演练与是否将其设为默认运行模式的最终决策。
+- **后续切换默认模式前置项**见[双包升级验收](#windows-独立实例双包升级验收)。官方内核双包已通过合成资料迁移。实验内核成品复验、高 DPI 多屏及窗口层级实机体验、默认模式选择仍待处理。
 - **诚实边界重申**：每账号现已具备「独立浏览器主进程 + 独立 `userData` 根目录 + 独立代理端口/语言/时区/字体权限/详细提示限制（实验内核覆盖 Service Worker & SharedWorker）+ 独立清理/崩溃恢复」，属于**应用级独立实例与环境配置隔离**，不伪造物理硬件特征，也不替代 Windows 独立用户/系统级沙盒。
 
 ## Windows 同窗账号进程边界
