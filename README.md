@@ -6,5 +6,6 @@
 - [下载 Windows 安装版 0.8.6（ClaudeBrowser-Setup.exe）](https://github.com/ForceMind/Claude-Studio/releases/download/v0.8.6/ClaudeBrowser-Setup.exe)
 - [下载 Windows 便携版 0.8.6（ClaudeBrowser.exe）](https://github.com/ForceMind/Claude-Studio/releases/download/v0.8.6/ClaudeBrowser.exe)
 - [0.8.6 版本说明与 SHA-256](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.8.6)
+- [Claude Browser 0.10.0 开发候选说明](https://github.com/ForceMind/Claude-Studio/blob/claude-browser/README.md#windows-0100-开发候选) · 默认按账号和共享邮箱启用独立浏览器进程，支持单独设置代理端口。公开下载仍为 0.8.6。
 - [完整路线图与逐步验收](ROADMAP.md)
 - [项目记忆与接手约定](AGENTS.md)
