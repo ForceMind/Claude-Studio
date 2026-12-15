@@ -8,6 +8,9 @@ export type TabSummary = {
   id: string;
   url: string;
   title: string;
+  loading?: boolean;
+  back?: boolean;
+  forward?: boolean;
   rendererPid: number | null;
 };
 
@@ -54,6 +57,7 @@ export type HostToWorkerMessage =
   | { type: 'select-tab'; tabId: string }
   | { type: 'close-tab'; tabId: string }
   | { type: 'navigate'; tabId?: string; url: string }
+  | { type: 'nav'; tabId?: string; action: 'back' | 'forward' | 'reload' | 'force-reload' | 'stop' }
   | { type: 'focus' }
   | { type: 'eval'; id: string; tabId?: string; code: string }
   | { type: 'read-env'; id: string; tabId?: string }

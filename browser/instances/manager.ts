@@ -93,10 +93,11 @@ export function createElectronWorkerSpawner(options: {
 export class InstanceManager {
   private readonly entries = new Map<Account, ManagedEntry>();
   private readonly dataRoot: string;
-  private readonly proxyPort: number;
+  private proxyPort: number;
   private readonly spawnWorker: SpawnWorker;
   private readonly migrateLegacy: boolean;
   private readonly onChange: () => void;
+  private readonly onClaudeLink?: (link: { spaceKey: Account; tabId: string; url: string }) => void;
   private activeId: Account | null = null;
   private pendingClaudeLink: PendingClaudeLink | null = null;
   private contentBounds: Rect | null = null;
@@ -110,38 +111,67 @@ export class InstanceManager {
     spawnWorker: SpawnWorker;
     migrateLegacy?: boolean;
     onChange?: () => void;
+    onClaudeLink?: (link: { spaceKey: Account; tabId: string; url: string }) => void;
   }) {
     this.dataRoot = path.resolve(options.dataRoot);
     this.proxyPort = options.proxyPort;
     this.spawnWorker = options.spawnWorker;
     this.migrateLegacy = options.migrateLegacy !== false;
     this.onChange = options.onChange ?? (() => {});
+    this.onClaudeLink = options.onClaudeLink;
     for (const spec of options.accounts) {
-      const userDataDir = instanceDataDir(this.dataRoot, spec.accountId);
-      this.entries.set(spec.accountId, {
-        spec,
-        userDataDir,
-        status: 'stopped',
-        child: null,
-        pid: null,
-        rendererPid: null,
-        activeTabId: null,
-        tabs: [],
-        url: spec.initialUrl,
-        title: '',
-        visible: false,
-        bounds: null,
-        lastExitCode: null,
-        lastSignal: null,
-        restarts: 0,
-        stopping: false,
-        readyPromise: null,
-        resolveReady: null,
-        rejectReady: null,
-        pendingRequests: new Map()
-      });
+      this.registerAccount(spec);
     }
     this.activeId = options.accounts[0]?.accountId ?? null;
+  }
+
+  registerAccount(spec: AccountSpec): void {
+    const existing = this.entries.get(spec.accountId);
+    if (existing) {
+      existing.spec = spec;
+      return;
+    }
+    const userDataDir = instanceDataDir(this.dataRoot, spec.accountId);
+    this.entries.set(spec.accountId, {
+      spec,
+      userDataDir,
+      status: 'stopped',
+      child: null,
+      pid: null,
+      rendererPid: null,
+      activeTabId: null,
+      tabs: [],
+      url: spec.initialUrl,
+      title: '',
+      visible: false,
+      bounds: null,
+      lastExitCode: null,
+      lastSignal: null,
+      restarts: 0,
+      stopping: false,
+      readyPromise: null,
+      resolveReady: null,
+      rejectReady: null,
+      pendingRequests: new Map()
+    });
+  }
+
+  setProxyPort(port: number): void {
+    this.proxyPort = port;
+  }
+
+  has(accountId: Account): boolean {
+    return this.entries.has(accountId);
+  }
+
+  async removeAccount(accountId: Account): Promise<void> {
+    if (!this.entries.has(accountId)) return;
+    await this.stop(accountId);
+    this.entries.delete(accountId);
+    if (this.activeId === accountId) {
+      this.activeId = this.entries.keys().next().value ?? null;
+    }
+    this.onChange();
   }
 
   get active(): Account | null {
@@ -296,7 +326,12 @@ export class InstanceManager {
         entry.bounds = msg.bounds;
         this.onChange();
       } else if (msg.type === 'claude-link') {
-        if (!isMailboxSpace(entry.spec.accountId) || this.pendingClaudeLink) return;
+        if (!isMailboxSpace(entry.spec.accountId)) return;
+        if (this.onClaudeLink) {
+          this.onClaudeLink({ spaceKey: msg.spaceKey, tabId: msg.tabId, url: msg.url });
+          return;
+        }
+        if (this.pendingClaudeLink) return;
         this.pendingClaudeLink = {
           id: randomUUID(),
           sourceSpace: msg.spaceKey,
@@ -446,6 +481,13 @@ export class InstanceManager {
       this.send(entry, { type: 'navigate', tabId, url });
     } else {
       await this.ensureRunning(accountId);
+    }
+  }
+
+  nav(accountId: Account, action: 'back' | 'forward' | 'reload' | 'force-reload' | 'stop', tabId?: string): void {
+    const entry = this.requireEntry(accountId);
+    if (entry.status === 'running') {
+      this.send(entry, { type: 'nav', tabId, action });
     }
   }
 

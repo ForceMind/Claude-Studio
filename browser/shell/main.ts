@@ -17,6 +17,7 @@ import { cacheablePageURL, ClosedPages } from './closed-pages';
 import { createProductionUpdates } from './production-updates';
 import type { ProductionUpdates } from './production-updates';
 import { choosePortableDirectory, installedMarker, readInstalledChoice, saveInstalledChoice, windowsTaskbarDetails } from './windows-edition';
+import { createElectronWorkerSpawner, InstanceManager } from '../instances/manager';
 
 declare const __DESKTOP_RELEASE__: unknown;
 
@@ -33,6 +34,7 @@ const installDir = process.env.PORTABLE_EXECUTABLE_DIR ||
   (app.isPackaged ? path.dirname(process.execPath) : app.getAppPath());
 const productionBuild = app.isPackaged && typeof __DESKTOP_RELEASE__ !== 'undefined' && __DESKTOP_RELEASE__ !== null;
 const dataOverride = productionBuild ? undefined : process.env.CLAUDE_BROWSER_DATA_DIR;
+const isolatedInstances = process.env.CLAUDE_BROWSER_ISOLATED_INSTANCES === '1';
 const taskbar = windowsTaskbarDetails(installedEdition ? 'installed' : 'portable',
   installedEdition ? process.execPath : process.env.PORTABLE_EXECUTABLE_FILE);
 let root: string;
@@ -85,6 +87,8 @@ let navigationSaveTimer: NodeJS.Timeout | undefined;
 let queued: Promise<unknown> = Promise.resolve();
 
 const network = new AccountNetwork(publish);
+let instances: InstanceManager | undefined;
+const instancePageEnv = new Map<string, PageCheck>();
 const live = new Map<string, LiveTab>();
 let environmentEntry: LiveTab | undefined;
 const closedPages = new ClosedPages(closeView);
@@ -139,9 +143,45 @@ function* accountFrames(): Generator<[Account, number]> {
 
 function activeEnvironment(): ShellState['environment'] {
   if (!environmentVisible()) return;
-  const entry = live.get(workspace().active);
-  const pageOrigin = readyPageOrigin(entry);
   const tabId = workspace().active;
+  if (instances) {
+    const activeTab = selected();
+    const spaceKey = pageSpace(account, activeTab.mailboxId);
+    const snap = instances.has(spaceKey) ? instances.snapshot(spaceKey) : undefined;
+    const tabInfo = snap?.tabs.find(item => item.id === tabId);
+    const pageOrigin = activeTab.mailboxId || snap?.status !== 'running' ? undefined : webURL(tabInfo?.url ?? activeTab.url)?.origin;
+    const application = activeTab.mailboxId ? 'mailbox' : snap?.status === 'crashed' ? 'failed' :
+      snap?.status === 'running' ? 'applied' : 'pending';
+    const page: PageCheck = activeTab.mailboxId ? { state: 'mailbox' } :
+      snap?.status !== 'running' ? { state: 'unavailable' } :
+      (pageOrigin && instancePageEnv.get(tabId)) || { state: 'idle' };
+    const runningAccountPids = new Map<Account, number>();
+    for (const item of instances.snapshots()) {
+      if (!item.accountId.startsWith('mailbox:') && item.status === 'running' && item.pid) {
+        runningAccountPids.set(item.accountId, item.pid);
+      }
+    }
+    const others = [...runningAccountPids.entries()].filter(([id]) => id !== account);
+    const currentPid = runningAccountPids.get(account);
+    const renderers = application === 'mailbox' ? 'mailbox' :
+      application === 'applied' && currentPid && others.length
+        ? compareRenderers(account, [...runningAccountPids.entries()])
+        : 'pending';
+    const status: ShellState['status'] = !settings.port ? 'unset' :
+      snap?.status === 'running' ? 'online' : snap?.status === 'starting' ? 'connecting' : 'offline';
+    return {
+      configured: configuredPageEnvironment(
+        settings.profiles[account], app.getPreferredSystemLanguages(), Intl.DateTimeFormat().resolvedOptions().timeZone
+      ),
+      page, pageOrigin, application, renderers,
+      clientHintsScope: application !== 'applied' ? undefined : 'native',
+      versions: { electron: process.versions.electron, chromium: process.versions.chrome },
+      status,
+      exit: network.exits.read(account)
+    };
+  }
+  const entry = live.get(tabId);
+  const pageOrigin = readyPageOrigin(entry);
   const application = selected().mailboxId ? 'mailbox' : failures.has(tabId) ? 'failed' :
     !entry || pending.has(tabId) || entry.startingNativeNavigation ? 'pending' :
     entry.account === account && !entry.mailboxId && sameAccountEnvironment(entry.space.profile, settings.profiles[account])
@@ -167,6 +207,34 @@ function activeEnvironment(): ShellState['environment'] {
 
 function snapshot(): ShellState {
   const space = workspace();
+  if (instances) {
+    const activeTab = space.tabs.find(tab => tab.id === space.active);
+    const activeSpaceKey = pageSpace(account, activeTab?.mailboxId);
+    const activeSnap = instances.has(activeSpaceKey) ? instances.snapshot(activeSpaceKey) : undefined;
+    const status: ShellState['status'] = !settings.port ? 'unset' :
+      activeSnap?.status === 'running' ? 'online' : activeSnap?.status === 'starting' ? 'connecting' : 'offline';
+    return {
+      account, active: space.active, canRestore: space.closed.length > 0,
+      tabs: space.tabs.map(tab => {
+        const key = pageSpace(account, tab.mailboxId);
+        const snap = instances!.has(key) ? instances!.snapshot(key) : undefined;
+        const remote = snap?.tabs.find(item => item.id === tab.id);
+        const crashError = snap?.status === 'crashed' ? '该账号的独立浏览器进程已异常退出，请点击重试恢复。' : undefined;
+        return {
+          ...tab,
+          url: remote?.url ?? tab.url,
+          title: remote?.title,
+          loading: remote?.loading ?? (snap?.status === 'starting'),
+          back: remote?.back ?? false,
+          forward: remote?.forward ?? false,
+          error: failures.get(tab.id) ?? crashError
+        };
+      }),
+      settings, status,
+      panel, mailPicker, claudeLink: claudeLink && { id: claudeLink.id, source: claudeLink.source }, environment: activeEnvironment(),
+      fullscreen: win?.isFullScreen() ?? false, notice
+    };
+  }
   return {
     account, active: space.active, canRestore: space.closed.length > 0,
     tabs: space.tabs.map(tab => ({
@@ -180,6 +248,16 @@ function snapshot(): ShellState {
 
 function layout(): void {
   if (!win || win.isDestroyed() || !saved) return;
+  if (instances) {
+    const content = win.getContentBounds();
+    const pageWidth = Math.max(content.width - (environmentVisible() ? environmentWidth : 0), 1);
+    const pageHeight = Math.max(content.height - shellHeight, 1);
+    const activeSpace = pageSpace(account, selected().mailboxId);
+    const crashed = instances.has(activeSpace) && instances.snapshot(activeSpace).status === 'crashed';
+    instances.setHostVisible(!pageOverlay() && !win.isMinimized() && !crashed && Boolean(settings.port));
+    instances.setContentBounds({ x: content.x, y: content.y + shellHeight, width: pageWidth, height: pageHeight });
+    return;
+  }
   const [width, height] = win.getContentSize();
   for (const [id, entry] of live) {
     if (closedPages.has(id)) {
@@ -239,6 +317,30 @@ const pageEnvironmentScript = `(async () => {
 function readActivePageEnvironment(refresh = false): void {
   if (!environmentVisible()) return;
   const tabId = workspace().active;
+  if (instances) {
+    const activeTab = selected();
+    if (activeTab.mailboxId) return;
+    const spaceKey = pageSpace(account, undefined);
+    const snap = instances.has(spaceKey) ? instances.snapshot(spaceKey) : undefined;
+    if (snap?.status !== 'running') return;
+    const prev = instancePageEnv.get(tabId);
+    if (prev && (!refresh || prev.state === 'checking')) return;
+    const attempt: PageCheck = { state: 'checking' };
+    instancePageEnv.set(tabId, attempt);
+    void instances.readPageEnvironment(spaceKey, tabId).then(
+      reading => {
+        if (instancePageEnv.get(tabId) !== attempt) return;
+        instancePageEnv.set(tabId, { state: 'checked', reading, checkedAt: Date.now() });
+        if (workspace().active === tabId && environmentVisible()) publish();
+      },
+      () => {
+        if (instancePageEnv.get(tabId) !== attempt) return;
+        instancePageEnv.set(tabId, { state: 'failed', checkedAt: Date.now() });
+        if (workspace().active === tabId && environmentVisible()) publish();
+      }
+    );
+    return;
+  }
   const entry = live.get(tabId);
   const origin = readyPageOrigin(entry);
   if (!entry || !origin) return;
@@ -677,7 +779,58 @@ function load(entry: LiveTab, url: string): void {
   });
 }
 
+function syncInstanceSpecs(): void {
+  if (!instances || !settings) return;
+  if (settings.port) instances.setProxyPort(settings.port);
+  for (const [id, profile] of Object.entries(settings.profiles)) {
+    const work = saved.workspaces[id];
+    const firstTab = work?.tabs.find(t => t.id === work.active) ?? work?.tabs[0];
+    instances.registerAccount({
+      accountId: id,
+      profile,
+      initialUrl: firstTab?.url || home,
+      initialTabId: firstTab?.id
+    });
+  }
+  for (const [id, mailbox] of Object.entries(settings.mailboxes)) {
+    instances.registerAccount({
+      accountId: mailboxSpaceKey(id),
+      profile: { language: 'system', zone: 'system', mail: '' },
+      initialUrl: mailbox.url
+    });
+  }
+}
+
 function showTab(owner = account, tab = selected(), target?: string, focus = true): void {
+  if (instances) {
+    publish();
+    if (!settings.port || closing || resettingAccount === owner) return;
+    syncInstanceSpecs();
+    const spaceKey = pageSpace(owner, tab.mailboxId);
+    const handoff = handoffTargets.get(tab.id);
+    if (handoff) handoffTargets.delete(tab.id);
+    const desiredUrl = handoff ?? target ?? tab.url;
+    void instances.activate(spaceKey, { focus: focus && !pageOverlay() }).then(async snap => {
+      if (closing || owner !== account || tab.id !== workspace().active) return;
+      const existingTab = snap.tabs.find(item => item.id === tab.id);
+      if (!existingTab) {
+        await instances!.openTab(spaceKey, tab.id, desiredUrl, true);
+      } else if (target || handoff) {
+        instancePageEnv.delete(tab.id);
+        await instances!.navigate(spaceKey, desiredUrl, tab.id);
+      } else {
+        instances!.selectTab(spaceKey, tab.id);
+      }
+      layout();
+      publish();
+    }).catch(error => {
+      if (!closing) {
+        failures.set(tab.id, error instanceof Error ? error.message : '无法启动独立账号实例。');
+        publish();
+      }
+    });
+    return;
+  }
   const existing = live.get(tab.id);
   // For an already mounted destination, load() publishes the loading state in the next microtask.
   if (!target || !existing || existing.view.webContents.isDestroyed() || pending.has(tab.id)) publish();
@@ -785,6 +938,10 @@ function closeTab(id: string, owner = account, remember = true): void {
   handoffTargets.delete(id);
   if (claudeLink?.tabId === id) claudeLink = undefined;
   const entry = live.get(id);
+  if (instances) {
+    instances.closeTab(pageSpace(owner, tab.mailboxId), id);
+    instancePageEnv.delete(id);
+  }
   const contents = entry?.view.webContents;
   const retain = remember && win && !win.isDestroyed() && entry?.requested && !pending.has(id) &&
     !entry.handoff && !entry.startingNativeNavigation && !entry.page.error && !failures.has(id) && contents &&
@@ -957,6 +1114,14 @@ async function updateSettings(id: Account, port: number, draft: Profile): Promis
   }
   for (const [popup, data] of popups) if (affected.has(pageSpace(data.account, data.mailboxId))) popup.destroy();
   await Promise.all([...affected].map(key => network.disconnect(key)));
+  if (instances) {
+    syncInstanceSpecs();
+    await Promise.all([...affected].map(async key => {
+      if (instances!.has(key) && instances!.snapshot(key).status === 'running') {
+        await instances!.restart(key);
+      }
+    }));
+  }
   try {
     await network.applyNativeClientHints(id, profile);
   } catch {
@@ -1230,11 +1395,24 @@ async function dispatch(command: Command): Promise<void> {
       showTab(account, tab, target);
       break;
     }
-    case 'back': if (history?.canGoBack()) history.goBack(); break;
-    case 'forward': if (history?.canGoForward()) history.goForward(); break;
-    case 'stop': if (history) page!.stop(); break;
+    case 'back':
+      if (instances) instances.nav(pageSpace(account, tab.mailboxId), 'back', tab.id);
+      else if (history?.canGoBack()) history.goBack();
+      break;
+    case 'forward':
+      if (instances) instances.nav(pageSpace(account, tab.mailboxId), 'forward', tab.id);
+      else if (history?.canGoForward()) history.goForward();
+      break;
+    case 'stop':
+      if (instances) instances.nav(pageSpace(account, tab.mailboxId), 'stop', tab.id);
+      else if (history) page!.stop();
+      break;
     case 'force-reload':
     case 'reload': {
+      if (instances) {
+        instances.nav(pageSpace(account, tab.mailboxId), command.type, tab.id);
+        break;
+      }
       const entry = live.get(tab.id);
       if (!history || !entry?.requested || entry.page.error) {
         showTab(account, tab, entry?.handoff ? tab.url : entry?.page.url || entry?.requested || tab.url);
@@ -1243,6 +1421,14 @@ async function dispatch(command: Command): Promise<void> {
       break;
     }
     case 'retry': {
+      if (instances) {
+        const spaceKey = pageSpace(account, tab.mailboxId);
+        failures.delete(tab.id);
+        instancePageEnv.delete(tab.id);
+        await instances.restart(spaceKey);
+        showTab(account, tab, tab.url);
+        break;
+      }
       const entry = live.get(tab.id);
       const target = entry?.handoff ? tab.url : entry?.page.url || entry?.requested || tab.url;
       closeView(tab.id);
@@ -1308,7 +1494,13 @@ function createWindow(): void {
     showTab();
   });
   win.on('resize', layout);
-  win.on('focus', () => productionUpdates?.resume());
+  win.on('move', layout);
+  win.on('minimize', () => instances?.setHostVisible(false));
+  win.on('restore', layout);
+  win.on('focus', () => {
+    productionUpdates?.resume();
+    instances?.syncVisibility(false);
+  });
   win.on('enter-full-screen', publish);
   win.on('leave-full-screen', publish);
   const window = win;
@@ -1336,6 +1528,7 @@ function createWindow(): void {
     }
     for (const id of [...live.keys(), ...pending.keys()]) closeView(id);
     for (const popup of popups.keys()) if (!popup.isDestroyed()) popup.destroy();
+    void instances?.shutdownAll();
     network.close();
   });
   win.once('closed', () => { win = undefined; });
@@ -1344,7 +1537,7 @@ function createWindow(): void {
     app.quit();
   });
   // Overlap initial space connection and tab preparation with shell window startup.
-  if (settings.port) void mount(account, selected());
+  if (settings.port && !instances) void mount(account, selected());
 }
 
 async function pickInstalledData(localRoot: string): Promise<boolean> {
@@ -1412,6 +1605,24 @@ async function start(): Promise<void> {
   settings = await loadSettings(root);
   if (!Object.hasOwn(settings.profiles, account)) account = Object.keys(settings.profiles)[0];
   saved = loadState(root, Object.keys(settings.profiles), settings.mailboxes);
+  if (isolatedInstances) {
+    instances = new InstanceManager({
+      dataRoot: root,
+      proxyPort: settings.port ?? 0,
+      accounts: [],
+      spawnWorker: createElectronWorkerSpawner({
+        electronExecutable: process.execPath,
+        workerEntryPath: app.isPackaged ? undefined : __filename,
+        dispatchViaMain: true
+      }),
+      onChange: publish,
+      onClaudeLink: ({ spaceKey, url }) => {
+        const mailboxId = spaceKey.slice('mailbox:'.length);
+        offerClaudeLink(account, selected().id, mailboxId, url);
+      }
+    });
+    syncInstanceSpecs();
+  }
   try {
     productionUpdates = createProductionUpdates(root, () => settings.port, () => win, refreshMenu, prepareUpdateExit, installedRoot);
   } catch {

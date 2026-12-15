@@ -80,12 +80,19 @@ function rendererPidOf(entry: TabEntry | undefined): number | null {
 }
 
 function summarizeTabs(): TabSummary[] {
-  return [...tabs.values()].map(entry => ({
-    id: entry.id,
-    url: entry.view.webContents.isDestroyed() ? entry.url : (entry.view.webContents.getURL() || entry.url),
-    title: entry.view.webContents.isDestroyed() ? entry.title : entry.view.webContents.getTitle(),
-    rendererPid: rendererPidOf(entry)
-  }));
+  return [...tabs.values()].map(entry => {
+    const alive = !entry.view.webContents.isDestroyed();
+    const contents = entry.view.webContents;
+    return {
+      id: entry.id,
+      url: alive ? (contents.getURL() || entry.url) : entry.url,
+      title: alive ? contents.getTitle() : entry.title,
+      loading: alive ? contents.isLoadingMainFrame() : false,
+      back: alive ? contents.navigationHistory.canGoBack() : false,
+      forward: alive ? contents.navigationHistory.canGoForward() : false,
+      rendererPid: rendererPidOf(entry)
+    };
+  });
 }
 
 function layoutViews(): void {
@@ -200,6 +207,8 @@ async function createTab(tabId: string, url: string, activate = true): Promise<T
       publishState();
     }
   });
+  view.webContents.on('did-start-loading', publishState);
+  view.webContents.on('did-stop-loading', publishState);
   view.webContents.on('did-finish-load', publishState);
   view.webContents.on('page-title-updated', (_e, title) => {
     entry.title = title;
@@ -339,6 +348,16 @@ async function start(): Promise<void> {
       const target = (msg.tabId ? tabs.get(msg.tabId) : undefined) ?? (activeTabId ? tabs.get(activeTabId) : undefined);
       if (target && !target.view.webContents.isDestroyed()) {
         await target.view.webContents.loadURL(msg.url).catch(err => sendToHost({ type: 'error', message: String(err) }));
+      }
+    } else if (msg.type === 'nav') {
+      const target = (msg.tabId ? tabs.get(msg.tabId) : undefined) ?? (activeTabId ? tabs.get(activeTabId) : undefined);
+      if (target && !target.view.webContents.isDestroyed()) {
+        const contents = target.view.webContents;
+        if (msg.action === 'back' && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
+        else if (msg.action === 'forward' && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
+        else if (msg.action === 'reload') contents.reload();
+        else if (msg.action === 'force-reload') contents.reloadIgnoringCache();
+        else if (msg.action === 'stop') contents.stop();
       }
     } else if (msg.type === 'focus') {
       if (win.isVisible()) {
