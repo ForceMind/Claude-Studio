@@ -285,7 +285,7 @@ test('邮箱分区拦截 Claude 请求，只向已登记的顶层 GET 发起选�
   assert.deepEqual(offered, [url]);
 });
 
-test('only child frames receive the owner locale and each paused frame is resumed', async () => {
+test('only child frames receive the owner locale and no navigation is paused', async () => {
   const { network } = makeNetwork();
   const owner = await network.connect('A', 42873, { ...profile, language: 'ja-JP', zone: 'Asia/Tokyo' });
   const sent = [];
@@ -295,7 +295,7 @@ test('only child frames receive the owner locale and each paused frame is resume
   assert.equal(await network.preparePopup(popup, owner), undefined);
   function emit(type, sessionId) {
     popup.debugger.emit('message', {}, 'Target.attachedToTarget', {
-      targetInfo: { type }, sessionId, waitingForDebugger: true
+      targetInfo: { type }, sessionId, waitingForDebugger: false
     });
   }
   emit('worker', 'unrelated');
@@ -304,12 +304,12 @@ test('only child frames receive the owner locale and each paused frame is resume
   assert.ok(sent.every(item => item.session === 'nested'));
   assert.equal(sent.find(item => item.command === 'Emulation.setTimezoneOverride').params.timezoneId, 'Asia/Tokyo');
   assert.equal(sent.find(item => item.command === 'Emulation.setUserAgentOverride').params.acceptLanguage, 'ja-JP,ja');
-  assert.equal(sent.at(-1).command, 'Runtime.runIfWaitingForDebugger');
+  assert.equal(sent.find(item => item.command === 'Target.setAutoAttach').params.waitForDebuggerOnStart, false);
   popup.emit('destroyed');
   assert.equal(popup.debugger.listenerCount('message'), 0);
 });
 
-test('system locale skips child setup, a rejected setting never leaves the frame paused', async () => {
+test('system locale skips child setup and a child error does not block navigation', async () => {
   const { network } = makeNetwork();
   const system = await network.connect('B', 42873, { ...profile, language: 'system', zone: 'system' });
   const local = makeContents(68, system.session, async command => {
@@ -318,15 +318,15 @@ test('system locale skips child setup, a rejected setting never leaves the frame
   assert.equal(await network.preparePopup(local, system), undefined);
   assert.equal(local.debugger.listenerCount('message'), 0);
   const owner = await network.connect('A', 42873, profile);
-  const resumed = [];
+  const options = [];
   const popup = makeContents(69, owner.session, async (command, params, session) => {
     if (session && command === 'Emulation.setTimezoneOverride') throw Error('Frame navigated');
-    if (command === 'Runtime.runIfWaitingForDebugger') resumed.push(session);
+    if (command === 'Target.setAutoAttach') options.push(params.waitForDebuggerOnStart);
   });
   assert.equal(await network.preparePopup(popup, owner), undefined);
   popup.debugger.emit('message', {}, 'Target.attachedToTarget', {
-    targetInfo: { type: 'iframe' }, sessionId: 'closing', waitingForDebugger: true
+    targetInfo: { type: 'iframe' }, sessionId: 'closing', waitingForDebugger: false
   });
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(resumed, ['closing']);
+  assert.deepEqual(options, [false, false]);
 });

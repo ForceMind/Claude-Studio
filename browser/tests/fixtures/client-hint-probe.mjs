@@ -408,6 +408,7 @@ async function run() {
     const sharedWorkers = {};
     const results = [];
     async function capture(id, extra = false) {
+      console.log('LAB-STAGE', round, id, extra ? 'contexts' : 'switch');
       const { view, space } = tabs.get(id);
       for (const [key, item] of tabs) item.view.setVisible(key === id);
       win.contentView.addChildView(view);
@@ -432,6 +433,7 @@ async function run() {
         row.crossTop = await contents.executeJavaScript(readers.page);
         await contents.loadURL(origin + '/page');
         row.frame = await contents.executeJavaScript(readers.frame);
+        console.log('LAB-STAGE', round, id, 'worker');
         row.worker = await contents.executeJavaScript(readers.worker);
         const shared = await contents.executeJavaScript('(' + sharedEvidence + ')()');
         assert.ok(shared.api);
@@ -444,13 +446,16 @@ async function run() {
         assert.equal(page.result.language, space.profile.language);
         assert.equal(page.result.zone, space.profile.zone);
         assert.equal(page.request.language.split(',')[0], space.profile.language);
+        console.log('LAB-STAGE', round, id, 'popup');
         row.popup = await readPopup(contents, space);
+        console.log('LAB-STAGE', round, id, 'crossDenied');
         row.crossDenied = await contents.executeJavaScript(
           '(' + readCrossFrame + ')(' + JSON.stringify(crossOrigin) + ', false)');
         await contents.loadURL(origin + '/delegated');
         row.crossDelegated = await contents.executeJavaScript(
           '(' + readCrossFrame + ')(' + JSON.stringify(crossOrigin) + ', true)');
         await contents.loadURL(origin + '/service/page');
+        console.log('LAB-STAGE', round, id, 'service');
         row.service = await contents.executeJavaScript('(' + readServiceWorker + ')(' + (round > 1) + ')');
         await contents.loadURL(origin + '/service/page');
         assert.equal(await contents.executeJavaScript('!!navigator.serviceWorker.controller'), true);

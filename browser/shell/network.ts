@@ -33,11 +33,11 @@ async function localizeFrames(contents: WebContents, space: Space): Promise<void
   if (profile.language === 'system' && profile.zone === 'system') return;
   const client = contents.debugger;
   const attach = {
-    autoAttach: true, flatten: true, waitForDebuggerOnStart: true,
+    autoAttach: true, flatten: true, waitForDebuggerOnStart: false,
     filter: [{ type: 'iframe' }, { exclude: true }]
   };
   const onMessage = (_event: unknown, method: string, params: {
-    targetInfo?: { type: string }; sessionId?: string; waitingForDebugger?: boolean
+    targetInfo?: { type: string }; sessionId?: string
   }) => {
     if (method !== 'Target.attachedToTarget' || params.targetInfo?.type !== 'iframe' || !params.sessionId) return;
     const session = params.sessionId;
@@ -50,16 +50,10 @@ async function localizeFrames(contents: WebContents, space: Space): Promise<void
       pending.push(send('Emulation.setTimezoneOverride', { timezoneId: profile.zone }));
     }
     pending.push(send('Target.setAutoAttach', attach));
-    let timer: ReturnType<typeof setTimeout>;
-    const timeout = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 1500); });
-    void Promise.race([Promise.allSettled(pending), timeout]).then(results => {
-      clearTimeout(timer);
-      if (!results || results.some(result => result.status === 'rejected')) {
+    // Never suspend navigation or worker startup to configure a child frame.
+    void Promise.allSettled(pending).then(results => {
+      if (!contents.isDestroyed() && results.some(result => result.status === 'rejected')) {
         console.warn('Frame locale was not fully applied');
-      }
-      if (params.waitingForDebugger && !contents.isDestroyed() && client.isAttached()) {
-        // Navigation may have already destroyed the frame.
-        return send('Runtime.runIfWaitingForDebugger', {}).catch(() => {});
       }
     });
   };
