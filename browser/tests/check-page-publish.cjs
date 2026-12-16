@@ -152,5 +152,7 @@ async function runElectron() {
 if (process.versions.electron) {
   runElectron().catch(error => { console.error(error); require('electron').app.exit(1); });
 } else {
-  runParent().catch(error => { console.error(error); process.exitCode = 1; });
+  runParent().then(() => {
+    if (process.env.GITHUB_ACTIONS === 'true' && process.platform === 'win32') return require('./check-windows-p1.cjs')();
+  }).catch(error => { console.error(error); process.exitCode = 1; });
 }
