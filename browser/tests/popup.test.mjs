@@ -334,3 +334,27 @@ test('system locale skips child setup and a child error does not block navigatio
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(options, [false, false]);
 });
+
+test('native popup keeps Chromium CPU readings without changing the owner tab', async () => {
+  for (const native of [false, true]) {
+    const { network } = makeNetwork({ native });
+    const space = await network.connect('A', 42873, profile);
+    const commands = [];
+    const record = async (name, options) => { commands.push({ name, options }); };
+    const popup = makeContents(71, space.session, record);
+    const cpu = 'Emulation.setHardwareConcurrencyOverride';
+    const script = () => commands.find(c => c.name === 'Page.addScriptToEvaluateOnNewDocument').options.source;
+    assert.equal(await network.preparePopup(popup, space), undefined);
+    assert.equal(commands.some(c => c.name === cpu), false);
+    assert.doesNotMatch(script(), /hardwareConcurrency/);
+    assert.match(script(), /deviceMemory/);
+    commands.length = 0;
+    const tab = makeContents(72, space.session, record);
+    tab.loadFile = async () => {};
+    tab.executeJavaScript = async () => undefined;
+    assert.equal(await network.prepare(tab, space, 'synthetic-empty.html'), true);
+    assert.equal(commands.find(c => c.name === cpu).options.hardwareConcurrency, space.deviceFingerprint.hardwareConcurrency);
+    assert.match(script(), /hardwareConcurrency/);
+    network.close();
+  }
+});

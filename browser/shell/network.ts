@@ -315,12 +315,17 @@ export class AccountNetwork {
       }
       if (space.deviceFingerprint) {
         step = '应用设备指纹';
-        await contents.debugger.sendCommand('Emulation.setHardwareConcurrencyOverride', {
-          hardwareConcurrency: space.deviceFingerprint.hardwareConcurrency
-        }).catch(() => {});
+        // Native popups navigate before setup completes. Keep Chromium's CPU value
+        // throughout their lifetime, including documents created after a redirect.
+        const nativePopup = bootstrap === undefined;
+        if (!nativePopup) {
+          await contents.debugger.sendCommand('Emulation.setHardwareConcurrencyOverride', {
+            hardwareConcurrency: space.deviceFingerprint.hardwareConcurrency
+          }).catch(() => {});
+        }
         await contents.debugger.sendCommand('Page.enable').catch(() => {});
         await contents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
-          source: buildFingerprintInitScript(space.deviceFingerprint)
+          source: buildFingerprintInitScript(space.deviceFingerprint, { nativeCpu: nativePopup })
         });
       }
       // Register child locales after the parent preferences, without interleaving

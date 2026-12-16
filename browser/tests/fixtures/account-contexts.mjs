@@ -164,6 +164,9 @@ function verifyContexts(id, profile, page, result, restart, summary, failures) {
   assert.equal(result.existing, restart, label + ' service registration');
   assert.equal(result.language, profile.language);
   assert.equal(result.zone, profile.zone);
+  if (result.popup.reading.hardwareConcurrency !== result.next.reading.hardwareConcurrency) {
+    failures.push(label + ' popup CPU changed during navigation');
+  }
   const comparison = {};
   const snapshots = {};
   for (const key of ['dedicatedWorker', 'sharedWorker', 'serviceWorker', 'otherSite', 'frame', 'popup', 'next']) {

@@ -169,10 +169,10 @@ export function sameDeviceFingerprint(a, b) {
     a.audioNoise === b.audioNoise;
 }
 
-export function buildFingerprintInitScript(fp) {
+export function buildFingerprintInitScript(fp, { nativeCpu = false } = {}) {
   const payload = JSON.stringify({
     seed: fp.seed,
-    hardwareConcurrency: fp.hardwareConcurrency,
+    hardwareConcurrency: nativeCpu ? undefined : fp.hardwareConcurrency,
     deviceMemory: fp.deviceMemory,
     screenWidth: fp.screenWidth,
     screenHeight: fp.screenHeight,
@@ -215,7 +215,7 @@ export function buildFingerprintInitScript(fp) {
   };
 
   // 1. Hardware & Screen
-  defineGetter(Navigator.prototype, 'hardwareConcurrency', function() { return cfg.hardwareConcurrency; });
+  ${nativeCpu ? '' : "defineGetter(Navigator.prototype, 'hardwareConcurrency', function() { return cfg.hardwareConcurrency; });"}
   defineGetter(Navigator.prototype, 'deviceMemory', function() { return cfg.deviceMemory; });
   defineGetter(Screen.prototype, 'width', function() { return cfg.screenWidth; });
   defineGetter(Screen.prototype, 'availWidth', function() { return cfg.screenWidth; });
