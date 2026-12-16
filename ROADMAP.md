@@ -6,9 +6,10 @@
 
 - **跨源 OOPIF iframe**：子目标附着时追加 `Emulation.setHardwareConcurrencyOverride`、`Page.enable` 与 `Page.addScriptToEvaluateOnNewDocument`（递归应用至嵌套 iframe），使跨源 iframe 的 CPU、内存、屏幕、WebGL、Canvas、Audio 与主页面一致。
 - **Dedicated Worker 与 Service Worker**：普通标签页的子目标 `Target.setAutoAttach` 扩展 `service_worker` / `shared_worker` 过滤，对附着的 `worker` 与 `service_worker` 发送 `Emulation.setHardwareConcurrencyOverride` 与 [buildWorkerFingerprintScript](browser/fingerprint.mjs)（在 `WorkerNavigator.prototype` 设置 `hardwareConcurrency`/`deviceMemory` 并保留 `[native code]` `toString`）。原生弹窗保持不改写 CPU 读数且不附着 `shared_worker`/`service_worker`。
-- **本机双内核验证结果**：
+- **本机双内核与云端 CI 验证结果**：
   - `npm.cmd run typecheck` 通过；`npm.cmd test` 122 通过、1 按平台跳过、0 失败（新增 [fingerprint.test.mjs](browser/tests/fingerprint.test.mjs) 与 [popup.test.mjs](browser/tests/popup.test.mjs) 跨源 iframe / Worker 断言）。
-  - [check-client-hint-runtime.mjs](browser/tests/check-client-hint-runtime.mjs) 在官方 Electron 45.4.1 与本机实验 Electron 45.4.1（EXE SHA-256 `f15d5d4767c1f59904ce67003a7797342f6854f9194751a4607a4f1d944a934a`）双内核全部必过项通过：跨环境完整字段比较由 **4/28 一致（24 组不完整）** 提升至 **16/28 一致（12 组不完整）**：
+  - [check-client-hint-runtime.mjs](browser/tests/check-client-hint-runtime.mjs) 在官方 Electron 45.4.1 与本机实验 Electron 45.4.1（EXE SHA-256 `f15d5d4767c1f59904ce67003a7797342f6854f9194751a4607a4f1d944a934a`）双内核全部必过项通过；提交 `a26cfe8` 的 [官方内核 Windows CI #49707036560](https://github.com/ForceMind/Claude-Studio/actions/runs/49707036560) 全部必过项通过（3m34s，含双包校验、0.8.2/0.8.6 迁移、独立实例清除与回退、页面加载检查及合成专项）。
+  - 跨环境完整字段比较在本地双内核与云端 runner 上均由 **4/28 一致（24 组不完整）** 提升至 **16/28 一致（12 组不完整）**：
     - `otherSite`、`frame`（跨源 iframe）、`dedicatedWorker`、`serviceWorker` 均达 **4/4 完整一致（`MATCH`）**；
     - 剩余 12/28 不完整：`sharedWorker`（4 组，`cpu`/`memory`，Chromium CDP 页面级 `Target.setAutoAttach` 不附着浏览器级 SharedWorker）与原生弹窗 `popup`/`next`（8 组，`cpu`/`memory`/`screen`/`gpu-unavailable`/`audio`，弹窗先导航后异步附着 CDP，弹窗首屏与二次导航 CPU 稳定性仍为 4/4，完整重启前后稳定性仍为 14/14）。
   - 本轮未修改其他工作树、未重编 Chromium、未访问真实账号、未替换本机安装或执行公开发布。
