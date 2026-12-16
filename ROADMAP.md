@@ -1,5 +1,14 @@
 # Windows 同桌面双空间路线图
 
+## Windows 0.11.0 P1 窗口合成验收（2026-12-16）
+
+功能基线 `95b4513`。[短测](https://github.com/ForceMind/Claude-Studio/actions/runs/49808323040)和[连续运行](https://github.com/ForceMind/Claude-Studio/actions/runs/49809572394)均在 Windows Server 2025、官方 Electron 45.4.1 上通过。类型检查通过，单测 122 通过、1 跳过、0 失败，安装版和便携版校验、0.8.2 / 0.8.6 合成迁移重启及既有专项通过。版本号维持 0.11.0，未发布或替换本机程序。
+
+- **遮挡与隐藏**。[首次复现](https://github.com/ForceMind/Claude-Studio/actions/runs/49804246394)中，主壳恢复焦点后挡住网页，主壳隐藏时网页和弹窗仍可见。`70e4344` 补齐显示和隐藏事件及布局可见性判断。[后续诊断](https://github.com/ForceMind/Claude-Studio/actions/runs/49806978770)显示延后调用 `moveTop()` 仍失败，指定参照窗口的 `moveAbove()` 成功。`95b4513` 通过内部 `show.above` 传递主壳窗口标识，恢复网页相对层级并保留主壳键盘焦点。Win32 窗口顺序、其他窗口遮挡、隐藏后再移动均已复验。
+- **DPI 和移动**。150% 最大化时目标 683 × 387、实际 685 × 389（逻辑像素）。在 Windows 两次定位后，对仍相差 2 的宽或高做一次补偿。100% 和 150% 各连续移动缩放 30 次，检查最终贴合、最大化及还原，沿用每项最多 1 个逻辑像素的误差。每档另注入 6 个虚拟跨屏位置，覆盖负坐标和纵向偏移，核对发往账号进程的矩形。
+- **弹窗与持续运行**。合成页原生弹窗跳转、父子关系、切换 A/B、设置面板、最小化还原和关闭通过。长测任务在 100% 下运行 15.366 秒（31 次切换、4 次开关弹窗），150% 下运行 600.067 秒（1,220 次切换、136 次开关弹窗）。150% 的 10 次采样中，两个账号各保持 2 个 WebContents，主壳 / A / B 进程组工作集由 337 / 452 / 479 MiB 到最后一次采样 156 / 161 / 165 MiB。两档均无账号主进程重启，关窗后两账号主进程均已退出。
+- **复验入口与边界**。[窗口专项](browser/tests/check-windows-p1.cjs)随现有 Windows CI 的 `Measure page load state messages` 步骤执行，推送跑短测，手动触发 `windows-ci.yml` 时 150% 连续运行 10 分钟。使用临时资料和回环代理，结束后清理。运行器只有一块虚拟显示器，缩放分两次启动强制指定。尚未实测物理混合 DPI 双屏拖动、真实站点、实验内核本轮改动或数小时以上运行。工作集采样不能排除长时泄漏。
+
 ## Windows 0.11.0 跨环境完整一致性（28/28 `MATCH`）
 
 2026-12-16（本机时间），在 `2f337f9` 基线上补齐全部 7 类网页执行环境的非阻塞同步（[network.ts](browser/shell/network.ts)、[fingerprint.mjs](browser/fingerprint.mjs)、[page-preload.ts](browser/shell/page-preload.ts)、[build.mjs](browser/build.mjs)、[verify-package.mjs](browser/verify-package.mjs)），保留 `waitForDebuggerOnStart: false`、沙盒隔离与既有全部强制断言：
