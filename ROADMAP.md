@@ -19,6 +19,8 @@
 | `ClaudeBrowser.exe` | 143879372 | `9584624de2a39625d42f17958837e019e9a88832aa75e2246515fc68063987fa` |
 | `ClaudeBrowser-Setup.exe` | 155094339 | `0b9730c1956e8fcebd8573b28c79fb93bbcc37bed71fbd2a612549d61a13d01c` |
 
+- **本机安装版 `0.11.0`（`7565722`，28/28 一致版）原位升级（已获授权完成）**：复用同一份实验内核在本地构建并通过 `verify-package.mjs` 全量解包校验（便携版 SHA-256 `6416f255b54020874e15580a167d7e51d3c6a4cdb014104cdd2d6200a3296021`，安装版 SHA-256 `c344cf3ce553be864b5e61b55fc221e61acfe4cefbd794aef3b119da85810ff0`），在无运行中进程时静默原位升级本机安装目录（`SetupExitCode=0`）。已核实已安装 `app.asar` 与本地构建逐字节一致（SHA-256 `7127AF1309CFAAE3B545EA21E73359261EBBBDAABEEDFFFEA062A6B36368C684`），包含 `page-preload.cjs`、跨源 iframe / Worker / SharedWorker 同步逻辑及安装版标记，原资料定位文件完好保留；未启动应用或操作真实账号。
+
 ## Windows 0.11.0 原生弹窗 CPU 读数稳定性
 
 2026-12-15（本机时间），修复提交 `b9ca215`。[实验内核 Windows CI](https://github.com/ForceMind/Claude-Studio/actions/runs/49695638979/job/153080058448) 全部必过项通过。[未签名双包及 SHA256SUMS.txt](https://github.com/ForceMind/Claude-Studio/actions/runs/49695638979/artifacts/16951679052) 在 Actions 保留 3 天，仍为 0.11.0 检查包。
