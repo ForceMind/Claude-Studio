@@ -1580,7 +1580,10 @@ function createWindow(): void {
     productionUpdates?.resume();
     // Activating the title bar can put the shell above its separate page HWND.
     // Restore stacking without taking keyboard focus away from the address bar.
-    instances?.syncVisibility(false, { raise: true });
+    // Windows finishes promoting the shell after the synchronous focus event.
+    if (instances) setImmediate(() => {
+      if (!window.isDestroyed() && window.isFocused()) instances?.syncVisibility(false, { raise: true });
+    });
   });
   win.on('enter-full-screen', publish);
   win.on('leave-full-screen', publish);

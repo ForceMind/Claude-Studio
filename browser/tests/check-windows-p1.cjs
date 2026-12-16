@@ -28,6 +28,7 @@ async function suite() {
     proxy.once('error', reject);
     proxy.listen(0, '127.0.0.1', resolve);
   });
+  const failed = [];
   try {
     for (const scale of [1, 1.5]) {
       const data = await fs.mkdtemp(path.join(parent, 'p1-'));
@@ -54,12 +55,13 @@ async function suite() {
           assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'orphaned account ' + pid);
         }
         console.log('P1-exit', scale, 'clean account exits', pids.length);
-        assert.deepEqual(failures, []);
+        failed.push(...failures.map(label => scale + ': ' + label));
       } finally {
         assert.equal(path.dirname(data), parent);
         await fs.rm(data, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 });
       }
     }
+    assert.deepEqual(failed, []);
   } finally {
     proxy.closeAllConnections();
     proxy.close();
@@ -76,6 +78,7 @@ function observeWorker() {
       const page = windows.find(w => !w.getParentWindow());
       const popups = windows.filter(w => w.getParentWindow());
       const guest = webContents.getAllWebContents().find(w => /^http:\/\/windows-p1\.test\/[AB]$/.test(w.getURL()));
+      if (action?.target) page.moveAbove(action.target);
       if (action === 'open') await guest.executeJavaScript('void window.open(location.pathname + "/popup")', true);
       if (action === 'close') await popups[0].webContents.executeJavaScript('window.close()').catch(() => {});
       process.send({ probe, state: {
@@ -220,7 +223,16 @@ async function drive() {
   win.focus();
   await until('shell focus', () => win.isFocused(), Boolean);
   await delay(300);
-  check('page above refocused shell', await above(page, handle(win)));
+  const restored = await above(page, handle(win));
+  check('page above refocused shell', restored);
+  if (!restored) {
+    // Record a diagnostic without changing the failed verdict.
+    win.emit('focus');
+    await delay(250);
+    console.log('P1-late raise', await above(page, handle(win)));
+    await read('A', { target: win.getMediaSourceId() });
+    console.log('P1-relative raise', await above(page, handle(win)));
+  }
   check('address bar retains shell focus', win.isFocused());
   cover.destroy();
   await read('A', 'open');
