@@ -9,9 +9,15 @@
 - **Dedicated Worker、Shared Worker 与 Service Worker**：普通标签页的子目标 `Target.setAutoAttach` 扩展 `service_worker` / `shared_worker` 过滤，并通过 `Target.getTargetInfo` + `Target.setDiscoverTargets` 按当前账号自身的 `browserContextId` 严格筛选附着同上下文 `shared_worker`（跨账号 `browserContextId` 一律忽略），对附着的 `worker`、`shared_worker` 与 `service_worker` 发送 `Emulation.setHardwareConcurrencyOverride` 与 [buildWorkerFingerprintScript](browser/fingerprint.mjs)（在 `WorkerNavigator.prototype` 设置 `hardwareConcurrency`/`deviceMemory` 并保留 `[native code]` `toString`）。
 - **本机双内核与云端 CI 验证结果**：
   - `npm.cmd run typecheck` 通过；`npm.cmd test` 122 通过、1 按平台跳过、0 失败（[popup.test.mjs](browser/tests/popup.test.mjs) 新增跨源 iframe、Worker 及 `browserContextId` 隔离的 `shared_worker` 断言）。
-  - [check-client-hint-runtime.mjs](browser/tests/check-client-hint-runtime.mjs) 在官方 Electron 45.4.1 与本机实验 Electron 45.4.1（EXE SHA-256 `f15d5d4767c1f59904ce67003a7797342f6854f9194751a4607a4f1d944a934a`）双内核全部必过项通过：跨环境完整字段比较由最初的 **4/28 一致** 逐步提升至 `a26cfe8`（[CI #49707036560](https://github.com/ForceMind/Claude-Studio/actions/runs/49707036560)，16/28）→ `d28248b`（[CI #49708689618](https://github.com/ForceMind/Claude-Studio/actions/runs/49708689618)，20/28）→ `7565722`（[官方内核 Windows CI #49719595963](https://github.com/ForceMind/Claude-Studio/actions/runs/49719595963)，4m02s，**28/28 完整一致、0 组 `INCOMPLETE` 警告**）：
-    - `otherSite`、`frame`（跨源 iframe）、`dedicatedWorker`、`sharedWorker`、`serviceWorker`、`popup`、`next` 七类执行环境在 A/B 首次与重启后全部达到 **4/4 `MATCH`**；语言/时区 28/28、请求语言 16/16、弹窗导航 CPU 稳定性 4/4、重启稳定性 14/14、存储隔离全部通过。
+  - [check-client-hint-runtime.mjs](browser/tests/check-client-hint-runtime.mjs) 在官方 Electron 45.4.1 与本机实验 Electron 45.4.1（EXE SHA-256 `f15d5d4767c1f59904ce67003a7797342f6854f9194751a4607a4f1d944a934a`）双内核全部必过项通过：跨环境完整字段比较由最初的 **4/28 一致** 逐步提升至 `a26cfe8`（[CI #49707036560](https://github.com/ForceMind/Claude-Studio/actions/runs/49707036560)，16/28）→ `d28248b`（[CI #49708689618](https://github.com/ForceMind/Claude-Studio/actions/runs/49708689618)，20/28）→ `7565722`（[官方内核 Windows CI #49719595963](https://github.com/ForceMind/Claude-Studio/actions/runs/49719595963)，4m02s，**28/28 完整一致、0 组 `INCOMPLETE` 警告**）。
+  - **实验内核云端双包与 28/28 全量验收通过**：复用既有预编译实验 Electron 45.4.1（ZIP SHA-256 `0e60defe21de37f275c2d097cd3532a0d7353f3f54a834ecba16599629fd3f2c`、EXE SHA-256 `f15d5d4767c1f59904ce67003a7797342f6854f9194751a4607a4f1d944a934a`）完成 [实验内核 Windows CI #49734362357](https://github.com/ForceMind/Claude-Studio/actions/runs/49734362357)（6m35s，类型检查、122 项单测、三轮原生隐私回归、28/28 跨环境 `MATCH`、0.8.2/0.8.6 迁移、清除 A 与回退保护、便携版与安装版解包校验全部通过）。[未签名实验双包及 SHA256SUMS.txt](https://github.com/ForceMind/Claude-Studio/actions/runs/49734362357/artifacts/16970780223) 在 Actions 保留 3 天；临时草稿、14 个分片、Actions 密钥与哈希变量及本机临时分片均已清理并回读确认。
+    - `otherSite`、`frame`（跨源 iframe）、`dedicatedWorker`、`sharedWorker`、`serviceWorker`、`popup`、`next` 七类执行环境在官方与实验双内核的 A/B 首次与重启后全部达到 **4/4 `MATCH`**；语言/时区 28/28、请求语言 16/16、弹窗导航 CPU 稳定性 4/4、重启稳定性 14/14、存储隔离全部通过。
   - 本轮未修改其他工作树、未重编 Chromium、未访问真实账号、未替换本机安装或执行公开发布。
+
+| 实验内核检查包（Run #49734362357） | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `ClaudeBrowser.exe` | 143879372 | `9584624de2a39625d42f17958837e019e9a88832aa75e2246515fc68063987fa` |
+| `ClaudeBrowser-Setup.exe` | 155094339 | `0b9730c1956e8fcebd8573b28c79fb93bbcc37bed71fbd2a612549d61a13d01c` |
 
 ## Windows 0.11.0 原生弹窗 CPU 读数稳定性
 
