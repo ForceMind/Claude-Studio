@@ -518,13 +518,13 @@ export class InstanceManager {
     this.syncVisibility(false);
   }
 
-  syncVisibility(focusActive = false, { raise = false } = {}): void {
+  syncVisibility(focusActive = false, above?: string): void {
     const overlayActive = Boolean(this.pendingClaudeLink);
     for (const [id, entry] of this.entries) {
       if (entry.status !== 'running') continue;
       if (!overlayActive && id === this.activeId && this.hostVisible && this.contentBounds) {
-        if (entry.visible && !focusActive && !raise) continue;
-        this.send(entry, { type: 'show', bounds: this.contentBounds, focus: focusActive });
+        if (entry.visible && !focusActive && !above) continue;
+        this.send(entry, { type: 'show', bounds: this.contentBounds, focus: focusActive, ...(above ? { above } : {}) });
         entry.visible = true;
         entry.bounds = { ...this.contentBounds };
       } else if (entry.visible) {

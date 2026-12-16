@@ -78,7 +78,6 @@ function observeWorker() {
       const page = windows.find(w => !w.getParentWindow());
       const popups = windows.filter(w => w.getParentWindow());
       const guest = webContents.getAllWebContents().find(w => /^http:\/\/windows-p1\.test\/[AB]$/.test(w.getURL()));
-      if (action?.target) page.moveAbove(action.target);
       if (action === 'open') await guest.executeJavaScript('void window.open(location.pathname + "/popup")', true);
       if (action === 'close') await popups[0].webContents.executeJavaScript('window.close()').catch(() => {});
       process.send({ probe, state: {
@@ -223,16 +222,7 @@ async function drive() {
   win.focus();
   await until('shell focus', () => win.isFocused(), Boolean);
   await delay(300);
-  const restored = await above(page, handle(win));
-  check('page above refocused shell', restored);
-  if (!restored) {
-    // Record a diagnostic without changing the failed verdict.
-    win.emit('focus');
-    await delay(250);
-    console.log('P1-late raise', await above(page, handle(win)));
-    await read('A', { target: win.getMediaSourceId() });
-    console.log('P1-relative raise', await above(page, handle(win)));
-  }
+  check('page above refocused shell', await above(page, handle(win)));
   check('address bar retains shell focus', win.isFocused());
   cover.destroy();
   await read('A', 'open');

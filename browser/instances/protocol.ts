@@ -68,7 +68,7 @@ export type InstanceLaunchConfig = {
 };
 
 export type HostToWorkerMessage =
-  | { type: 'show'; bounds: Rect; focus?: boolean }
+  | { type: 'show'; bounds: Rect; focus?: boolean; above?: string }
   | { type: 'hide' }
   | { type: 'set-bounds'; bounds: Rect }
   | { type: 'open-tab'; id: string; tabId: string; url: string; activate?: boolean }

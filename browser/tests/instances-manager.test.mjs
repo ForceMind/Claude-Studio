@@ -181,14 +181,14 @@ test('InstanceManager 隔离 A/B 生命周期、窗口几何同步与单实例�
   manager.setContentBounds({ x: 120, y: 180, width: 1020, height: 680 });
   assert.equal(messages.length, previous, 'unchanged layout must not echo worker state back to the worker');
   manager.setHostVisible(false);
-  manager.syncVisibility(false, { raise: true });
+  manager.syncVisibility(false, 'window:123:0');
   manager.setHostVisible(true);
   assert.deepEqual(messages.slice(previous).map(m => m.type), ['hide', 'show']);
   const inactiveCount = children[0].child.sent.length;
-  manager.syncVisibility(false, { raise: true });
+  manager.syncVisibility(false, 'window:123:0');
   assert.equal(children[0].child.sent.length, inactiveCount);
   assert.deepEqual(messages.slice(previous + 2), [{
-    type: 'show', focus: false, bounds: { x: 120, y: 180, width: 1020, height: 680 }
+    type: 'show', focus: false, above: 'window:123:0', bounds: { x: 120, y: 180, width: 1020, height: 680 }
   }]);
 
   // Simulate crash of instance A while B is active.

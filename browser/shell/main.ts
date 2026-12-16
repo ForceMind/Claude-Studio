@@ -1582,7 +1582,9 @@ function createWindow(): void {
     // Restore stacking without taking keyboard focus away from the address bar.
     // Windows finishes promoting the shell after the synchronous focus event.
     if (instances) setImmediate(() => {
-      if (!window.isDestroyed() && window.isFocused()) instances?.syncVisibility(false, { raise: true });
+      if (!window.isDestroyed() && window.isFocused()) {
+        instances?.syncVisibility(false, window.getMediaSourceId());
+      }
     });
   });
   win.on('enter-full-screen', publish);

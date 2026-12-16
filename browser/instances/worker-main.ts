@@ -117,6 +117,20 @@ function applyWindowBounds(bounds: Rect): void {
   if (actual.x !== bounds.x || actual.y !== bounds.y ||
       actual.width !== bounds.width || actual.height !== bounds.height) {
     win.setBounds(bounds, false);
+    // On fractional DPI Windows can round a maximized, frameless page outwards
+    // twice. Compensate once for small size errors only, never for OS clamping.
+    if (process.platform === 'win32') {
+      const settled = win.getBounds();
+      const dw = settled.width - bounds.width;
+      const dh = settled.height - bounds.height;
+      if (Math.abs(dw) === 2 || Math.abs(dh) === 2) {
+        win.setBounds({
+          ...bounds,
+          width: Math.abs(dw) === 2 ? Math.max(1, bounds.width - dw) : bounds.width,
+          height: Math.abs(dh) === 2 ? Math.max(1, bounds.height - dh) : bounds.height
+        }, false);
+      }
+    }
   }
   layoutViews();
 }
@@ -369,7 +383,13 @@ async function start(): Promise<void> {
       } else {
         win.showInactive();
       }
-      win.moveTop();
+      if (msg.above && process.platform === 'win32') {
+        // Pin the relative order, not a global always-on-top flag. The shell can
+        // disappear between the focus notification and delivery to this process.
+        try { win.moveAbove(msg.above); } catch { /* owner closed */ }
+      } else {
+        win.moveTop();
+      }
       for (const [popup, info] of popups) {
         if (!popup.isDestroyed() && info.ready && !popup.isVisible()) popup.showInactive();
       }
