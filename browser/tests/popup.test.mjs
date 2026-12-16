@@ -358,3 +358,36 @@ test('native popup keeps Chromium CPU readings without changing the owner tab', 
     network.close();
   }
 });
+
+test('normal tab applies non-blocking device fingerprint to cross-origin iframes and workers', async () => {
+  const { network } = makeNetwork();
+  const space = await network.connect('A', 42873, { ...profile, language: 'ja-JP', zone: 'Asia/Tokyo' });
+  const sent = [];
+  const tab = makeContents(73, space.session, async (command, params, session) => {
+    sent.push({ command, params, session });
+  });
+  tab.loadFile = async () => {};
+  tab.executeJavaScript = async () => undefined;
+  assert.equal(await network.prepare(tab, space, 'synthetic-empty.html'), true);
+  const rootAttach = sent.find(item => !item.session && item.command === 'Target.setAutoAttach');
+  assert.equal(rootAttach.params.waitForDebuggerOnStart, false);
+  for (const [type, sessionId] of [['iframe', 'child-frame'], ['worker', 'child-worker'], ['service_worker', 'child-sw']]) {
+    tab.debugger.emit('message', {}, 'Target.attachedToTarget', {
+      targetInfo: { type }, sessionId, waitingForDebugger: false
+    });
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  const bySession = id => sent.filter(item => item.session === id);
+  const frameCmds = bySession('child-frame');
+  assert.equal(frameCmds.find(c => c.command === 'Emulation.setHardwareConcurrencyOverride').params.hardwareConcurrency, space.deviceFingerprint.hardwareConcurrency);
+  assert.match(frameCmds.find(c => c.command === 'Page.addScriptToEvaluateOnNewDocument').params.source, /__cb_fp_v1__/);
+  assert.equal(frameCmds.find(c => c.command === 'Target.setAutoAttach').params.waitForDebuggerOnStart, false);
+  for (const workerId of ['child-worker', 'child-sw']) {
+    const cmds = bySession(workerId);
+    assert.equal(cmds.find(c => c.command === 'Emulation.setHardwareConcurrencyOverride').params.hardwareConcurrency, space.deviceFingerprint.hardwareConcurrency);
+    assert.match(cmds.find(c => c.command === 'Runtime.evaluate').params.expression, /__cb_wfp_v1__/);
+  }
+  tab.emit('destroyed');
+  assert.equal(tab.debugger.listenerCount('message'), 0);
+  network.close();
+});

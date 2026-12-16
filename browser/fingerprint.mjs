@@ -359,3 +359,37 @@ export function buildFingerprintInitScript(fp, { nativeCpu = false } = {}) {
   }
 })();`;
 }
+
+export function buildWorkerFingerprintScript(fp) {
+  const payload = JSON.stringify({
+    hardwareConcurrency: fp.hardwareConcurrency,
+    deviceMemory: fp.deviceMemory
+  });
+  return `(() => {
+  const FLAG = Symbol.for('__cb_wfp_v1__');
+  if (globalThis[FLAG]) return;
+  Object.defineProperty(globalThis, FLAG, { value: true, configurable: false, enumerable: false, writable: false });
+  const cfg = ${payload};
+  const proto = globalThis.WorkerNavigator && globalThis.WorkerNavigator.prototype;
+  if (!proto) return;
+  const nativeStrings = new WeakMap();
+  const origToString = Function.prototype.toString;
+  const patchedToString = function toString() {
+    if (nativeStrings.has(this)) return nativeStrings.get(this);
+    return origToString.call(this);
+  };
+  nativeStrings.set(patchedToString, 'function toString() { [native code] }');
+  try {
+    Object.defineProperty(Function.prototype, 'toString', {
+      value: patchedToString, writable: true, configurable: true
+    });
+  } catch {}
+  for (const [prop, val] of [['hardwareConcurrency', cfg.hardwareConcurrency], ['deviceMemory', cfg.deviceMemory]]) {
+    try {
+      const getter = function() { return val; };
+      nativeStrings.set(getter, 'function get ' + prop + '() { [native code] }');
+      Object.defineProperty(proto, prop, { get: getter, configurable: true, enumerable: true });
+    } catch {}
+  }
+})();`;
+}

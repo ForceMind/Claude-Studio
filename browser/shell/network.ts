@@ -2,7 +2,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { app, session } from 'electron';
 import type { FromPartitionOptions, Session, WebContents, WebPreferences } from 'electron';
 import { startRelay } from '../relay.mjs';
-import { buildFingerprintInitScript, resolveDeviceFingerprint } from '../fingerprint.mjs';
+import { buildFingerprintInitScript, buildWorkerFingerprintScript, resolveDeviceFingerprint } from '../fingerprint.mjs';
 import { acceptLanguage, languagesFor } from './model';
 import { restrictDetailedClientHints } from './permissions-policy';
 import { ExitChecks, probeExit } from './environment';
@@ -27,28 +27,50 @@ const webFilters = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'
 const detailedClientHintHeaders = new Set(['sec-ch-ua-arch', 'sec-ch-ua-bitness', 'sec-ch-ua-platform-version']);
 
 // Chromium may map a browser UI locale to a language-only resource pack.
-// Keep the exact page language for dedicated workers and cross-process frames.
-async function localizeChildren(contents: WebContents, space: Space): Promise<void> {
-  const { profile, languages } = space;
-  if (profile.language === 'system' && profile.zone === 'system') return;
+// Keep the exact page language, timezone, and account environment for child frames and workers.
+async function localizeChildren(contents: WebContents, space: Space, nativePopup = false): Promise<void> {
+  const { profile, languages, deviceFingerprint } = space;
+  const applyDevice = !nativePopup && Boolean(deviceFingerprint);
+  if (profile.language === 'system' && profile.zone === 'system' && !applyDevice) return;
   const client = contents.debugger;
+  const workerKinds = applyDevice ? new Set(['worker', 'shared_worker', 'service_worker']) : new Set(['worker']);
   const attach = {
     autoAttach: true, flatten: true, waitForDebuggerOnStart: false,
-    filter: [{ type: 'iframe' }, { type: 'worker' }, { exclude: true }]
+    filter: [
+      { type: 'iframe' },
+      { type: 'worker' },
+      ...(applyDevice ? [{ type: 'shared_worker' }, { type: 'service_worker' }] : []),
+      { exclude: true }
+    ]
   };
   const onMessage = (_event: unknown, method: string, params: {
     targetInfo?: { type: string }; sessionId?: string
   }) => {
     const kind = params.targetInfo?.type;
-    if (method !== 'Target.attachedToTarget' || !params.sessionId || (kind !== 'iframe' && kind !== 'worker')) return;
+    if (method !== 'Target.attachedToTarget' || !params.sessionId || (!kind || (kind !== 'iframe' && !workerKinds.has(kind)))) return;
     const session = params.sessionId;
     const send = async (name: string, args: object) => client.sendCommand(name, args, session);
     const pending = [];
-    if (profile.language !== 'system') {
+    if ((kind === 'iframe' || kind === 'worker') && profile.language !== 'system') {
       pending.push(send('Emulation.setUserAgentOverride', { userAgent: '', acceptLanguage: languages.join(',') }));
     }
     if (kind === 'iframe' && profile.zone !== 'system') {
       pending.push(send('Emulation.setTimezoneOverride', { timezoneId: profile.zone }));
+    }
+    if (applyDevice && deviceFingerprint) {
+      pending.push(send('Emulation.setHardwareConcurrencyOverride', {
+        hardwareConcurrency: deviceFingerprint.hardwareConcurrency
+      }));
+      if (kind === 'iframe') {
+        pending.push(send('Page.enable', {}));
+        pending.push(send('Page.addScriptToEvaluateOnNewDocument', {
+          source: buildFingerprintInitScript(deviceFingerprint)
+        }));
+      } else {
+        pending.push(send('Runtime.evaluate', {
+          expression: buildWorkerFingerprintScript(deviceFingerprint)
+        }));
+      }
     }
     if (kind === 'iframe') pending.push(send('Target.setAutoAttach', attach));
     // Never suspend navigation or worker startup to configure a child frame.
@@ -331,7 +353,7 @@ export class AccountNetwork {
       // Register child locales after the parent preferences, without interleaving
       // a cross-process round trip with a native popup's initial navigation.
       step = '应用子页面语言和时区';
-      await localizeChildren(contents, space);
+      await localizeChildren(contents, space, bootstrap === undefined);
     }
 
     let timer: ReturnType<typeof setTimeout> | undefined;

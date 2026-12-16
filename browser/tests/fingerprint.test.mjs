@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   buildFingerprintInitScript,
+  buildWorkerFingerprintScript,
   checkDeviceFingerprint,
   generateDeviceFingerprint,
   resolveDeviceFingerprint,
@@ -55,4 +56,10 @@ test('每账号默认派生确定性且互不相同的设备指纹，并支持�
   assert.match(script, /getChannelData/);
   // Ensure generated script parses cleanly as JavaScript.
   assert.doesNotThrow(() => new Function(script));
+  const workerScript = buildWorkerFingerprintScript(custom);
+  assert.match(workerScript, /__cb_wfp_v1__/);
+  assert.match(workerScript, /WorkerNavigator/);
+  assert.match(workerScript, /hardwareConcurrency/);
+  assert.match(workerScript, /deviceMemory/);
+  assert.doesNotThrow(() => new Function(workerScript));
 });
