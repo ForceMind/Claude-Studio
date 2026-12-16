@@ -207,8 +207,12 @@ function verifyContexts(id, profile, page, result, restart, summary, failures) {
 
 export async function checkAccountContexts({ root, temp, executable, origin, crossOrigin, proxyPort }) {
   const workerEntryPath = path.join(temp, 'instance-worker.cjs');
-  await build({ entryPoints: [path.join(root, 'browser/instances/worker-main.ts')], outfile: workerEntryPath,
-    bundle: true, platform: 'node', external: ['electron'], format: 'cjs', target: 'node22' });
+  await Promise.all([
+    build({ entryPoints: [path.join(root, 'browser/instances/worker-main.ts')], outfile: workerEntryPath,
+      bundle: true, platform: 'node', external: ['electron'], format: 'cjs', target: 'node22' }),
+    build({ entryPoints: [path.join(root, 'browser/shell/page-preload.ts')], outfile: path.join(temp, 'page-preload.cjs'),
+      bundle: true, platform: 'node', external: ['electron'], format: 'cjs', target: 'node22' })
+  ]);
   await copyFile(path.join(root, 'browser/shell/profile-empty.html'), path.join(temp, 'profile-empty.html'));
   const dataRoot = path.join(temp, 'account-lab');
   const config = await loadSettings(dataRoot);

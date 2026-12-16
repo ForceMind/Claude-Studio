@@ -144,7 +144,7 @@ export async function verifyPackage(exe, { installer = false, verifierHash, elec
     const expected = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
     assert.equal(packageData.version, expected.version);
     assert.equal(packageData.main, 'dist-app/main.cjs');
-    const resources = ['index.html', 'profile-empty.html', 'main.cjs', 'instance-worker.cjs', 'preload.cjs', 'renderer.js', 'renderer.css', 'icon.png'];
+    const resources = ['index.html', 'profile-empty.html', 'main.cjs', 'instance-worker.cjs', 'preload.cjs', 'page-preload.cjs', 'renderer.js', 'renderer.css', 'icon.png'];
     const packagedVerifier = 'dist-app/windows-authenticode.exe';
     assert.ok(!entries.some(member => /(?:^|\/)update-preview-/.test(member)), 'no preview fixtures in the Windows browser package');
     assert.equal(entries.includes(packagedVerifier), Boolean(verifierHash), 'only the signed build ships an install helper');

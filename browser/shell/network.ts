@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { app, session } from 'electron';
 import type { FromPartitionOptions, Session, WebContents, WebPreferences } from 'electron';
@@ -309,9 +311,21 @@ export class AccountNetwork {
 
   webPreferences(space: Space): WebPreferences {
     const explicit = space.profile.language;
+    const additionalArguments = explicit === 'system' ? [] : ['--lang=' + explicit];
+    let preload: string | undefined;
+    if (space.deviceFingerprint) {
+      const candidate = path.join(__dirname, 'page-preload.cjs');
+      if (existsSync(candidate)) {
+        preload = candidate;
+        additionalArguments.push(
+          '--cb-device-fp=' + Buffer.from(JSON.stringify(space.deviceFingerprint), 'utf8').toString('base64')
+        );
+      }
+    }
     return {
       ...securePreferences, session: space.session,
-      additionalArguments: explicit === 'system' ? [] : ['--lang=' + explicit]
+      ...(preload ? { preload } : {}),
+      additionalArguments
     };
   }
 
