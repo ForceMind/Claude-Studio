@@ -43,12 +43,10 @@ async function localizeChildren(contents: WebContents, space: Space, nativePopup
       { exclude: true }
     ]
   };
-  const onMessage = (_event: unknown, method: string, params: {
-    targetInfo?: { type: string }; sessionId?: string
-  }) => {
-    const kind = params.targetInfo?.type;
-    if (method !== 'Target.attachedToTarget' || !params.sessionId || (!kind || (kind !== 'iframe' && !workerKinds.has(kind)))) return;
-    const session = params.sessionId;
+  const attachedShared = new Set<string>();
+  let ownContextId: string | undefined;
+
+  const configureTarget = (session: string, kind: string) => {
     const send = async (name: string, args: object) => client.sendCommand(name, args, session);
     const pending = [];
     if ((kind === 'iframe' || kind === 'worker') && profile.language !== 'system') {
@@ -80,11 +78,55 @@ async function localizeChildren(contents: WebContents, space: Space, nativePopup
       }
     });
   };
+
+  const attachSharedWorker = (targetInfo?: { type?: string; targetId?: string; browserContextId?: string }) => {
+    if (!applyDevice || !ownContextId || targetInfo?.type !== 'shared_worker' ||
+        targetInfo.browserContextId !== ownContextId || !targetInfo.targetId ||
+        attachedShared.has(targetInfo.targetId)) return;
+    const targetId = targetInfo.targetId;
+    attachedShared.add(targetId);
+    void client.sendCommand('Target.attachToTarget', { targetId, flatten: true }).then(
+      (res: { sessionId?: string } | undefined) => {
+        if (res?.sessionId && !contents.isDestroyed()) configureTarget(res.sessionId, 'shared_worker');
+      },
+      () => { attachedShared.delete(targetId); }
+    );
+  };
+
+  const onMessage = (_event: unknown, method: string, params: {
+    targetInfo?: { type: string; targetId?: string; browserContextId?: string };
+    targetId?: string;
+    sessionId?: string;
+  }) => {
+    if (method === 'Target.targetCreated') {
+      attachSharedWorker(params.targetInfo);
+      return;
+    }
+    if (method === 'Target.targetDestroyed' && params.targetId) {
+      attachedShared.delete(params.targetId);
+      return;
+    }
+    const kind = params.targetInfo?.type;
+    if (method !== 'Target.attachedToTarget' || !params.sessionId || (!kind || (kind !== 'iframe' && !workerKinds.has(kind)))) return;
+    configureTarget(params.sessionId, kind);
+  };
   client.on('message', onMessage);
   const cleanup = () => client.removeListener('message', onMessage);
   contents.once('destroyed', cleanup);
   try {
     await client.sendCommand('Target.setAutoAttach', attach);
+    if (applyDevice) {
+      const info = await client.sendCommand('Target.getTargetInfo', {}).catch(() => undefined) as {
+        targetInfo?: { browserContextId?: string };
+      } | undefined;
+      ownContextId = info?.targetInfo?.browserContextId;
+      if (ownContextId) {
+        await client.sendCommand('Target.setDiscoverTargets', {
+          discover: true,
+          filter: [{ type: 'shared_worker' }, { exclude: true }]
+        }).catch(() => {});
+      }
+    }
   } catch {
     cleanup();
     throw new Error('Child locale setup failed');

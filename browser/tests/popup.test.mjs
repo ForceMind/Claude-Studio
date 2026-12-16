@@ -365,6 +365,8 @@ test('normal tab applies non-blocking device fingerprint to cross-origin iframes
   const sent = [];
   const tab = makeContents(73, space.session, async (command, params, session) => {
     sent.push({ command, params, session });
+    if (command === 'Target.getTargetInfo') return { targetInfo: { browserContextId: 'ctx-A' } };
+    if (command === 'Target.attachToTarget') return { sessionId: 'session-' + params.targetId };
   });
   tab.loadFile = async () => {};
   tab.executeJavaScript = async () => undefined;
@@ -376,17 +378,26 @@ test('normal tab applies non-blocking device fingerprint to cross-origin iframes
       targetInfo: { type }, sessionId, waitingForDebugger: false
     });
   }
+  // Same browserContextId shared_worker is attached; another account's browserContextId is ignored.
+  tab.debugger.emit('message', {}, 'Target.targetCreated', {
+    targetInfo: { type: 'shared_worker', targetId: 'sw-own', browserContextId: 'ctx-A' }
+  });
+  tab.debugger.emit('message', {}, 'Target.targetCreated', {
+    targetInfo: { type: 'shared_worker', targetId: 'sw-other', browserContextId: 'ctx-B' }
+  });
+  await new Promise(resolve => setImmediate(resolve));
   await new Promise(resolve => setImmediate(resolve));
   const bySession = id => sent.filter(item => item.session === id);
   const frameCmds = bySession('child-frame');
   assert.equal(frameCmds.find(c => c.command === 'Emulation.setHardwareConcurrencyOverride').params.hardwareConcurrency, space.deviceFingerprint.hardwareConcurrency);
   assert.match(frameCmds.find(c => c.command === 'Page.addScriptToEvaluateOnNewDocument').params.source, /__cb_fp_v1__/);
   assert.equal(frameCmds.find(c => c.command === 'Target.setAutoAttach').params.waitForDebuggerOnStart, false);
-  for (const workerId of ['child-worker', 'child-sw']) {
+  for (const workerId of ['child-worker', 'child-sw', 'session-sw-own']) {
     const cmds = bySession(workerId);
     assert.equal(cmds.find(c => c.command === 'Emulation.setHardwareConcurrencyOverride').params.hardwareConcurrency, space.deviceFingerprint.hardwareConcurrency);
     assert.match(cmds.find(c => c.command === 'Runtime.evaluate').params.expression, /__cb_wfp_v1__/);
   }
+  assert.equal(sent.some(c => c.command === 'Target.attachToTarget' && c.params.targetId === 'sw-other'), false);
   tab.emit('destroyed');
   assert.equal(tab.debugger.listenerCount('message'), 0);
   network.close();
