@@ -266,7 +266,7 @@ function layout(): void {
     const activeSpace = pageSpace(account, selected().mailboxId);
     const crashed = instances.has(activeSpace) && instances.snapshot(activeSpace).status === 'crashed';
     const effectivePort = effectiveProxyPort(selected().mailboxId ? undefined : settings.profiles[account], settings.port);
-    instances.setHostVisible(!pageOverlay() && !win.isMinimized() && !crashed && Boolean(effectivePort));
+    instances.setHostVisible(!pageOverlay() && win.isVisible() && !win.isMinimized() && !crashed && Boolean(effectivePort));
     instances.setContentBounds({ x: content.x, y: content.y + shellHeight, width: pageWidth, height: pageHeight });
     return;
   }
@@ -1571,12 +1571,16 @@ function createWindow(): void {
   win.on('move', layout);
   win.on('maximize', layout);
   win.on('unmaximize', layout);
+  win.on('hide', () => instances?.setHostVisible(false));
+  win.on('show', layout);
   win.on('minimize', () => instances?.setHostVisible(false));
   win.on('restore', layout);
   if (instances && typeof screen.on === 'function') screen.on('display-metrics-changed', layout);
   win.on('focus', () => {
     productionUpdates?.resume();
-    instances?.syncVisibility(false);
+    // Activating the title bar can put the shell above its separate page HWND.
+    // Restore stacking without taking keyboard focus away from the address bar.
+    instances?.syncVisibility(false, { raise: true });
   });
   win.on('enter-full-screen', publish);
   win.on('leave-full-screen', publish);

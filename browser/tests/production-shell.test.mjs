@@ -135,6 +135,7 @@ async function start(t, release, {
     setAppDetails(details) { this.details = details; }
     setMenuBarVisibility() {}
     isDestroyed() { return Boolean(this.destroyed); }
+    isVisible() { return true; }
     isMinimized() { return false; }
     show() {}
     focus() { this.emit('focus'); }

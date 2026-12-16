@@ -221,6 +221,7 @@ async function drive() {
   await until('shell focus', () => win.isFocused(), Boolean);
   await delay(300);
   check('page above refocused shell', await above(page, handle(win)));
+  check('address bar retains shell focus', win.isFocused());
   cover.destroy();
   await read('A', 'open');
   const popup = (await active('A', true)).popups[0];
@@ -241,11 +242,13 @@ async function drive() {
   win.restore();
   await active('A', true);
   win.hide();
+  move(37); // A layout request while hidden must not bring the account back.
   await delay(500);
   const concealed = await read('A');
   check('hidden shell hides both page and popup', !concealed.page.visible && !concealed.popups[0].visible);
   win.show();
   await active('A', true);
+  await aligned('A');
   await read('A', 'close');
   await active('A');
   console.log('P1-popup', scale, 'redirect, account, settings, minimize, close PASS');
