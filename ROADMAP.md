@@ -1,5 +1,18 @@
 # Windows 同桌面双空间路线图
 
+## Windows 0.11.0 原生弹窗 CPU 读数稳定性
+
+2026-12-15（本机时间），修复提交 `b9ca215`。[实验内核 Windows CI](https://github.com/ForceMind/Claude-Studio/actions/runs/49695638979/job/153080058448) 全部必过项通过。[未签名双包及 SHA256SUMS.txt](https://github.com/ForceMind/Claude-Studio/actions/runs/49695638979/artifacts/16951679052) 在 Actions 保留 3 天，仍为 0.11.0 检查包。
+
+- 原生弹窗先开始导航，再异步应用账号设置。此前在此期间立即跳转，CPU 读数可能发生变化。[会话初始化](browser/shell/network.ts)及[文档初始化](browser/fingerprint.mjs)现在均保留弹窗的 Chromium 原生 CPU 读数，普通标签的账号设置不变。弹窗与主页面的 CPU 读数可不同，不同账号的弹窗可能读到相同值。
+- 新增[弹窗单测](browser/tests/popup.test.mjs)在修复前复现失败，修复后本机类型检查与 12 项相关单测通过。[专项](browser/tests/fixtures/account-contexts.mjs)新增首屏与二次导航 CPU 相等的强制检查，所有原断言保留。A、B 首次和重启后共 4/4 组跳转稳定，完整重启对照由 13/14 提升到 14/14。账号切换、存储隔离、28/28 组语言和时区、16/16 组适用请求语言通过。跨环境完整字段比较仍有 24/28 组存在差异或不可用，详见 CI 警告。
+- 复用原有实验 Electron 45.4.1，云端 ZIP 和 EXE 的 SHA-256 均与本机预编译版本一致。类型检查、121 项单测、三轮原生隐私回归、双包解包校验、0.8.2 和 0.8.6 合成资料迁移与重启均通过，1 项单测跳过。两包均完成 0.8.6 合成资料清除 A 和回退检查。未在本机重新编译、启动浏览器、访问真实账号或替换安装。临时草稿、分片及 Actions 临时输入已清理。
+
+| 检查包 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `ClaudeBrowser.exe` | 143878058 | `291f029b1da83813b7ee5310362fa6fe632d59205513209671416ec14efc36da` |
+| `ClaudeBrowser-Setup.exe` | 155093478 | `81d5a5142ab107ea00d4b9dde0751cb72126c8e1714e266ed6ef509c61e46056` |
+
 ## Windows 0.11.0 实验内核双包优先验收
 
 2026-12-15，`bcfe489` 只调整 [Windows CI](.github/workflows/windows-ci.yml) 的执行顺序。对比 YAML 确认各步骤命令、权限、上传条件和全部断言不变。[实验内核运行 49603371548](https://github.com/ForceMind/Claude-Studio/actions/runs/49603371548/job/152752475794) 已完成。**双包验收通过，完整专项失败，整轮 CI 失败。** 运行器核对了原有实验 Electron 45.4.1 的 ZIP 和 EXE，SHA-256 与下节记录相同。本机没有重新编译、启动浏览器或替换安装版。
