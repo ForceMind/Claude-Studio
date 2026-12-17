@@ -11,6 +11,11 @@ on:
       - 'tsconfig.json'
       - 'LICENSE'
   workflow_dispatch:
+    inputs:
+      p1_soak:
+        description: 'Run the 2-hour Windows P1 soak (requires prebuilt experimental engine)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,7 +24,7 @@ jobs:
   windows:
     if: github.ref == 'refs/heads/claude-browser'
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: ${{ inputs.p1_soak == true && 165 || 40 }}
     defaults:
       run:
         shell: pwsh
@@ -121,6 +126,7 @@ jobs:
 
       - name: Measure page load state messages
         env:
+          P1_SOAK: ${{ inputs.p1_soak == true && '1' || '0' }}
           NATIVE_EXE: ${{ steps.engine.outputs.executable }}
         run: node browser/tests/check-page-publish.cjs
 

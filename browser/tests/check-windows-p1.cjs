@@ -10,7 +10,17 @@ const { randomUUID } = require('node:crypto');
 const site = 'http://windows-p1.test';
 const main = path.resolve('dist-app/main.cjs');
 
+const soak = process.env.P1_SOAK === '1';
+function durationMs(scale) {
+  if (scale !== 1.5 || process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch') return 15000;
+  return soak ? 120 * 60000 : 600000;
+}
+
 async function suite() {
+  if (soak) {
+    assert.equal(process.env.GITHUB_EVENT_NAME, 'workflow_dispatch');
+    assert.ok(process.env.NATIVE_EXE, 'P1 soak requires the verified prebuilt experimental engine');
+  }
   assert.equal(process.platform, 'win32');
   const parent = path.resolve('.prototype');
   await fs.mkdir(parent, { recursive: true });
@@ -43,18 +53,22 @@ async function suite() {
         const child = cp.spawn(process.env.NATIVE_EXE || require('electron'),
           ['--user-data-dir=' + path.join(data, 'electron'), '--force-device-scale-factor=' + scale, __filename], {
             env: { ...process.env, CLAUDE_BROWSER_DATA_DIR: data, CLAUDE_BROWSER_ISOLATED_INSTANCES: '1',
-              P1_SCALE: String(scale) }, stdio: 'inherit', timeout: 850000
+              P1_SCALE: String(scale) }, stdio: 'inherit', timeout: Math.max(850000, durationMs(scale) + 250000)
           });
         const code = await new Promise((resolve, reject) => {
           child.once('error', reject);
           child.once('close', resolve);
         });
         assert.equal(code, 0, 'P1 scale ' + scale);
-        const { pids, failures } = JSON.parse(await fs.readFile(path.join(data, 'result.json'), 'utf8'));
+        const { pids, finalProcesses, failures } = JSON.parse(await fs.readFile(path.join(data, 'result.json'), 'utf8'));
         for (const pid of pids) {
           assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'orphaned account ' + pid);
         }
-        console.log('P1-exit', scale, 'clean account exits', pids.length);
+        await until('processes still running after close', () => finalProcesses.filter(pid => {
+          try { process.kill(pid, 0); return true; }
+          catch (e) { if (e.code === 'ESRCH') return false; throw e; }
+        }), alive => alive.length === 0);
+        console.log('P1-exit', scale, 'clean account exits', pids.length, 'final processes exited', finalProcesses.length);
         failed.push(...failures.map(label => scale + ': ' + label));
       } finally {
         assert.equal(path.dirname(data), parent);
@@ -86,15 +100,21 @@ function observeWorker() {
         popups: popups.map(w => w.isDestroyed() ? null : {
           visible: w.isVisible(), parent: w.getParentWindow() === page, title: w.webContents.getTitle(), hwnd: handle(w)
         }).filter(Boolean),
-        rss: action === 'metrics' ? memory(app) : undefined
+        metrics: action === 'metrics' ? metrics(app, guest) : undefined
       } });
     } catch (e) { process.send({ probe, error: String(e) }); }
   });
   require(main);
 }
 
-function memory(app) {
-  return Math.round(app.getAppMetrics().reduce((sum, p) => sum + p.memory.workingSetSize, 0) / 1024);
+function metrics(app, contents) {
+  const group = app.getAppMetrics();
+  const mib = key => Math.round(group.reduce((sum, p) => sum + p.memory[key], 0) / 1024);
+  return {
+    main: process.pid, renderer: contents.getOSProcessId(),
+    pids: group.map(p => p.pid), workingSetMiB: mib('workingSetSize'),
+    privateMiB: group.every(p => Number.isFinite(p.memory.privateBytes)) ? mib('privateBytes') : null
+  };
 }
 
 function probe(child, action) {
@@ -255,19 +275,46 @@ async function drive() {
   await active('A');
   console.log('P1-popup', scale, 'redirect, account, settings, minimize, close PASS');
 
-  const duration = scale === 1.5 && process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' ? 600000 : 15000;
+  const duration = durationMs(scale);
   const started = performance.now();
-  let rounds = 0, nextSample = 0, opened = 0;
+  const latency = [];
+  let rounds = 0, nextSample = 0, opened = 0, samples = 0;
+  let identities, finalProcesses;
+  async function sample() {
+    const a = await read('A', 'metrics'), b = await read('B', 'metrics');
+    const groups = [metrics(app, win.webContents), a.metrics, b.metrics];
+    const current = groups.flatMap(g => [g.main, g.renderer]);
+    identities ??= current;
+    assert.deepEqual(current, identities, 'shell or account process/renderer restarted');
+    assert.equal(new Set(current).size, 6);
+    assert.equal(a.count, 2);
+    assert.equal(b.count, 2);
+    finalProcesses = [...new Set(groups.flatMap(g => g.pids))];
+    const row = {
+      ms: Math.round(performance.now() - started), rounds, opened,
+      workingSetMiB: groups.map(g => g.workingSetMiB), privateMiB: groups.map(g => g.privateMiB),
+      processes: groups.map(g => g.pids.length), contents: [a.count, b.count]
+    };
+    console.log('P1-sample', scale, JSON.stringify(row));
+    samples++;
+  }
+  console.log('P1-start', scale, 'durationMs', duration, 'metrics order: shell A B');
   do {
     const id = rounds % 2 ? 'A' : 'B';
+    const begin = performance.now();
     await select(id);
     await active(id);
-    await hidden(id === 'A' ? 'B' : 'A', 0);
+    const other = id === 'A' ? 'B' : 'A';
+    await hidden(other, 0);
+    latency.push(performance.now() - begin);
+    const selected = await win.webContents.executeJavaScript('window.claudeBrowser.read().then(s => s.account)');
+    assert.equal(selected, id, 'shell disagrees with the visible account');
     move(rounds);
     await aligned(id);
     if (rounds % 9 === 0) {
       await read(id, 'open');
       await active(id, true);
+      await hidden(other, 0);
       await read(id, 'close');
       await active(id);
       opened++;
@@ -280,18 +327,21 @@ async function drive() {
     }
     rounds++;
     if (performance.now() - started >= nextSample) {
-      const a = await read('A', 'metrics'), b = await read('B', 'metrics');
-      console.log('P1-sample', scale, rounds, 'workingSetMiB', memory(app), a.rss, b.rss, 'contents', a.count, b.count);
-      assert.equal(a.count, 2);
-      assert.equal(b.count, 2);
+      await sample();
       nextSample += 60000;
     }
     await delay(450);
   } while (performance.now() - started < duration);
+  await sample();
+  assert.equal(opened, Math.ceil(rounds / 9));
+  assert.ok(samples >= Math.ceil(duration / 60000) + 1, 'missing periodic samples');
+  latency.sort((a, b) => a - b);
+  const quantile = p => +latency[Math.ceil(rounds * p) - 1].toFixed(2);
+  console.log('P1-switchMs', scale, 'p50', quantile(0.5), 'p95', quantile(0.95), 'max', quantile(1), 'samples', samples);
   console.log('P1-stable', scale, 'elapsedMs', Math.round(performance.now() - started), 'switches', rounds, 'popups', opened);
   assert.equal(workers.size, 2);
   const pids = [...workers.values()].map(child => { assert.equal(child.exitCode, null); return child.pid; });
-  await fs.writeFile(path.join(process.env.CLAUDE_BROWSER_DATA_DIR, 'result.json'), JSON.stringify({ pids, failures }));
+  await fs.writeFile(path.join(process.env.CLAUDE_BROWSER_DATA_DIR, 'result.json'), JSON.stringify({ pids, finalProcesses, failures }));
   win.close();
 }
 
