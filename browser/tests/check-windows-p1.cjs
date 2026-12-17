@@ -25,10 +25,17 @@ async function suite() {
   const parent = path.resolve('.prototype');
   await fs.mkdir(parent, { recursive: true });
   const { defaults } = await import('../settings.mjs');
+  // Retain a bounded trace of fixture traffic, including requests that never
+  // finish. Never log request headers, the network configuration or payloads.
+  const requests = [];
   const proxy = require('node:http').createServer((req, res) => {
     const route = /^http:\/\/windows-p1\.test\/(A|B)(\/popup|\/next)?$/.exec(req.url);
     if (!route) return res.writeHead(404).end();
     const id = route[1];
+    const entry = { time: Date.now(), path: id + (route[2] || ''), finished: false };
+    requests.push(entry);
+    if (requests.length > 8) requests.shift();
+    res.once('finish', () => { entry.finished = true; });
     res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
     res.end('<!doctype html><title>' + id + (route[2] || '') + '</title><link rel="icon" href="data:,">' +
       (route[2] === '/popup' ? '<script>location.replace("/' + id + '/next")</script>' : '<p>Fixture</p>'));
@@ -59,6 +66,7 @@ async function suite() {
           child.once('error', reject);
           child.once('close', resolve);
         });
+        if (code !== 0) console.log('P1-last-requests', JSON.stringify(requests));
         assert.equal(code, 0, 'P1 scale ' + scale);
         const { pids, finalProcesses, failures } = JSON.parse(await fs.readFile(path.join(data, 'result.json'), 'utf8'));
         for (const pid of pids) {
@@ -85,6 +93,22 @@ async function suite() {
 const handle = win => win.getNativeWindowHandle().readUInt32LE();
 function observeWorker() {
   const { BrowserWindow, webContents, app } = require('electron');
+  const traces = new WeakMap();
+  const fixturePath = url => url.startsWith(site + '/') ? url.slice(site.length) : 'other';
+  app.on('web-contents-created', (_, contents) => {
+    const events = [];
+    traces.set(contents, events);
+    const note = (...details) => {
+      events.push([Date.now(), ...details]);
+      if (events.length > 12) events.shift();
+    };
+    contents.on('did-start-navigation', (_, url) => note('start', fixturePath(url)));
+    contents.on('did-navigate', (_, url, code) => note('commit', fixturePath(url), code));
+    contents.on('did-fail-load', (_, code, _description, url) => note('error', code, fixturePath(url)));
+    contents.on('did-fail-provisional-load', (_, code, _description, url) => note('provisional', code, fixturePath(url)));
+    contents.on('render-process-gone', (_, details) => note('renderer', details.reason));
+    contents.on('did-finish-load', () => note('finish'));
+  });
   process.on('message', async ({ probe, action }) => {
     if (!probe) return;
     try {
@@ -98,7 +122,9 @@ function observeWorker() {
         page: page && { visible: page.isVisible(), hwnd: handle(page), bounds: page.getBounds() },
         title: guest?.getTitle(), count: webContents.getAllWebContents().length,
         popups: popups.map(w => w.isDestroyed() ? null : {
-          visible: w.isVisible(), parent: w.getParentWindow() === page, title: w.webContents.getTitle(), hwnd: handle(w)
+          visible: w.isVisible(), parent: w.getParentWindow() === page, title: w.webContents.getTitle(), hwnd: handle(w),
+          path: fixturePath(w.webContents.getURL()), loading: w.webContents.isLoadingMainFrame(),
+          crashed: w.webContents.isCrashed(), events: traces.get(w.webContents)
         }).filter(Boolean),
         metrics: action === 'metrics' ? metrics(app, guest) : undefined
       } });
