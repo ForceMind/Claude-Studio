@@ -492,11 +492,17 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         public SpaceRuntimeSnapshot StartSpace(SpaceId id) {
+            bool focused;
+            return StartSpace(id, out focused);
+        }
+
+        internal SpaceRuntimeSnapshot StartSpace(SpaceId id, out bool focused) {
+            focused = false;
             if (id != SpaceId.A && id != SpaceId.B) throw new ArgumentException("Expected Space A or B");
             if (liveBackend != null) {
                 bool wasStopped = IsSpaceStopped(id);
                 if (!wasStopped) {
-                    AddAudit("FOCUS", id.ToString(), "Focused live running Space " + id);
+                    AddAudit("ALREADY_RUNNING", id.ToString(), "Live space already running; foreground not verified");
                     Notify();
                     return GetSnapshot(id);
                 }
@@ -533,8 +539,7 @@ namespace ClaudeStudio.ControlPlane {
             lock (gate) {
                 var st = states[id];
                 if (st.State != SpaceNetworkState.Stopped) {
-                    st.LastNote = "Focused existing running space";
-                    AddAudit("FOCUS", id.ToString(), "Focused Space " + id + " (state=" + st.State + ")");
+                    AddAudit("ALREADY_RUNNING", id.ToString(), "Preview space already running");
                 } else {
                     var cfg = configs[id];
                     int otherPort = configs[id == SpaceId.A ? SpaceId.B : SpaceId.A].ProxyPort;
@@ -573,6 +578,12 @@ namespace ClaudeStudio.ControlPlane {
                         AddAudit("START", id.ToString(), string.Format("Started Space {0} in fail-closed ColdBlocked (upstream offline; weight={1}, manifest={2})", id, weight, manifestHash));
                     }
                 }
+            }
+            string focusNote;
+            bool? result = twinLauncher.FocusExisting(id, out focusNote);
+            if (result.HasValue) {
+                focused = result.Value;
+                AddAudit(focused ? "FOCUS" : "FOCUS_FAILED", id.ToString(), focusNote);
             }
             Notify();
             return GetSnapshot(id);
@@ -652,6 +663,12 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         public SpaceRuntimeSnapshot StopSpaceAndRollback(SpaceId id) {
+            if (liveBackend == null && !twinLauncher.CloseWindow(id)) {
+                lock (gate) states[id].LastNote = "模拟窗口未能关闭，请重试。";
+                AddAudit("TWIN_CLOSE_FAILED", id.ToString(), "Twin still running");
+                Notify();
+                return GetSnapshot(id);
+            }
             if (liveBackend != null && !IsSpaceStopped(id)) {
                 string note;
                 bool stopped;

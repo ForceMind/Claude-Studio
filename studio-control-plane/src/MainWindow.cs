@@ -135,8 +135,8 @@ namespace ClaudeStudio.ControlPlane {
         IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) {
             if (msg == WM_HOTKEY) {
                 int id = wParam.ToInt32();
-                if (id == HOTKEY_SPACE_A) { engine.StartSpace(SpaceId.A); ShowAndActivate(); handled = true; }
-                else if (id == HOTKEY_SPACE_B) { engine.StartSpace(SpaceId.B); ShowAndActivate(); handled = true; }
+                if (id == HOTKEY_SPACE_A) { StartFromShortcut(SpaceId.A); handled = true; }
+                else if (id == HOTKEY_SPACE_B) { StartFromShortcut(SpaceId.B); handled = true; }
             }
             return IntPtr.Zero;
         }
@@ -149,13 +149,19 @@ namespace ClaudeStudio.ControlPlane {
             };
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add("显示控制台", null, (s, e) => ShowAndActivate());
-            menu.Items.Add("启动 / 聚焦 Space A (Ctrl+Alt+1)", null, (s, e) => { engine.StartSpace(SpaceId.A); ShowAndActivate(); });
-            menu.Items.Add("启动 / 聚焦 Space B (Ctrl+Alt+2)", null, (s, e) => { engine.StartSpace(SpaceId.B); ShowAndActivate(); });
+            menu.Items.Add("启动 / 聚焦 Space A (Ctrl+Alt+1)", null, (s, e) => StartFromShortcut(SpaceId.A));
+            menu.Items.Add("启动 / 聚焦 Space B (Ctrl+Alt+2)", null, (s, e) => StartFromShortcut(SpaceId.B));
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("一键全部急停离线", null, (s, e) => engine.EmergencyKillSwitchAll());
             menu.Items.Add("退出并全量回收 WFP 规则", null, (s, e) => ExitCleanly());
             trayIcon.ContextMenuStrip = menu;
             trayIcon.DoubleClick += (s, e) => ShowAndActivate();
+        }
+
+        void StartFromShortcut(SpaceId id) {
+            bool focused;
+            engine.StartSpace(id, out focused);
+            if (!focused) ShowAndActivate();
         }
 
         void ShowAndActivate() {
