@@ -7,6 +7,7 @@ import { decodePageEnvironment, probeExit } from '../shell/environment.ts';
 import { isClaudeSite, isMailboxSpace, transferableClaudeURL } from '../shell/mailbox-route.ts';
 import { webURL } from '../shell/model.ts';
 import { AccountNetwork } from '../shell/network.ts';
+import { recoverPopupConnection } from './popup-recovery.ts';
 import type { HostToWorkerMessage, InstanceLaunchConfig, Rect, ShortcutAction, TabSummary, WorkerToHostMessage } from './protocol.ts';
 
 const rawConfig = process.env.CLAUDE_INSTANCE_CONFIG_B64;
@@ -234,6 +235,11 @@ async function createTab(tabId: string, url: string, activate = true): Promise<T
       createWindow(options) {
         const popup = new BrowserWindow(options);
         const guest = popup.webContents;
+        const owner = space!;
+        if (targetUrl && !details.postBody) {
+          recoverPopupConnection(guest, targetUrl.href, () =>
+            !closing && !popup.isDestroyed() && network?.canReuse(config.accountId, owner) === true);
+        }
         const info = { ready: false };
         popups.set(popup, info);
         popup.setMenu(null);

@@ -91,6 +91,40 @@ async function suite() {
 }
 
 const handle = win => win.getNativeWindowHandle().readUInt32LE();
+// Simulate an unavailable relay for just the first synthetic popup connection.
+// This only touches the temporary account session, never system proxy settings.
+async function failFirstConnection(guest) {
+  const session = guest.session;
+  const original = await session.resolveProxy(site);
+  const relay = /^PROXY (127\.0\.0\.1:\d+)$/.exec(original);
+  assert.ok(relay);
+  const server = require('node:net').createServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const endpoint = '127.0.0.1:' + server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  const set = addr => session.setProxy({
+    mode: 'fixed_servers', proxyRules: 'http://' + addr, proxyBypassRules: '<-loopback>'
+  });
+  await set(endpoint);
+  await session.closeAllConnections();
+  const failed = new Promise((resolve, reject) => {
+    require('electron').app.once('browser-window-created', (_, popup) => {
+      popup.webContents.once('did-fail-load', (_, code) => resolve(code));
+    });
+    setTimeout(() => reject(Error('missing forced proxy error')), 8000).unref();
+  });
+  try {
+    await guest.executeJavaScript('void window.open(location.pathname + "/popup")', true);
+    assert.equal(await failed, -130);
+  } finally {
+    await set(relay[1]);
+  }
+  assert.equal(await session.resolveProxy(site), original);
+}
+
 function observeWorker() {
   const { BrowserWindow, webContents, app } = require('electron');
   const traces = new WeakMap();
@@ -116,6 +150,7 @@ function observeWorker() {
       const page = windows.find(w => !w.getParentWindow());
       const popups = windows.filter(w => w.getParentWindow());
       const guest = webContents.getAllWebContents().find(w => /^http:\/\/windows-p1\.test\/[AB]$/.test(w.getURL()));
+      if (action === 'force-proxy-error') await failFirstConnection(guest);
       if (action === 'open') await guest.executeJavaScript('void window.open(location.pathname + "/popup")', true);
       if (action === 'close') await popups[0].webContents.executeJavaScript('window.close()').catch(() => {});
       process.send({ probe, state: {
@@ -146,7 +181,8 @@ function metrics(app, contents) {
 function probe(child, action) {
   return new Promise((resolve, reject) => {
     const id = randomUUID();
-    const timer = setTimeout(() => { child.off('message', receive); reject(Error('P1 worker timeout')); }, 5000);
+    const timer = setTimeout(() => { child.off('message', receive); reject(Error('P1 worker timeout')); },
+      action === 'force-proxy-error' ? 10000 : 5000);
     function receive(msg) {
       if (msg.probe !== id) return;
       clearTimeout(timer);
@@ -301,10 +337,19 @@ async function drive() {
   await active('A');
   console.log('P1-popup', scale, 'redirect, account, settings, minimize, close PASS');
 
+  await read('A', 'force-proxy-error');
+  const recovered = (await active('A', true)).popups[0];
+  assert.equal(recovered.events.filter(e => e[1] === 'error' && e[2] === -130).length, 1);
+  assert.equal(recovered.events.filter(e => e[1] === 'start' && e[2] === '/A/popup').length, 2);
+  await hidden('B', 0);
+  await read('A', 'close');
+  await active('A');
+  console.log('P1-recovery', scale, 'forced proxy failure, one retry and redirect PASS');
+
   const duration = durationMs(scale);
   const started = performance.now();
   const latency = [];
-  let rounds = 0, nextSample = 0, opened = 0, samples = 0;
+  let rounds = 0, nextSample = 0, opened = 0, samples = 0, recoveries = 0;
   let identities, finalProcesses;
   async function sample() {
     const a = await read('A', 'metrics'), b = await read('B', 'metrics');
@@ -339,7 +384,8 @@ async function drive() {
     await aligned(id);
     if (rounds % 9 === 0) {
       await read(id, 'open');
-      await active(id, true);
+      const popup = (await active(id, true)).popups[0];
+      if (popup.events.some(e => e[1] === 'error' && e[2] === -130)) recoveries++;
       await hidden(other, 0);
       await read(id, 'close');
       await active(id);
@@ -364,7 +410,7 @@ async function drive() {
   latency.sort((a, b) => a - b);
   const quantile = p => +latency[Math.ceil(rounds * p) - 1].toFixed(2);
   console.log('P1-switchMs', scale, 'p50', quantile(0.5), 'p95', quantile(0.95), 'max', quantile(1), 'samples', samples);
-  console.log('P1-stable', scale, 'elapsedMs', Math.round(performance.now() - started), 'switches', rounds, 'popups', opened);
+  console.log('P1-stable', scale, 'elapsedMs', Math.round(performance.now() - started), 'switches', rounds, 'popups', opened, 'proxyRecoveries', recoveries);
   assert.equal(workers.size, 2);
   const pids = [...workers.values()].map(child => { assert.equal(child.exitCode, null); return child.pid; });
   await fs.writeFile(path.join(process.env.CLAUDE_BROWSER_DATA_DIR, 'result.json'), JSON.stringify({ pids, finalProcesses, failures }));
