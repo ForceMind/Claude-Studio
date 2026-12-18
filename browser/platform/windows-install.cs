@@ -1,5 +1,5 @@
 // Production installer, compiled together with windows-authenticode.cs.
-// No network, process termination, registry changes, elevation or automatic restart.
+// No network, process termination, registry changes or elevation.
 // A same-user actor already allowed to rename installation files is outside the
 // namespace-concurrency boundary; immutable candidate bytes and IDs remain checked.
 using System;
@@ -504,10 +504,20 @@ internal static partial class WindowsAuthenticode
             {
                 Require(installed.Initial.Key == candidate.Initial.Key && installed.Hash() == expectedHash, "POST_REPLACE_MISMATCH");
                 VerifyInstallFile(installed, candidateVersion, pins);
+                Require(WriteInstallResult(resultJob, new { schema = 1, status = "installed", code = "INSTALLED", currentVersion = currentVersion,
+                    candidateVersion = candidateVersion, completedAt = NowMs(), backupName = "previous.exe", sha256 = expectedHash,
+                    replaceMethod = replaceMethod }), "RESULT_WRITE_FAILED");
+#if !CLAUDE_INSTALL_NATIVE_TEST
+                // Release DELETE access before launch, keeping the verified image read-locked.
+                candidate.Dispose(); candidate = null;
+                try
+                {
+                    using (var reopened = Process.Start(new ProcessStartInfo(launcher) {
+                        UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(launcher) })) { }
+                }
+                catch (Exception) { /* The verified replacement can still be opened manually. */ }
+#endif
             }
-            Require(WriteInstallResult(resultJob, new { schema = 1, status = "installed", code = "INSTALLED", currentVersion = currentVersion,
-                candidateVersion = candidateVersion, completedAt = NowMs(), backupName = "previous.exe", sha256 = expectedHash,
-                replaceMethod = replaceMethod }), "RESULT_WRITE_FAILED");
             return 0;
         }
         catch (Exception failure)

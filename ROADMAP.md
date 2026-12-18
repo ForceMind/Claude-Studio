@@ -4,12 +4,20 @@
 
 已实现并以临时密钥验证。公开 0.11.0 没有内置更新策略，首次需要手动升级到带公钥的新版本。此后启动和北京时间中午检查，下载与退出安装分别确认。安装版沿用当前用户 NSIS，便携版同卷替换并保留备份。未改 Windows 根证书库，首次安装仍可能显示未知发布者。正式通道仍要求系统信任。
 
+长期 RSA-3072 项目证书（2036-12-18 到期）与独立 Ed25519 密钥已生成并通过 DPAPI CurrentUser 加解密签名验证。私钥仅以密文保存在本机忽略目录，未配置自动发布。演练使用分离的测试身份。
+
+### 双版实际升级演练（2026-12-18）
+
+- 在独立目录用预编译实验 Electron 45.4.1 构建并解包验证两版各两份测试包。0.11.1 → 0.11.2 仅为演练编号。隔离进程名、安装 GUID、资料目录和证书，使用回环 HTTPS 更新源及代理。测试副本自动触发菜单并确认下载和安装，正式客户端仍需用户确认。未访问生产源或真实账号。
+- 安装版通过当前用户 NSIS 原位更新，便携版通过同卷替换并核对 previous.exe。修复便携版之前需手动重开的问题，完成身份、摘要和签名校验并写入安装回执后重新启动。两版均得到 INSTALLED 回执，自动重启后的主进程 PID 不同，新文件哈希与对应候选一致。
+- 两版各自核对 A、B 在同一测试域的独立 HttpOnly 登录 Cookie（下载开始后不再签发）、账号配置、4 个标签的 ID 与网址及活动标签，均保留。类型检查及 38 项专项测试通过。已卸载测试安装项并删除测试私钥。长期签名身份通过密文回读、签名验签和双策略公钥匹配，未用于签发演练包。首次公开接入仍需手动迁移、长期密钥离线备份及授权发布。
+
 ### 构建与签发
 
 - 每版单独使用一份 schema 1 策略，product 为 `com.claudestudio.browser`，channel 为 `stable`，publicKey 为独立 Ed25519 SPKI PEM。targets 仅含本版目标 `win32-x64` 或 `win32-x64-setup`。目标中显式设置 `projectTrust: true`、正整数 minSequence、signerPins（DER 证书 SHA-256 小写十六进制数组）、feed（`https://raw.githubusercontent.com/ForceMind/Claude-Studio/windows-updates/<目标>.json`）和 assets（仅含 `https://github.com/ForceMind/Claude-Studio/releases/download/` 的数组）。
 - 配置构建进程的 CSC_LINK 与 CSC_KEY_PASSWORD。用独立的自签 RSA 证书（至少 2048 位、SHA256、非 CA、仅 digitalSignature 用途、codeSigning EKU）。`npm.cmd run build -- --release-policy=<策略绝对路径>` 和 `npm.cmd run build:installer -- --release-policy=<策略绝对路径>` 可附加 `--native-electron-dist=<预编译目录>`，输出在 `release/windows/project/<版本>/`。更新助手的信任策略在编译时固定。WinTrust 核验文件与签名，项目链策略仅容许固定单证书链缺少系统根信任，仍检查有效期。自签包不使用时间戳，须在证书过期前用同时固定新旧证书的过渡版轮换，否则需要手动升级。
 - 离线签发时将 CLAUDE_MANIFEST_KEY 指向 Ed25519 私钥 PEM，加密时由 CLAUDE_MANIFEST_PASSPHRASE 提供口令。执行 `node browser/update/sign-project-manifest.mjs <portable或setup> <策略> <EXE> <递增序号> <YYYY-MM-DDTHH:mm:ssZ> <新清单文件>`。工具先验签再签清单并用客户端公钥复核，不上传。各版使用独立序号。经批准后应先核对 GitHub v版本标签中对应的 ClaudeBrowser.exe 和 ClaudeBrowser-Setup.exe，再同步两份清单。旧安装版标签仍可识别。
-- 本轮仅使用一天有效期的测试证书。复用实验 Electron 45.4.1，双包解包、主程序、助手与外层签名均通过。合成 0.10.0 状态读取 0.11.0 临时签名清单，使用本地文件模拟 GitHub 响应，双版均通过发现、下载、验签、安装前复核。错误固定证书、系统通道收到自签包、PE 篡改、暂存文件被改写均拒绝。类型检查通过，单测 126 通过、1 跳过。临时私钥及 PFX 已删除。未用真实更新源、未执行真实安装重启或上线。正式使用仍须长期项目证书与独立清单密钥、首包迁移及两版安装重启演练。
+- 早期安装前检查使用一天有效期的测试证书。复用实验 Electron 45.4.1，双包解包、主程序、助手与外层签名均通过。合成 0.10.0 状态读取 0.11.0 临时签名清单，使用本地文件模拟 GitHub 响应，双版均通过发现、下载、验签、安装前复核。错误固定证书、系统通道收到自签包、PE 篡改、暂存文件被改写均拒绝。类型检查通过，单测 126 通过、1 跳过。临时私钥及 PFX 已删除。安装与重启结果见上方双版实际升级演练。
 
 ## Windows 0.11.0 实验内核版发布（2026-12-17）
 

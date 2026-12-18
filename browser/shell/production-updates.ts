@@ -141,8 +141,7 @@ export function createProductionUpdates(root: string, port: () => number | null,
               const result = await dialog.showMessageBox(parent, {
                 type: 'question', buttons: ['取消', '退出并安装'], defaultId: 0, cancelId: 0,
                 message: '退出 Claude Browser 并安装 ' + ready.version + '？',
-                detail: setupRoot ? '应用会先保存标签和账户会话。安装校验成功后会重新打开。' :
-                  '应用会先保存标签和账户会话。替换结束后，可从原目录重新打开。'
+                detail: '应用会先保存标签和账户会话。安装校验成功后会重新打开。'
               });
               if (result.response !== 1) return;
               action = '正在保存会话并移交安装';
