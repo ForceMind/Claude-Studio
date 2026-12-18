@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#fbf7f2">
-  <meta name="description" content="Claude Browser 是 Windows 桌面浏览器，在同一窗口切换多个账户，查看各自的代理状态、出口、网页语言和时区。">
+  <meta name="description" content="Claude Browser 在一个 Windows 窗口中管理多个账号。查看 v0.11.0 开发候选的弹窗修复和两小时合成压测结果，或下载公开版 v0.8.6。">
   <title>Claude Browser · Windows 多账户浏览器</title>
   <link rel="icon" href="./assets/icon.png" type="image/png">
   <link rel="stylesheet" href="./styles.css">
@@ -29,7 +29,7 @@
   <main id="content">
     <section class="container hero" id="top" aria-labelledby="hero-title">
       <div class="hero-copy">
-        <p class="platform">WINDOWS 桌面浏览器</p>
+        <p class="platform">WINDOWS 桌面浏览器 · v0.11.0 开发中</p>
         <h1 id="hero-title">多个账户，<br><em>一个窗口。</em></h1>
         <p class="hero-description">为工作和个人账号分别保留登录和标签。切换账号后，在环境卡查看代理状态、出口 IP、网页语言和时区。</p>
         <div class="hero-actions">
@@ -111,10 +111,14 @@
           <p><strong>公开版 v0.8.6</strong> · 在同一窗口管理多个账号，可共用邮箱登录。</p>
           <p>安装版可在向导里选择安装目录，首次打开时可沿用已有便携版资料。便携版可直接双击运行，资料保存在 EXE 同级的 <code>.browser-local</code>。</p>
           <p>两个附件均为未签名的手动下载包。<a href="https://github.com/ForceMind/Claude-Studio/releases/tag/v0.8.6">查看版本说明和 SHA-256</a></p>
-          <p><strong>开发候选 v0.10.0</strong> 尚未公开发布。每个账号和共享邮箱默认使用独立的浏览器进程与资料目录，仍共用本机设备。账号可单独设置代理端口。<a href="https://github.com/ForceMind/Claude-Studio/blob/claude-browser/README.md#windows-0100-开发候选">查看迁移、清理与回退说明</a></p>
+          <h3 id="preview">开发候选 v0.11.0 · 尚未公开发布</h3>
+          <p>每个账号和共享邮箱默认使用独立的浏览器进程和资料目录。账号可分别保存代理端口和设备指纹配置，重启后继续使用，仍共用本机硬件。</p>
+          <p><strong>弹窗修复</strong>　新弹窗首次连接本地代理失败时，应用会等待 500 毫秒。若地址未变、原账号会话有效且代理在线，弹窗只重试一次。表单提交和已跳转的页面不会重试。</p>
+          <p><strong>两小时合成压测</strong>　Windows 实验内核连续切换账号 13,107 次，切换中位数为 39.18 毫秒。1,457 次弹窗开关和跳转全部通过。121 次采样均为 14 个进程，退出后全部结束。最后一小时，私有内存合计平均约 572 MiB。</p>
+          <p>压测中未自然触发重试。另行模拟代理故障后，弹窗重试一次即恢复。<a href="https://github.com/ForceMind/Claude-Studio/actions/runs/50115145175">查看压测日志</a> · <a href="https://github.com/ForceMind/Claude-Studio/blob/claude-browser/README.md#windows-0110-开发候选">查看详细数据与升级说明</a></p>
         </div>
         <div class="windows-meta">
-          <span class="version">v0.8.6</span>
+          <span class="version">公开下载 v0.8.6</span>
           <span>内置 Electron 与 Chromium</span>
           <a class="button primary" href="https://github.com/ForceMind/Claude-Studio/releases/download/v0.8.6/ClaudeBrowser-Setup.exe">下载安装版</a>
           <a class="button secondary" href="https://github.com/ForceMind/Claude-Studio/releases/download/v0.8.6/ClaudeBrowser.exe">下载便携版</a>

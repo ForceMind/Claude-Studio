@@ -118,6 +118,9 @@ p { color: var(--muted); }
 .windows { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1.75rem; align-items: center; background: #f2e8df; border: 1px solid var(--line); border-radius: 18px; padding: clamp(1.25rem, 4vw, 3rem); }
 .windows h2 { margin-block: .5rem .8rem; }
 .windows p { max-width: 39rem; }
+.windows p + p { margin-top: .55rem; }
+.windows h3 { margin: 1.25rem 0 .5rem; font-size: 1.1rem; }
+.windows p a { color: var(--accent-dark); text-decoration: underline; text-underline-offset: .18em; }
 .windows-meta { display: grid; align-items: start; justify-items: start; gap: .55rem; }
 .windows-meta .version { font-size: 1.3rem; font-weight: 720; }
 .windows-meta .button { margin-top: .3rem; }

@@ -1,5 +1,9 @@
 # Windows 同桌面双空间路线图
 
+## Windows 0.11.0 文档与官网（2026-12-17）
+
+[README](README.md#windows-0110-开发候选) 和[官网](https://claude-studio.xincreates.com/)已将开发候选说明更新至 0.11.0，区分连续压测结果与单独的弹窗故障恢复测试。[公开下载](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.8.6)仍为 0.8.6。0.11.0 正式签名、更新清单和公开发行留待单独确认。
+
 ## Windows 0.11.0 P1 实验内核两小时压力测试（2026-12-17）
 
 [连续压测 50115145175](https://github.com/ForceMind/Claude-Studio/actions/runs/50115145175) 在 `8aa6d47` 上通过。沿用预编译实验 Electron 45.4.1，核对归档及 EXE 原始哈希。工作流手动勾选 `p1_soak` 时要求预编译内核，任务上限 165 分钟，150% 缩放下的操作循环单独计时 120 分钟。普通推送上限仍为 40 分钟。
