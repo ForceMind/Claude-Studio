@@ -1,12 +1,14 @@
 # Claude Browser · Windows
 
-[官网](https://claude-studio.xincreates.com/) · [GitHub Pages 镜像](https://forcemind.github.io/Claude-Studio/) · [下载 Windows x64 安装版 v0.8.6](https://github.com/ForceMind/Claude-Studio/releases/download/v0.8.6/ClaudeBrowser-Setup.exe) · [下载 Windows x64 便携版 v0.8.6](https://github.com/ForceMind/Claude-Studio/releases/download/v0.8.6/ClaudeBrowser.exe)
+[官网](https://claude-studio.xincreates.com/) · [GitHub Pages 镜像](https://forcemind.github.io/Claude-Studio/) · [下载 Windows x64 安装版 v0.11.0](https://github.com/ForceMind/Claude-Studio/releases/download/v0.11.0/ClaudeBrowser-Setup.exe) · [下载 Windows x64 便携版 v0.11.0](https://github.com/ForceMind/Claude-Studio/releases/download/v0.11.0/ClaudeBrowser.exe)
 
-**Windows x64 0.8.6** 提供未签名的安装版与便携版，供手动下载。此版本减少启动、切标签和切账号时的等待，并减少页面加载中的状态推送。可在安装向导里选择位置，首次打开可沿用已有便携版资料。 [版本说明和 SHA-256](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.8.6) · [0.8.6 变更与验收](ROADMAP.md#windows-086-发布)
+**Windows x64 0.11.0 实验内核版** 已发布。安装版与便携版使用同一份预编译实验内核 Electron 45.4.1，均为未签名的手动下载包，未启用生产自动更新。
 
-## Windows 0.11.0 开发候选
+[GitHub 版本说明](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.11.0) · [下载 SHA-256 清单](https://github.com/ForceMind/Claude-Studio/releases/download/v0.11.0/SHA256SUMS.txt) · [两小时压力测试](#两小时压力测试)
 
-**0.11.0 已通过两小时合成压力测试，尚未公开发布。** 上方安装版和便携版仍为 **0.8.6**，不包含下列独立实例功能和弹窗修复。
+升级前请完全退出应用。安装版沿用原安装目录。便携版请在原位置替换 EXE，保留同级的 `.browser-local` 目录。
+
+## Windows 0.11.0 实验内核版
 
 - **账号和邮箱**　仍在同一个窗口切换账号。每个账号和每个共享邮箱默认使用独立的浏览器主进程和资料目录。A、B 可以共用一个邮箱登录，各自保留邮箱标签。点击邮件中的 Claude 登录链接时，先核对来源账号，也可以改选目标账号。
 - **账号环境**　可分别设置代理端口、网页语言、时区、本机字体访问和详细浏览器信息。账号端口留空时沿用共用端口。环境卡显示进程模式、配置与网页读数。设备和 Windows 用户仍然共用，应用级隔离不提供独立的物理设备身份。
@@ -54,10 +56,10 @@
 
 便携版按 EXE 所在目录定位 `.browser-local`。安装版可选择直接使用这份资料，也可使用自己的资料目录。账号配置保存在资料根目录下的 `settings.json`，标签记录保存在 `window-state.json`。请勿同时用两个入口打开同一份资料。
 
-## 公开版 0.8.6 的账号与标签
+## 账号与标签
 
 - 「账户与代理设置」支持上移、下移、清除指定账号的本机登录及移除账号。移除会删除对应空间、本机网站资料和标签记录，至少保留一个账号。清理需要确认，会关闭该账号的页面和授权窗口并清除 Cookie、网站存储及缓存。该账号的网页本地草稿可能一并清除。账号设置和安全的标签地址仍可恢复。
-- 窗口变窄时，「查看全部标签」接管放不下的标签，当前标签保持可见。撤销关闭会优先接回原网页。最多暂存 5 个普通网页，最长 10 分钟。超时后按可恢复的网址重新加载。登录、验证页面和关机前关闭的页面走常规恢复规则。
+- 窗口变窄时，「查看全部标签」接管放不下的标签，当前标签保持可见。默认独立实例模式下，撤销关闭会按可恢复的网址重新打开标签。单进程回退模式可暂存最多 5 个普通网页，最长 10 分钟。
 
 ## 邮箱空间
 

@@ -1,8 +1,15 @@
 # Windows 同桌面双空间路线图
 
-## Windows 0.11.0 文档与官网（2026-12-17）
+## Windows 0.11.0 实验内核版发布（2026-12-17）
 
-[README](README.md#windows-0110-开发候选) 和[官网](https://claude-studio.xincreates.com/)已将开发候选说明更新至 0.11.0，区分连续压测结果与单独的弹窗故障恢复测试。[公开下载](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.8.6)仍为 0.8.6。0.11.0 正式签名、更新清单和公开发行留待单独确认。
+[GitHub Releases](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.11.0) 发布[两小时压测](https://github.com/ForceMind/Claude-Studio/actions/runs/50115145175)通过的原始 Windows x64 双包，标签 `v0.11.0` 对应源码 `8aa6d47`。两份 EXE 均未签名，使用手动下载，未启用生产自动更新。公开附件的文件名与[校验清单](https://github.com/ForceMind/Claude-Studio/releases/download/v0.11.0/SHA256SUMS.txt)一致，已逐项核对 GitHub 服务端的大小和 SHA-256。
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `ClaudeBrowser-Setup.exe` | 155094852 | `800b2c36ff57442aa49c7166311055901bb0a95cfae65d04db51c989ee574f4a` |
+| `ClaudeBrowser.exe` | 143880623 | `c93e0c66570c2a9115ed9049ded2ba3592d573e5bd3eb7a97df2459221531fd5` |
+
+[README](README.md#windows-0110-实验内核版) 与[官网](https://claude-studio.xincreates.com/)的安装版、便携版和清单均指向同一版本。
 
 ## Windows 0.11.0 P1 实验内核两小时压力测试（2026-12-17）
 
