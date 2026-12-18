@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#fbf7f2">
-  <meta name="description" content="Claude Browser 在一个 Windows 窗口中管理多个账号。下载 Windows x64 v0.11.0 实验内核版，查看弹窗修复、两小时合成压测结果和 SHA-256 清单。">
+  <meta name="description" content="Claude Browser 在一个 Windows 窗口中管理多个账号。下载 Windows x64 v0.12.0 实验内核版，查看自动更新说明和 SHA-256 清单。">
   <title>Claude Browser · Windows 多账户浏览器</title>
   <link rel="icon" href="./assets/icon.png" type="image/png">
   <link rel="stylesheet" href="./styles.css">
@@ -29,12 +29,12 @@
   <main id="content">
     <section class="container hero" id="top" aria-labelledby="hero-title">
       <div class="hero-copy">
-        <p class="platform">WINDOWS 桌面浏览器 · v0.11.0 实验内核版</p>
+        <p class="platform">WINDOWS 桌面浏览器 · v0.12.0 实验内核版</p>
         <h1 id="hero-title">多个账户，<br><em>一个窗口。</em></h1>
         <p class="hero-description">为工作和个人账号分别保留登录和标签。切换账号后，在环境卡查看代理状态、出口 IP、网页语言和时区。</p>
         <div class="hero-actions">
-          <a class="button primary" href="https://github.com/ForceMind/Claude-Studio/releases/download/v0.11.0/ClaudeBrowser-Setup.exe">下载 Windows 安装版 v0.11.0</a>
-          <a class="button secondary" href="https://github.com/ForceMind/Claude-Studio/releases/download/v0.11.0/ClaudeBrowser.exe">下载 Windows 便携版 v0.11.0</a>
+          <a class="button primary" href="https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.0/ClaudeBrowser-Setup.exe">下载 Windows 安装版 v0.12.0</a>
+          <a class="button secondary" href="https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.0/ClaudeBrowser.exe">下载 Windows 便携版 v0.12.0</a>
           <a class="button secondary" href="#demo">试试账户切换</a>
         </div>
       </div>
@@ -108,20 +108,22 @@
         <div>
           <p class="platform">WINDOWS X64</p>
           <h2 id="windows-title">Windows 下载</h2>
-          <p><strong>v0.11.0 实验内核版</strong> · 在同一窗口管理多个账号，可共用邮箱登录。</p>
+          <p><strong>v0.12.0 实验内核版</strong> · 在同一窗口管理多个账号，可共用邮箱登录。</p>
           <p>安装版可在向导里选择安装目录，首次打开时可沿用已有便携版资料。便携版可直接双击运行，资料保存在 EXE 同级的 <code>.browser-local</code>。</p>
-          <p>两版均未签名，请手动下载并核对文件。<a href="https://github.com/ForceMind/Claude-Studio/releases/tag/v0.11.0">版本说明</a> · <a href="https://github.com/ForceMind/Claude-Studio/releases/download/v0.11.0/SHA256SUMS.txt">下载 SHA-256 清单</a></p>
-          <h3 id="preview">本版更新与测试结果</h3>
+          <p>两版均使用项目自签证书，Windows 可能显示未知发布者。请核对 SHA-256，无需安装根证书。<a href="https://github.com/ForceMind/Claude-Studio/releases/tag/v0.12.0">版本说明</a> · <a href="https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.0/SHA256SUMS.txt">下载 SHA-256 清单</a></p>
+          <h3 id="preview">自动更新与兼容性</h3>
+          <p><strong>从 0.11.0 或更早版本升级</strong>　请完全退出后手动升级一次。安装版沿用原目录，便携版替换原 EXE 并保留 <code>.browser-local</code>。</p>
+          <p>0.12.0 起，应用启动时和每天北京时间 12:00 通过本地代理检查更新，也可在「更新」菜单手动检查。下载和安装分别需要确认，验签并安装成功后自动重启。</p>
           <p>每个账号和共享邮箱默认使用独立的浏览器进程和资料目录。账号可分别保存代理端口和设备指纹配置，重启后继续使用，仍共用本机硬件。</p>
           <p><strong>弹窗修复</strong>　新弹窗首次连接本地代理失败时，应用会等待 500 毫秒。若地址未变、原账号会话有效且代理在线，弹窗只重试一次。表单提交和已跳转的页面不会重试。</p>
-          <p><strong>两小时合成压测</strong>　Windows 实验内核连续切换账号 13,107 次，切换中位数为 39.18 毫秒。1,457 次弹窗开关和跳转全部通过。121 次采样均为 14 个进程，退出后全部结束。最后一小时，私有内存合计平均约 572 MiB。</p>
-          <p>压测中未自然触发重试。另行模拟代理故障后，弹窗重试一次即恢复。<a href="https://github.com/ForceMind/Claude-Studio/actions/runs/50115145175">查看压测日志</a> · <a href="https://github.com/ForceMind/Claude-Studio/blob/claude-browser/README.md#windows-0110-实验内核版">查看详细数据与升级说明</a></p>
+          <p><strong>0.11.0 两小时合成压测</strong>　Windows 实验内核连续切换账号 13,107 次，切换中位数为 39.18 毫秒。1,457 次弹窗开关和跳转全部通过。121 次采样均为 14 个进程，退出后全部结束。最后一小时，私有内存合计平均约 572 MiB。</p>
+          <p>压测中未自然触发重试。另行模拟代理故障后，弹窗重试一次即恢复。<a href="https://github.com/ForceMind/Claude-Studio/actions/runs/50115145175">查看压测日志</a> · <a href="https://github.com/ForceMind/Claude-Studio/blob/claude-browser/README.md#windows-自动更新">查看升级说明</a></p>
         </div>
         <div class="windows-meta">
-          <span class="version">Windows x64 · v0.11.0</span>
-          <span>实验内核 · 手动更新</span>
-          <a class="button primary" href="https://github.com/ForceMind/Claude-Studio/releases/download/v0.11.0/ClaudeBrowser-Setup.exe">下载安装版</a>
-          <a class="button secondary" href="https://github.com/ForceMind/Claude-Studio/releases/download/v0.11.0/ClaudeBrowser.exe">下载便携版</a>
+          <span class="version">Windows x64 · v0.12.0</span>
+          <span>实验内核 · 支持自动更新</span>
+          <a class="button primary" href="https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.0/ClaudeBrowser-Setup.exe">下载安装版</a>
+          <a class="button secondary" href="https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.0/ClaudeBrowser.exe">下载便携版</a>
         </div>
       </div>
     </section>

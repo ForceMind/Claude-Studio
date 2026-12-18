@@ -1,14 +1,14 @@
 # Claude Browser · Windows
 
-[官网](https://claude-studio.xincreates.com/) · [GitHub Pages 镜像](https://forcemind.github.io/Claude-Studio/) · [下载 Windows x64 安装版 v0.11.0](https://github.com/ForceMind/Claude-Studio/releases/download/v0.11.0/ClaudeBrowser-Setup.exe) · [下载 Windows x64 便携版 v0.11.0](https://github.com/ForceMind/Claude-Studio/releases/download/v0.11.0/ClaudeBrowser.exe)
+[官网](https://claude-studio.xincreates.com/) · [GitHub Pages 镜像](https://forcemind.github.io/Claude-Studio/) · [下载 Windows x64 安装版 v0.12.0](https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.0/ClaudeBrowser-Setup.exe) · [下载 Windows x64 便携版 v0.12.0](https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.0/ClaudeBrowser.exe)
 
-**Windows x64 0.11.0 实验内核版** 已发布。安装版与便携版使用同一份预编译实验内核 Electron 45.4.1，均为未签名的手动下载包，未启用生产自动更新。
+**Windows x64 0.12.0 实验内核版** 已发布。安装版与便携版使用同一份预编译实验内核 Electron 45.4.1，均支持应用内自动检查更新。两版使用项目自签证书，Windows 可能显示未知发布者，无需安装根证书。
 
-[GitHub 版本说明](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.11.0) · [下载 SHA-256 清单](https://github.com/ForceMind/Claude-Studio/releases/download/v0.11.0/SHA256SUMS.txt) · [两小时压力测试](#两小时压力测试)
+[GitHub 版本说明](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.12.0) · [下载 SHA-256 清单](https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.0/SHA256SUMS.txt) · [两小时压力测试](#两小时压力测试)
 
-升级前请完全退出应用。安装版沿用原安装目录。便携版请在原位置替换 EXE，保留同级的 `.browser-local` 目录。
+**从 0.11.0 或更早版本升级**　请先完全退出应用，手动升级一次。安装版沿用原安装目录。便携版请在原位置替换 EXE，保留同级的 `.browser-local` 目录。
 
-## Windows 0.11.0 实验内核版
+## Windows 0.12.0 实验内核版
 
 - **账号和邮箱**　仍在同一个窗口切换账号。每个账号和每个共享邮箱默认使用独立的浏览器主进程和资料目录。A、B 可以共用一个邮箱登录，各自保留邮箱标签。点击邮件中的 Claude 登录链接时，先核对来源账号，也可以改选目标账号。
 - **账号环境**　可分别设置代理端口、网页语言、时区、本机字体访问和详细浏览器信息。账号端口留空时沿用共用端口。环境卡显示进程模式、配置与网页读数。设备和 Windows 用户仍然共用，应用级隔离不提供独立的物理设备身份。
@@ -23,7 +23,7 @@
 
 ### 两小时压力测试
 
-2026 年 12 月 17 日，GitHub Actions 的 Windows 运行器使用预编译实验内核 Electron 45.4.1，在 150% 缩放下连续切换两个合成账号。测试页面由本机回环服务提供。
+以下是 0.11.0 的历史测试结果。2026 年 12 月 17 日，GitHub Actions 的 Windows 运行器使用预编译实验内核 Electron 45.4.1，在 150% 缩放下连续切换两个合成账号。测试页面由本机回环服务提供。
 
 | 检查项 | 实测结果 |
 | --- | --- |
@@ -69,13 +69,13 @@
 
 ## Windows 自动更新
 
-配置了正式签名策略的应用每次打开会检查更新，保持运行时每天北京时间 12:00 再检查一次。睡眠或断网错过的检查在恢复后补查。下载和退出安装分别需要确认。更新使用单独的代理会话，验证 Ed25519 清单、发布序号、可下载范围、文件哈希和 Windows Authenticode 发布者。
+从 0.12.0 项目签名版起，应用在启动及每天北京时间 12:00 通过已配置的本地代理检查更新。睡眠或断网错过检查后会补查，也可以在「更新」菜单选择「检查更新」。下载与退出安装分别需要确认。若无法检查，请先确认代理在线并可访问 GitHub。
 
-普通本机构建的安装版和便携版均显示「未配置生产更新源」。正式构建需要授权的 Windows 签名身份和本机 .NET Framework 编译器。便携版运行 `npm.cmd run build -- --release-policy=<absolute-path>`，使用 `win32-x64` 目标，产物位于 `release/windows/stable`。安装版运行 `npm.cmd run build:installer -- --release-policy=<absolute-path>`，使用 `win32-x64-setup` 目标，产物位于 `release/windows/stable/installer`。两种版型分别使用自己的 HTTPS 清单地址、安装包路径范围、发布序号和防降级记录。安装版的签名清单必须包含 `"edition": "setup"`，资产文件名为 `ClaudeBrowser-Setup.exe`。
+安装版在原目录升级，便携版同卷替换并保留上一版备份。应用先保存标签和会话，更新校验成功后自动重开。遇到重启失败时可从原位置打开。使用独立测试身份的升级演练验证了两版实际替换、重启、两个合成账号登录及四个标签恢复。网站端会话仍可能过期。
 
-安装版更新先保存账号资料并退出程序，再调用当前用户的 NSIS 安装流程。安装完成后校验本机程序的版本及签名，通过后重新打开。从未配置更新源的旧版本过渡时，需要先手动安装首个带正式更新策略的版本。已实测签名测试版从 0.6.99 通过回环更新源升到 0.7.0，自动重启并保留合成 A、B 的配置、标签及各自的登录。真实站点会话仍待验证。
+客户端分别读取[安装版清单](https://raw.githubusercontent.com/ForceMind/Claude-Studio/windows-updates/win32-x64-setup.json)和[便携版清单](https://raw.githubusercontent.com/ForceMind/Claude-Studio/windows-updates/win32-x64.json)，验证 Ed25519 签名、有效期、防降级序号、版本、版型、下载地址、大小、SHA-256 和固定的项目签名证书。校验失败时停止更新。手动下载后可用 `Get-FileHash .\ClaudeBrowser-Setup.exe -Algorithm SHA256` 核对上方清单，便携版请将文件名换成 `ClaudeBrowser.exe`。
 
-正式自动更新的安装包使用版本标签 `windows-setup-v<version>` 下的 `ClaudeBrowser-Setup.exe`，清单里的下载地址必须指向该版本资产。安装版的生产策略可固定 `https://raw.githubusercontent.com/ForceMind/Claude-Studio/windows-updates/win32-x64-setup.json` 为清单地址，并将 `https://github.com/ForceMind/Claude-Studio/releases/download/` 设为资产路径前缀。先上传并核对已签名的安装包，再更新 Ed25519 签名清单。应用只允许受策略认可的 GitHub Setup 资产经专用代理跳转一次到 GitHub Release CDN，下载后仍验证清单中的大小、SHA-256 和 Windows 发布者签名。
+普通本机构建和 CI 检查包不包含生产策略。项目自签构建及独立清单签发见[发布流程](ROADMAP.md#构建与签发)。长期密钥仅用于授权的发布流程。使用系统信任策略的构建仍需 Windows 信任的发布者证书。
 
 ## 构建与验证
 
