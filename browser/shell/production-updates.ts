@@ -34,7 +34,7 @@ export function createProductionUpdates(root: string, port: () => number | null,
     async (file: string, candidate: { version: string; sha256: string }, signal: AbortSignal) => {
       if (sha256(readFileSync(verifier)) !== compiled.verifierHash) throw new Error('随包签名验证器完整性检查失败。');
       const result = await verifyWindowsArtifact(file, { verifierPath: verifier,
-        signerPins: target.signerPins, version: candidate.version, signal, edition: edition ?? 'portable' });
+        signerPins: target.signerPins, projectTrust: target.projectTrust, version: candidate.version, signal, edition: edition ?? 'portable' });
       if (result.sha256 !== candidate.sha256) throw new Error('原生验证的文件与签名清单不匹配。');
     } : undefined;
   const unavailable = process.platform === 'darwin' && !getMacArtifactVerificationAvailability().available;

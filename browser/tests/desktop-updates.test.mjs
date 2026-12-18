@@ -421,3 +421,27 @@ test('GitHub 安装包拒绝意外跳转和直连，切换代理时中止在途�
   await assert.rejects(inFlight, { name: 'AbortError' });
   assert.equal(aborts, 10);
 });
+test('GitHub v 标签只允许本版型、指定仓库和清单版本的更新包跳转', () => {
+  const prefix = 'https://github.com/example/project/releases/download/';
+  for (const edition of [undefined, 'setup']) {
+    const id = edition ? 'win32-x64-setup' : 'win32-x64';
+    const config = { ...raw, targets: { [id]: { ...raw.targets['win32-x64'], assets: [prefix] } } };
+    const policy = desktopTarget(config, 'win32', 'x64', '0.11.0', edition);
+    const url = prefix + 'v0.11.1/' + (edition ? 'ClaudeBrowser-Setup.exe' : 'ClaudeBrowser.exe');
+    const allowed = url => policy.isGitHubReleaseAsset({ version: '0.11.1', url });
+    assert.equal(allowed(url), true);
+    for (const wrong of [url.replace('v0.11.1', 'v0.11.0'), url.replace('/example/', '/other/'),
+      url.replace(/(-Setup)?\.exe$/, edition ? '.exe' : '-Setup.exe'), url + '.exe']) {
+      assert.equal(allowed(wrong), false);
+    }
+  }
+});
+
+test('自签策略必须显式启用，缺省走系统信任，错误类型拒绝', () => {
+  const config = projectTrust => ({ ...raw, targets: {
+    'win32-x64': { ...raw.targets['win32-x64'], projectTrust }
+  } });
+  assert.equal(target.projectTrust, false);
+  assert.equal(desktopTarget(config(true), 'win32', 'x64', '0.11.0').projectTrust, true);
+  assert.throws(() => normalizeDesktopPolicy(config('true')), /项目签名/);
+});

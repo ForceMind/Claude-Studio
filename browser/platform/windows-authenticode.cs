@@ -254,6 +254,69 @@ internal static partial class WindowsAuthenticode
         Require(resources > 0, "INVALID_VERSION_RESOURCE");
     }
 
+#if PROJECT_TRUST
+    // Softpub.h: WINTRUST_ACTION_GENERIC_CHAIN_VERIFY. WinTrust verifies the
+    // PE digest and CMS signature. Only the final chain decision is private.
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate int ChainCallback(IntPtr provider, uint step, uint settings,
+        uint count, IntPtr signers, IntPtr argument);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ChainPolicy
+    {
+        internal uint Size;
+        internal IntPtr SignerInfo, CounterInfo, Callback, Argument;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ChainSigner
+    {
+        internal uint Size;
+        internal IntPtr Chain;
+        internal uint Type;
+        internal IntPtr Message;
+        internal uint Error, CounterCount;
+        internal IntPtr Counters;
+    }
+    private static readonly ChainCallback ProjectCallback = CheckProjectChain;
+    private static int CheckProjectChain(IntPtr provider, uint step, uint settings,
+        uint count, IntPtr signers, IntPtr argument)
+    {
+        const int reject = unchecked((int)0x800B0004);
+        try
+        {
+            if (step != 0 || count != 1 || signers == IntPtr.Zero) return reject;
+            var signer = (ChainSigner)Marshal.PtrToStructure(Marshal.ReadIntPtr(signers), typeof(ChainSigner));
+            if (signer.Error != 0 || signer.Type != 0 || signer.Chain == IntPtr.Zero) return reject;
+            using (var chain = new X509Chain(signer.Chain))
+            {
+                if (chain.ChainElements.Count != 1) return reject;
+                foreach (var status in chain.ChainStatus)
+                    if (status.Status != X509ChainStatusFlags.UntrustedRoot) return reject;
+                var cert = chain.ChainElements[0].Certificate;
+                if (DateTime.Now < cert.NotBefore || DateTime.Now > cert.NotAfter ||
+                    cert.Subject != cert.Issuer || cert.SignatureAlgorithm.Value != "1.2.840.113549.1.1.11" ||
+                    cert.PublicKey.Key.KeySize < 2048) return reject;
+                bool codeSigning = false, digitalSignature = false;
+                foreach (var ext in cert.Extensions)
+                {
+                    var usage = ext as X509KeyUsageExtension;
+                    if (usage != null) digitalSignature = usage.KeyUsages == X509KeyUsageFlags.DigitalSignature;
+                    var eku = ext as X509EnhancedKeyUsageExtension;
+                    if (eku != null) foreach (Oid oid in eku.EnhancedKeyUsages)
+                        if (oid.Value == "1.3.6.1.5.5.7.3.3") codeSigning = true;
+                    var basic = ext as X509BasicConstraintsExtension;
+                    if (basic != null && basic.CertificateAuthority) return reject;
+                }
+                if (!digitalSignature || !codeSigning) return reject;
+                using (var hash = SHA256.Create())
+                    if (Array.IndexOf(EmbeddedInstallPins.Split(','), Hex(hash.ComputeHash(cert.RawData)).ToLowerInvariant()) < 0)
+                        return reject;
+                Marshal.WriteInt32(argument, 1);
+                return 0;
+            }
+        }
+        catch { return reject; }
+    }
+#endif
     private static string VerifySignature(string path, FileStream stream, HashSet<string> pins)
     {
         var file = new WintrustFile { Size = (uint)Marshal.SizeOf(typeof(WintrustFile)),
@@ -271,6 +334,15 @@ internal static partial class WindowsAuthenticode
             // No online fallback, no REVOCATION_CHECK_NONE / HASH_ONLY policy.
             ProviderFlags = 0x00000080 | 0x00001000 | 0x00002000, SignatureSettings = settingsMemory };
         Guid action = GenericVerifyV2;
+#if PROJECT_TRUST
+        action = new Guid("fc451c16-ac75-11d1-b4b8-00c04fb66ea0");
+        IntPtr accepted = Marshal.AllocHGlobal(4);
+        Marshal.WriteInt32(accepted, 0);
+        var policy = new ChainPolicy { Size = (uint)Marshal.SizeOf(typeof(ChainPolicy)),
+            Callback = Marshal.GetFunctionPointerForDelegate(ProjectCallback), Argument = accepted };
+        data.PolicyCallback = Marshal.AllocHGlobal((int)policy.Size);
+        Marshal.StructureToPtr(policy, data.PolicyCallback, false);
+#endif
         try
         {
             int result = WinVerifyTrust(new IntPtr(-1), ref action, ref data);
@@ -282,6 +354,9 @@ internal static partial class WindowsAuthenticode
                 if (value == 0x800B0100) throw new Rejected("UNSIGNED_ARTIFACT", Status(result));
                 throw new Rejected("AUTHENTICODE_UNTRUSTED", Status(result));
             }
+#if PROJECT_TRUST
+            Require(Marshal.ReadInt32(accepted) == 1, "PROJECT_CHAIN_REJECTED");
+#endif
             var verified = (SignatureSettings)Marshal.PtrToStructure(settingsMemory, typeof(SignatureSettings));
             Require(verified.VerifiedIndex == 0, "UNEXPECTED_VERIFIED_SIGNATURE");
             IntPtr provider = WTHelperProvDataFromStateData(data.StateData);
@@ -307,6 +382,10 @@ internal static partial class WindowsAuthenticode
         {
             // Provider-owned signer/certificate pointers are valid only until CLOSE.
             if (data.StateData != IntPtr.Zero) { data.StateAction = 2; WinVerifyTrust(new IntPtr(-1), ref action, ref data); }
+#if PROJECT_TRUST
+            Marshal.FreeHGlobal(data.PolicyCallback);
+            Marshal.FreeHGlobal(accepted);
+#endif
             Marshal.DestroyStructure(fileMemory, typeof(WintrustFile));
             Marshal.FreeHGlobal(fileMemory);
             Marshal.FreeHGlobal(settingsMemory);
@@ -350,6 +429,9 @@ internal static partial class WindowsAuthenticode
                 Console.WriteLine(json.Serialize(new { schema = 1, ok = true, offline = true,
                     platform = "win32", outerMachine = outerMachine, architectureScope = "outer-pe-only",
                     product = Product, version = version,
+#if PROJECT_TRUST
+                    projectTrust = true,
+#endif
                     signerSha256 = signer, sha256 = digest, trustStatus = "0x00000000" }));
             }
             return 0;

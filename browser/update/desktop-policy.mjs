@@ -55,7 +55,8 @@ export function normalizeDesktopPolicy(input) {
           target.signerPins.some(value => typeof value !== 'string' || !pin.test(value))) {
         throw new Error('Windows 发布证书须配置 SHA-256 指纹。');
       }
-      targets[id] = { feed: feed.href, assets, minSequence: target.minSequence, signerPins: [...new Set(target.signerPins)] };
+      if (target.projectTrust !== undefined && typeof target.projectTrust !== 'boolean') throw new Error('无效的项目签名策略。');
+      targets[id] = { feed: feed.href, assets, minSequence: target.minSequence, projectTrust: target.projectTrust === true, signerPins: [...new Set(target.signerPins)] };
     } else {
       if (typeof target.teamId !== 'string' || !/^[A-Z0-9]{10}$/.test(target.teamId)) {
         throw new Error('macOS 发布者须配置 Team ID。');
@@ -86,11 +87,14 @@ export function desktopTarget(input, platform, arch, installedVersion, edition) 
     ...target, publicKey: policy.publicKey, channel: policy.channel, product: policy.product, platform, arch,
     edition, extension, maxAssetBytes, installedVersion, allowCurrent: true,
     isGitHubReleaseAsset(candidate) {
-      if (edition !== 'setup') return false;
+      if (platform !== 'win32') return false;
       const url = httpsURL(candidate.url);
-      const release = /^\/[\w.-]+\/[\w.-]+\/releases\/download\/([^/]+)\/ClaudeBrowser-Setup\.exe$/.exec(url.pathname);
-      return url.origin === 'https://github.com' && release?.[1] === 'windows-setup-v' + candidate.version &&
-        target.assets.some(base => url.href.startsWith(base));
+      const file = edition === 'setup' ? 'ClaudeBrowser-Setup.exe' : 'ClaudeBrowser.exe';
+      const tags = ['v' + candidate.version];
+      if (edition === 'setup') tags.push('windows-setup-v' + candidate.version);
+      return target.assets.some(base =>
+        /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/$/.test(base) &&
+        tags.some(tag => url.href === base + tag + '/' + file));
     },
     allowAssetURL(url) {
       try {

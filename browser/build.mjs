@@ -27,7 +27,7 @@ if ((installer || checkOnly || buildAll) && !packaging) throw new Error('所选�
 if (buildAll && (!checkOnly || installer)) throw new Error('--all 仅用于同时构建无签名便携和安装检查包。');
 if (checkOnly && policyArgument) throw new Error('本地检查包使用无签名构建。');
 if (nativeDistArgument) {
-  if (!checkOnly) throw new Error('实验内核仅用于 Windows 本地检查包。');
+  if (!checkOnly && !policyArgument) throw new Error('实验内核需检查包或项目签名策略。');
   const supplied = nativeDistArgument.slice('--native-electron-dist='.length);
   if (!path.isAbsolute(supplied)) throw new Error('请输入实验 Electron 归档的绝对目录。');
   nativeElectronDist = await realpath(supplied);
@@ -44,6 +44,8 @@ if (policyArgument) {
   const config = normalizeDesktopPolicy(JSON.parse(await readFile(policyArgument.slice('--release-policy='.length), 'utf8')));
   const { version } = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
   windowsTarget = desktopTarget(config, 'win32', 'x64', version, installer ? 'setup' : undefined);
+  if (nativeElectronDist && !windowsTarget.projectTrust) throw new Error('实验内核不能进入正式签名通道。');
+  if (windowsTarget.projectTrust) process.env.ELECTRON_BUILDER_OFFLINE = 'true';
   release = { config };
 }
 
@@ -51,7 +53,7 @@ await mkdir(out, { recursive: true });
 if (windowsTarget) {
   const { compileWindowsVerifier } = await import('./platform/windows-artifact.mjs');
   await compileWindowsVerifier(verifierFile, {
-    installPins: windowsTarget.signerPins, version: windowsTarget.installedVersion
+    installPins: windowsTarget.signerPins, projectTrust: windowsTarget.projectTrust, version: windowsTarget.installedVersion
   });
 } else {
   await rm(verifierFile, { force: true });
@@ -93,6 +95,7 @@ if (packaging) {
     const installerMarkerFile = prepackaged ? path.join(prepackaged, 'resources', installedMarker) : path.join(tempRoot, installedMarker);
     if (isInstaller && !prepackaged) await writeFile(installerMarkerFile, 'installed\n');
     const output = checkOnly ? path.join(checksRoot, isInstaller ? 'installer' : 'portable') :
+      windowsTarget?.projectTrust ? path.join('release/windows/project', version, isInstaller ? 'installer' : 'portable') :
       isInstaller ? (release ? 'release/windows/stable/installer' : 'release/windows/installer') :
       (release ? 'release/windows/stable' : 'release');
     // The portable EXE is finalized before the shared application directory gets the installation marker.
@@ -113,7 +116,7 @@ if (packaging) {
           ...(nativeElectronDist ? { electronDist: nativeElectronDist } : {}),
           ...(isInstaller && !prepackaged ? { extraResources: [{ from: installerMarkerFile, to: installedMarker }] } : {}),
           ...(release ? {
-            forceCodeSigning: true, electronFuses: releaseFuses, win: { signExecutable: true },
+            forceCodeSigning: true, electronFuses: releaseFuses, win: { signExecutable: true, ...(windowsTarget.projectTrust ? { signtoolOptions: { signingHashAlgorithms: ['sha256'] } } : {}) },
             async beforePack({ packager }) {
               if (!await packager.signIf(verifierFile)) throw new Error('正式包需要先签名 Windows 安装助手。');
               release.verifierHash = sha256(await readFile(verifierFile));
@@ -136,7 +139,7 @@ if (packaging) {
       if (!release.verifierHash) throw new Error('正式包缺少签名安装助手。');
       const { verifyWindowsArtifact } = await import('./platform/windows-artifact.mjs');
       const result = await verifyWindowsArtifact(artifact, { verifierPath: verifierFile,
-        signerPins: windowsTarget.signerPins, version: windowsTarget.installedVersion, edition: isInstaller ? 'setup' : 'portable' });
+        signerPins: windowsTarget.signerPins, projectTrust: windowsTarget.projectTrust, version: windowsTarget.installedVersion, edition: isInstaller ? 'setup' : 'portable' });
       if (result.sha256 !== hash) throw new Error('签名验证的包与已解包验证的文件不同。');
       console.log('已生成签名发布候选包：' + artifact);
     } else if (isInstaller || checkOnly) {

@@ -23,8 +23,9 @@ function absoluteFile(value, label) {
 }
 
 /** Build-time only. Ship this EXE in trusted application resources, never in the feed. */
-export async function compileWindowsVerifier(output, { installPins = [], version = '0.0.0' } = {}) {
+export async function compileWindowsVerifier(output, { installPins = [], projectTrust = false, version = '0.0.0' } = {}) {
   windowsOnly();
+  if (typeof projectTrust !== 'boolean' || (projectTrust && !installPins?.length)) throw new Error('项目签名需要固定证书。');
   if (!Array.isArray(installPins) || installPins.length > 16
       || installPins.some(pin => typeof pin !== 'string' || !certificatePin.test(pin))) {
     throw new Error('安装器只接受构建时明确配置的 SHA-256 签名证书指纹。');
@@ -52,7 +53,7 @@ export async function compileWindowsVerifier(output, { installPins = [], version
       `[assembly: AssemblyProduct("${product}")]\n` +
       `[assembly: AssemblyFileVersion("${version}.0")]\n` +
       `[assembly: AssemblyInformationalVersion("${version}")]\n`);
-    await execute(compiler, ['/nologo', '/target:exe', '/platform:x64', '/optimize+',
+    await execute(compiler, ['/nologo', '/target:exe', '/platform:x64', '/optimize+', ...(projectTrust ? ['/define:PROJECT_TRUST'] : []),
       '/r:System.Web.Extensions.dll', `/out:${temporary}`,
       metadata, compiledSource, fileURLToPath(new URL('./windows-install.cs', import.meta.url))],
     { windowsHide: true, timeout: 30_000, maxBuffer: 64 * 1024 });
@@ -73,7 +74,7 @@ export async function compileWindowsVerifier(output, { installPins = [], version
  * The x64 payload requires release-time unpack validation plus the signed
  * manifest's platform/arch/hash contract; outerMachine is not that evidence.
  */
-export async function verifyWindowsArtifact(file, { verifierPath, signerPins, version, signal, edition } = {}) {
+export async function verifyWindowsArtifact(file, { verifierPath, signerPins, projectTrust, version, signal, edition } = {}) {
   windowsOnly();
   const candidate = absoluteFile(file, '更新文件');
   const verifier = absoluteFile(verifierPath, '随应用附带的验签器');
@@ -110,7 +111,7 @@ export async function verifyWindowsArtifact(file, { verifierPath, signerPins, ve
   try { result = JSON.parse(output.stdout); } catch {
     throw new Error('Windows 验签器返回无效结果；禁止安装。');
   }
-  if (result?.schema !== 1 || result.ok !== true || result.offline !== true
+  if ((result?.projectTrust ?? false) !== (projectTrust ?? false) || result?.schema !== 1 || result.ok !== true || result.offline !== true
       || result.platform !== 'win32' || !['i386', 'amd64'].includes(result.outerMachine)
       || result.architectureScope !== 'outer-pe-only' || result.product !== product
       || result.version !== version || result.trustStatus !== '0x00000000'

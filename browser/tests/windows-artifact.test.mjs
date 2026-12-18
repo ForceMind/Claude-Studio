@@ -170,3 +170,16 @@ test('取消会中止合成验签进程，调用方不会取得可安装结果',
   controller.abort();
   await assert.rejects(pending, { code: 'ABORT_ERR' });
 });
+
+test('项目签名需在编译时固定证书，拒绝无签名程序和策略混用', windows, async () => {
+  const project = path.join(scratch, 'project.exe');
+  await assert.rejects(compileWindowsVerifier(project, { projectTrust: true }), /固定证书/);
+  await compileWindowsVerifier(project, { projectTrust: true, installPins: [pin] });
+  await assert.rejects(verifyWindowsArtifact(candidate, { ...policy(), projectTrust: true,
+    verifierPath: project }), { code: 'UNSIGNED_ARTIFACT' });
+  const options = { ...policy(), verifierPath: syntheticVerifier };
+  await writeFile(responseFile, JSON.stringify({ ...successfulSyntheticResult(), projectTrust: true }));
+  await assert.rejects(verifyWindowsArtifact(candidate, options));
+  await writeFile(responseFile, JSON.stringify(successfulSyntheticResult()));
+  await assert.rejects(verifyWindowsArtifact(candidate, { ...options, projectTrust: true }));
+});
