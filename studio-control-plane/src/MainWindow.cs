@@ -65,6 +65,7 @@ namespace ClaudeStudio.ControlPlane {
         // Settings tab controls
         TextBox claudeExeBox;
         TextBlock claudeDetectStatus;
+        CheckBox defaultDenyCheck;
         TextBox acctABox;
         ComboBox langACombo;
         ComboBox tzACombo;
@@ -639,6 +640,22 @@ namespace ClaudeStudio.ControlPlane {
             Grid.SetColumn(panelB, 2); spacesGrid.Children.Add(panelB);
             stack.Children.Add(spacesGrid);
 
+            var denyGroup = new Border { Background = HexBrush("#0F172A"), BorderBrush = HexBrush("#334155"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(10), Margin = new Thickness(0, 0, 0, 10) };
+            var denyStack = new StackPanel();
+            defaultDenyCheck = new CheckBox {
+                Content = "实验性：启用全本地盘符默认拒绝 (PSEC fs_deny，默认关闭，重启空间后生效；不改宿主磁盘 ACL)",
+                IsChecked = engine.EnableDriveRootDefaultDeny,
+                Foreground = HexBrush("#E2E8F0"),
+                FontSize = 12
+            };
+            denyStack.Children.Add(defaultDenyCheck);
+            denyStack.Children.Add(new TextBlock {
+                Text = "开启后仅对容器私有策略拒绝全部本地盘符并白名单放行 Windows 只读目录、本空间资料与已挂载项目。官方客户端动态依赖尚未验收前请保持关闭。",
+                Foreground = HexBrush("#94A3B8"), FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(20, 4, 0, 0)
+            });
+            denyGroup.Child = denyStack;
+            stack.Children.Add(denyGroup);
+
             // 3. Action buttons (100% pure GUI, zero scripts!)
             var ops = new WrapPanel { Margin = new Thickness(0, 2, 0, 6) };
             var saveAllBtn = MakeButton("保存全部设置", "#1E40AF", "#FFFFFF");
@@ -723,6 +740,7 @@ namespace ClaudeStudio.ControlPlane {
                 return false;
             }
             if (claudeExeBox != null) engine.CustomClaudeExePath = claudeExeBox.Text.Trim();
+            if (defaultDenyCheck != null) engine.EnableDriveRootDefaultDeny = defaultDenyCheck.IsChecked == true;
             if (acctABox != null && langACombo != null && tzACombo != null) {
                 engine.UpdateSpacePreferences(SpaceId.A, acctABox.Text, langACombo.Text, tzACombo.Text);
             }

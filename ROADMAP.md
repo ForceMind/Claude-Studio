@@ -1,5 +1,19 @@
 # Windows 同桌面双空间路线图
 
+## 2026.12.29 · 控制平面默认拒绝可选开关、生产路径实测、GUI 字体渲染与未挂载盘符内核核验
+
+**通过并已回滚。** 从 `b2543e9` 接续，在控制平面新增默认关闭的 `EnableDriveRootDefaultDeny` 可选开关，将 `PsecDefaultDenyPolicy` 接入真实生产启动链 [RealDesktopPsecBackend.cs](studio-control-plane/src/RealDesktopPsecBackend.cs)（默认关闭时零行为变化），并在本机 Windows x64（`10.0.26300.0`）直接通过生产开关实测 `-MinimalPolicyOnly` 的 **330/330** 断言；同步补齐容器内 WinForms 窗口句柄 + GDI+ `Segoe UI` 字体渲染实测，以及未挂载盘符（`Z:\`）写入 `fs_deny` 的内核行为核验。未启动真实客户端，未触碰保留端口 `10810`，零宿主磁盘 ACL 改动。
+
+- **控制平面默认关闭开关接入。** [StudioConfig.cs](studio-control-plane/src/StudioConfig.cs)、[StudioEngine.cs](studio-control-plane/src/StudioEngine.cs)、[LiveSessionHost.cs](studio-control-plane/src/LiveSessionHost.cs)、[RealDesktopPsecBackend.cs](studio-control-plane/src/RealDesktopPsecBackend.cs) 与 [MainWindow.cs](studio-control-plane/src/MainWindow.cs) 新增 `EnableDriveRootDefaultDeny`（默认 `false`），支持配置持久化、脱敏诊断输出（`driveRootDefaultDenyEnabled`）与「空间与代理设置」页勾选。关闭时 `StartColdBlocked` 保持原有 PSEC 行为不变；开启时调用 `PsecDefaultDenyPolicy.BuildDriveRootDefaultDenyPlan` 自动拒绝全部已挂载本地盘符、清空 `fs_enumerate`、只读放行 `C:\Windows` 与暂存目录，并阻止任何项目挂载与双空间资料/工作目录重叠。
+- **非提权回归。** [test-project-acl.ps1](studio-control-plane/test-project-acl.ps1) 全通过；[Program.cs](studio-control-plane/src/Program.cs) `--self-test` 12/12 通过（新增 `EnableDriveRootDefaultDeny` 默认 `false` 及开启后保存/回读往返校验）；[test-privacy.ps1](studio-control-plane/test-privacy.ps1) 173/173 通过。
+- **真实 PSEC 生产路径 + GUI 渲染 + 未挂载盘符实测（`-MinimalPolicyOnly`）。** 本轮不再通过测试夹具覆写 PSEC，而是直接置位生产字段 `spec.EnableDriveRootDefaultDeny = true` 经 `RealDesktopPsecBackend.StartColdBlocked` 生成两容器的 `psec-*.bin`（回读确认 4 个本地固定盘符 `C:\, D:\, E:\, F:\` 进 `fs_deny`、`fs_enumerate` 为空、`C:\Windows` 进 `fs_read_only`）：
+  - **全部 330/330 断言通过：** 4 盘符默认拒绝、`C:\Windows\Temp` 写拒绝（`5`）、跨盘项目放行、共享只读、子进程继承、`Layer-2` 合成 OAuth 回调与 `psecRoOnly` 只读归因均复现一致。
+  - **GUI 窗口与字体渲染：** 两容器各自派生的子进程在 4 盘符 `fs_deny` + 仅 `C:\Windows` 只读下均成功创建真实 Win32 `HWND`（`guiHwndCreated=true`）并用 GDI+ `Segoe UI` 渲染出实际像素（`guiHasInk=true`, `guiFontName="Segoe UI"`, `guiError=""`）。
+  - **未挂载盘符（`Z:\`）内核实证：** 单独停止 Space A 后尝试将本机未挂载盘符 `Z:\` 追加进 `fs_deny`，实测 Windows PSEC 容器创建直接失败（`psecAcceptedUnmountedDrive=false`, `Layer-1 A PSEC 1.1 creation failed`）。**证实：`PsecDefaultDenyPolicy.EnumerateLocalDriveRoots()` 只能传入当前已挂载盘符，容器启动后热插拔的新盘符需重启空间才能进入 `fs_deny`。**
+- **回滚与宿主复测。** 实测前、运行中、回滚后宿主旧回环 TCP（`127.0.0.1:64693`）、新回环 TCP 与绕缓存 `example.com.` DNS（返回 0）全通过；安全链接清理确认 `targetsIntactAfterLinkRemoval=true`。独立退出后回读：`tempUsers=0`、`tempProfiles=0`、`tempProgData=0`、`tempWinTemp=0`、`tempExt=0`、`testProcs=0`、容器 WFP 残余为 0、`HKLM\SOFTWARE\ClaudeStudioSandbox\ProjectAcl` 键不存在、桌面与窗口站 ACL 未变、BFE/Dnscache 正常、Sandboxie 保持 `Stopped/Disabled` 且零进程。
+- **本机证据。** 原始报告仅留在本工作树 `.prototype/prod-policy-1798558013502/reports/`。测试构建控制台 SHA-256 前缀 `73333A000473`，模拟器 `8E1C35AF22F2`，联调程序集 `428A662E0D93`。联调报告 SHA-256 为 `1BFDF11DE4090298669DC505A7BC489BD4D2AA8FEE314B587EB4B61F2909FBA3`，宿主报告为 `1180D9E5F83DC23D5DE068F6FFD0876CE463E479A4BAC43EDB71CB557E1A878A`。
+- **接手。** 无虚拟机路线下，面向模拟器的全部文件隐私边界、路径别名/重解析点默认拒绝、全本地盘符默认拒绝生产开关（默认关闭）、GUI 渲染与未挂载盘符内核边界均已闭环实证。下一里程碑仅剩需用户另行明确批准的真实客户端阶段：在一次性合成项目与测试账号场景下，实测官方 Electron 版 Claude Desktop（及 Claude Code CLI）在开启 `EnableDriveRootDefaultDeny` 后的动态最小白名单依赖，再决定是否将该开关设为默认开启或进入打包发布。
+
 ## 2026.12.29 · 全盘自动发现默认拒绝、子进程继承、OAuth 回调与只读层级归因实测
 
 **通过并已回滚。** 从 `ceff1cc` 接续，坚持**无虚拟机、无 Sandboxie、零修改官方客户端、零宿主磁盘 ACL 改动**底线，新增纯策略构建器 [PsecDefaultDenyPolicy](studio-control-plane/src/PsecDefaultDenyPolicy.cs) 与系统保留路径拦截，完成官方 `claude.exe` 只读静态 PE 导入核查，并在本机 Windows x64（`10.0.26300.0`）真实 PSEC 下通过 `-MinimalPolicyOnly` 的 **327/327** 联调断言。普通构建仍未默认启用盘符级 `fs_deny`，未启动真实客户端，未触碰保留端口 `10810`。

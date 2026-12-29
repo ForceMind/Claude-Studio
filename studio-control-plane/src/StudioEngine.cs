@@ -27,6 +27,7 @@ namespace ClaudeStudio.ControlPlane {
         string upstreamHost = "127.0.0.1";
         int upstreamPort = 0; // Ephemeral synthetic upstream (never touches 10810 by default)
         bool liveForwardUpstream = false;
+        bool enableDriveRootDefaultDeny = false;
         string customClaudeExePath = "";
         bool upstreamHealthy = false;
         UpstreamHealthProbeConfig healthProbeConfig;
@@ -42,6 +43,15 @@ namespace ClaudeStudio.ControlPlane {
         public string ModeLabel { get { return modeLabel; } }
         public LiveSessionMode SessionMode { get { return sessionMode; } }
         public bool LiveForwardUpstream { get { return liveForwardUpstream; } }
+        public bool EnableDriveRootDefaultDeny {
+            get { lock (gate) return enableDriveRootDefaultDeny; }
+            set {
+                lock (gate) enableDriveRootDefaultDeny = value;
+                var realBk = liveBackend as RealDesktopPsecBackend;
+                if (realBk != null) realBk.SetDriveRootDefaultDenyEnabled(value);
+                Notify();
+            }
+        }
         public string CustomClaudeExePath { get { return customClaudeExePath; } set { customClaudeExePath = value ?? ""; } }
 
         public bool LaunchTwinPreviewForSpace(SpaceId id, string projectDir, out string message) {
@@ -295,6 +305,7 @@ namespace ClaudeStudio.ControlPlane {
                     UpstreamPort = (upstreamPort == ReservedHostProxyPort) ? 0 : upstreamPort,
                     LiveForwardUpstream = liveForwardUpstream,
                     StaticTemplateSyncOptIn = staticTemplateOptIn,
+                    EnableDriveRootDefaultDeny = enableDriveRootDefaultDeny,
                     CustomClaudeExePath = customClaudeExePath ?? "",
                     SpaceAAccountName = configs[SpaceId.A].LocalAccountName,
                     SpaceALanguage = configs[SpaceId.A].UiLanguage,
@@ -357,7 +368,10 @@ namespace ClaudeStudio.ControlPlane {
             lock (gate) {
                 customClaudeExePath = cfg.CustomClaudeExePath ?? "";
                 liveForwardUpstream = cfg.LiveForwardUpstream;
+                enableDriveRootDefaultDeny = cfg.EnableDriveRootDefaultDeny;
             }
+            var realBkCfg = liveBackend as RealDesktopPsecBackend;
+            if (realBkCfg != null) realBkCfg.SetDriveRootDefaultDenyEnabled(cfg.EnableDriveRootDefaultDeny);
             UpdateSpacePreferences(SpaceId.A, cfg.SpaceAAccountName, cfg.SpaceALanguage, cfg.SpaceATimezone);
             UpdateSpacePreferences(SpaceId.B, cfg.SpaceBAccountName, cfg.SpaceBLanguage, cfg.SpaceBTimezone);
 
@@ -796,6 +810,7 @@ namespace ClaudeStudio.ControlPlane {
                 { "mode", modeLabel },
                 { "reservedPort10810Touched", false },
                 { "desktopAclModified", false },
+                { "driveRootDefaultDenyEnabled", enableDriveRootDefaultDeny },
                 { "upstreamHealthy", upstreamHealthy },
                 { "upstreamProbeSanitized", new Dictionary<string, object> {
                     { "ok", lastUpstreamProbe != null && lastUpstreamProbe.Ok },

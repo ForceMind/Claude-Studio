@@ -19,6 +19,7 @@ namespace ClaudeStudio.ControlPlane {
         public int UpstreamPort { get; set; }
         public bool LiveForwardUpstream { get; set; }
         public bool StaticTemplateSyncOptIn { get; set; }
+        public bool EnableDriveRootDefaultDeny { get; set; }
         public string CustomClaudeExePath { get; set; }
         public string SpaceAAccountName { get; set; }
         public string SpaceALanguage { get; set; }
@@ -39,6 +40,7 @@ namespace ClaudeStudio.ControlPlane {
             UpstreamPort = 0;
             LiveForwardUpstream = false;
             StaticTemplateSyncOptIn = false;
+            EnableDriveRootDefaultDeny = false;
             CustomClaudeExePath = "";
             SpaceAAccountName = "ClaudeSpaceA";
             SpaceALanguage = "zh-CN";

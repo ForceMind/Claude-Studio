@@ -27,6 +27,7 @@ namespace ClaudeStudio.ControlPlane {
         public IntPtr CopyToken { get; set; }
         public string[] ExtraReadWriteDirs { get; set; }
         public string[] ExtraReadOnlyDirs { get; set; }
+        public bool EnableDriveRootDefaultDeny { get; set; }
     }
 
     // Production-grade Real Desktop 3-Layer PSEC 1.1 + 4 Static BLOCK WFP + Dynamic ProxyOwner + EmbeddedDualProxyRelay backend.
@@ -130,6 +131,14 @@ namespace ClaudeStudio.ControlPlane {
             }
         }
 
+        internal void SetDriveRootDefaultDenyEnabled(bool enabled) {
+            lock (gate) {
+                foreach (var sl in slots.Values) {
+                    if (sl != null && sl.Spec != null) sl.Spec.EnableDriveRootDefaultDeny = enabled;
+                }
+            }
+        }
+
         void OnRelayHaltedSpace(SpaceId id, string reason) {
             if (string.Equals(reason, "revoked", StringComparison.Ordinal) ||
                 string.Equals(reason, "re-arming", StringComparison.Ordinal) ||
@@ -230,17 +239,18 @@ namespace ClaudeStudio.ControlPlane {
                 File.Copy(layer1TemplateExe, l1Exe, true);
                 File.Copy(layer2TemplateExe, l2Exe, true);
 
-                var rwList = new List<string> { scratchDir, userDataDir, cData, c3p, cLoc, cLogs, rClaude, aRoam };
+                var spaceWorkRw = new List<string> { scratchDir, userDataDir, cData, c3p, cLoc, cLogs, rClaude, aRoam };
+                var verifiedExtraRw = new List<string>();
                 if (sp.ExtraReadWriteDirs != null) {
-                    foreach (string dir in sp.ExtraReadWriteDirs) rwList.Add(VerifyPinnedMountDirectory(dir));
+                    foreach (string dir in sp.ExtraReadWriteDirs) verifiedExtraRw.Add(VerifyPinnedMountDirectory(dir));
                 }
-                var roList = new List<string> { sealedDir };
-                if (!string.IsNullOrEmpty(sp.SharedAppReadOnlyDir)) roList.Add(ProjectLeaseManager.CanonicalizeDirectoryPath(sp.SharedAppReadOnlyDir));
+                var spaceSysRo = new List<string> { sealedDir };
+                if (!string.IsNullOrEmpty(sp.SharedAppReadOnlyDir)) spaceSysRo.Add(ProjectLeaseManager.CanonicalizeDirectoryPath(sp.SharedAppReadOnlyDir));
+                var verifiedExtraRo = new List<string>();
                 if (sp.ExtraReadOnlyDirs != null) {
-                    foreach (string dir in sp.ExtraReadOnlyDirs) roList.Add(VerifyPinnedMountDirectory(dir));
+                    foreach (string dir in sp.ExtraReadOnlyDirs) verifiedExtraRo.Add(VerifyPinnedMountDirectory(dir));
                 }
 
-                var enumAncestors = new List<string> { @"C:\", @"C:\ProgramData", @"C:\Users", aHome, Path.Combine(aHome, "AppData"), aLocal, Path.Combine(aLocal, "Temp") };
                 string psecBin = Path.Combine(sealedDir, "psec-" + id + ".bin");
                 string[] denied = null;
                 GetLabDeniedDirectories(ref denied);
@@ -248,6 +258,31 @@ namespace ClaudeStudio.ControlPlane {
                     var verifiedDenied = new string[denied.Length];
                     for (int i = 0; i < denied.Length; i++) verifiedDenied[i] = ProjectLeaseManager.CanonicalizeDirectoryPath(denied[i]);
                     denied = verifiedDenied;
+                }
+
+                List<string> rwList;
+                List<string> roList;
+                List<string> enumAncestors;
+                if (sp.EnableDriveRootDefaultDeny && denied == null) {
+                    var peerSpec = slots[id == SpaceId.A ? SpaceId.B : SpaceId.A].Spec;
+                    var plan = PsecDefaultDenyPolicy.BuildDriveRootDefaultDenyPlan(
+                        null,
+                        Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                        spaceWorkRw.ToArray(),
+                        spaceSysRo.ToArray(),
+                        verifiedExtraRw.ToArray(),
+                        verifiedExtraRo.ToArray(),
+                        new[] { sp.UserHomeDir, sp.WorkRootDir, peerSpec.UserHomeDir, peerSpec.WorkRootDir });
+                    rwList = new List<string>(plan.ReadWriteDirs);
+                    roList = new List<string>(plan.ReadOnlyDirs);
+                    enumAncestors = null;
+                    denied = plan.DenyDirs;
+                } else {
+                    rwList = new List<string>(spaceWorkRw);
+                    rwList.AddRange(verifiedExtraRw);
+                    roList = new List<string>(spaceSysRo);
+                    roList.AddRange(verifiedExtraRo);
+                    enumAncestors = new List<string> { @"C:\", @"C:\ProgramData", @"C:\Users", aHome, Path.Combine(aHome, "AppData"), aLocal, Path.Combine(aLocal, "Temp") };
                 }
                 ApplyLabPsecOverrides(ref roList, ref enumAncestors, ref denied);
                 File.WriteAllBytes(psecBin, PsecFlatBufferBuilder.BuildLoopbackOnlyPsecV1Full(

@@ -367,7 +367,14 @@ namespace ClaudeStudio.ControlPlane {
                     var exportedCfg = engine.ExportUserConfig(false);
                     bool savedOk = StudioConfigStore.Save(exportedCfg, out cfgErr, cfgTempPath);
                     var loadedCfg = StudioConfigStore.Load(cfgTempPath);
-                    checks["sanitizedConfigPersistenceRoundTrip"] = blockedSave10810 && savedOk &&
+                    // Verify EnableDriveRootDefaultDeny defaults to false and round-trips cleanly when opted in.
+                    bool defaultOffDeny = !engine.EnableDriveRootDefaultDeny && !exportedCfg.EnableDriveRootDefaultDeny && !loadedCfg.EnableDriveRootDefaultDeny;
+                    engine.EnableDriveRootDefaultDeny = true;
+                    var optedCfg = engine.ExportUserConfig(false);
+                    string optPath = Path.Combine(tempRoot, "studio-config-opt.json");
+                    bool optSaved = StudioConfigStore.Save(optedCfg, out cfgErr, optPath) && StudioConfigStore.Load(optPath).EnableDriveRootDefaultDeny;
+                    engine.EnableDriveRootDefaultDeny = false;
+                    checks["sanitizedConfigPersistenceRoundTrip"] = blockedSave10810 && savedOk && defaultOffDeny && optSaved &&
                         (loadedCfg.UpstreamPort == upPort) && (loadedCfg.Projects.Count == 1) && !loadedCfg.StaticTemplateSyncOptIn;
 
                     // 8. Phase 10 Pure-C# Official Locator & DPAPI Vault Round-Trip & Account Name Validation

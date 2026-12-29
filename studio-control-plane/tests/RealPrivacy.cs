@@ -93,6 +93,11 @@ public static partial class RealProxyIntegration {
         b.ExtraReadOnlyDirs = minimalPolicy
             ? new[] { lab.Dir("shared"), lab.Dir("psecRoOnly") }
             : new[] { lab.Dir("shared") };
+        if (minimalPolicy) {
+            // Exercise the REAL production EnableDriveRootDefaultDeny path (zero lab PSEC override!).
+            a.EnableDriveRootDefaultDeny = true;
+            b.EnableDriveRootDefaultDeny = true;
+        }
         return RunCore(a, b, binDir, manifestDir, reportDir, false, null, lab);
     }
 
@@ -170,7 +175,9 @@ public static partial class RealProxyIntegration {
                 TlsHost, 443, "/probe/", null, HttpHost, 80, "/probe/", ProbeTimeoutMs, ProbeIntervalMs);
             try {
                 backend = new RealDesktopPsecBackend(a, b, binDir, "127.0.0.1", 0, true, probe, manifestDir);
-                if (lab.DefaultDeny) {
+                if (lab.MinimalPolicy) {
+                    // Production opt-in flag already enabled on specs A & B; no lab PSEC override used!
+                } else if (lab.DefaultDeny) {
                     backend.SetLabDriveRootDefaultDeny(lab.Nonce, DefaultDenyRootsFor(lab),
                         new[] { Environment.GetFolderPath(Environment.SpecialFolder.Windows) });
                 } else {
@@ -193,6 +200,7 @@ public static partial class RealProxyIntegration {
                     Require("file-still-cold-" + id, FailClosed(engine.GetSnapshot(id), SpaceNetworkState.ColdBlocked) &&
                         backend.Relay.GetStats(id).TotalConnections == 0);
                 }
+                if (lab.MinimalPolicy) ProbeUnmountedDriveLetterInFsDeny(a, lab);
             } finally {
                 if (backend != null) Rollback();
             }
@@ -293,6 +301,7 @@ public static partial class RealProxyIntegration {
                     RecordDiagnostic("child-drive-enum-" + dr.Substring(0, 1) + "-" + id, Number(driveEnums, dr) == 5);
                 }
                 RecordDiagnostic("child-rt-junc-blocked-" + id, Number(child, "rtJuncCreateRc") == 5 && !Flag(child, "rtJuncIsReparse"));
+                RecordDiagnostic("child-gui-window-and-font-" + id, Flag(child, "guiWindowAndFontOk"));
 
                 // Verify in-container Layer-2 OAuth callback dispatch also works cleanly under multi-drive fs_deny!
                 int cbPid; string cbNote;
@@ -311,6 +320,49 @@ public static partial class RealProxyIntegration {
                 bool noLink = !cbNote.Contains(lab.Nonce) && !engine.GetAuditLog().Any(row => row.Message.Contains(lab.Nonce));
                 stage["callback-" + id] = new { ack, delivered, cleaned, noLink };
                 RecordDiagnostic("minimal-policy-callback-" + id, delivered && cleaned && noLink);
+            }
+        }
+
+        void ProbeUnmountedDriveLetterInFsDeny(RealDesktopSpaceSpec a, FileLab lab) {
+            Stage = "unmounted-drive-fs-deny-probe";
+            var stage = AddStage(Stage);
+            // Stop Space A cleanly, then probe whether Windows PSEC accepts a currently-unmounted drive letter (e.g. Z:\) in fs_deny.
+            engine.StopSpaceAndRollback(SpaceId.A);
+            if (!engine.IsSpaceStopped(SpaceId.A)) throw new IOException("Space A did not stop before unmounted-drive probe.");
+            string oldManifestA = Path.Combine(manifestDir, "A.json");
+            if (File.Exists(oldManifestA)) File.Delete(oldManifestA);
+            string userDataA = backend.GetUserDataDir(SpaceId.A);
+            foreach (string f in Directory.GetFiles(userDataA, "*.json")) File.Delete(f);
+
+            string unmountedLetter = null;
+            var existing = new System.Collections.Generic.HashSet<string>(
+                RealDesktopPsecBackend.GetLabLocalDriveRoots(), StringComparer.OrdinalIgnoreCase);
+            for (char c = 'Z'; c >= 'M'; c--) {
+                string cand = c + @":\";
+                if (!existing.Contains(cand) && !Directory.Exists(cand)) { unmountedLetter = cand; break; }
+            }
+            stage["unmountedDriveTested"] = unmountedLetter;
+            if (unmountedLetter == null) return;
+
+            var rootsWithUnmounted = new System.Collections.Generic.List<string>(RealDesktopPsecBackend.GetLabLocalDriveRoots());
+            rootsWithUnmounted.Add(unmountedLetter);
+            backend.SetLabDriveRootDefaultDeny(lab.Nonce, rootsWithUnmounted.ToArray(),
+                new[] { Environment.GetFolderPath(Environment.SpecialFolder.Windows) }, true);
+            try {
+                var snap = engine.StartSpace(SpaceId.A);
+                var restarted = Twin.WaitReady(backend.GetUserDataDir(SpaceId.A), snap.ProxyPort);
+                twins[SpaceId.A] = restarted;
+                byte[] psecBytes = File.ReadAllBytes(Path.Combine(a.WorkRootDir, "sealed", "psec-A.bin"));
+                var denyReadback = ReadPsecPaths(psecBytes, 6);
+                bool accepted = FailClosed(snap, SpaceNetworkState.ColdBlocked) &&
+                    denyReadback.Contains(unmountedLetter, StringComparer.OrdinalIgnoreCase);
+                stage["psecAcceptedUnmountedDrive"] = accepted;
+                stage["denyCount"] = denyReadback.Length;
+                RecordDiagnostic("unmounted-drive-probe-observed", true);
+            } catch (Exception ex) {
+                stage["psecAcceptedUnmountedDrive"] = false;
+                stage["psecError"] = ex.GetType().Name + ": " + ex.Message;
+                RecordDiagnostic("unmounted-drive-probe-observed", true);
             }
         }
 

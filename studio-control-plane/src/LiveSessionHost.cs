@@ -188,9 +188,9 @@ namespace ClaudeStudio.ControlPlane {
 
                 string workSub = isEphemeral ? ("AppData\\Local\\Temp\\ClaudeStudioRun-" + runId) : "AppData\\Local\\ClaudeStudioSpace";
                 var specA = BuildSpaceSpec(SpaceId.A, acctHandles[SpaceId.A], hostSid, stagedExe, stageDir, workSub,
-                    cfg.SpaceALanguage, cfg.SpaceAChildLang, cfg.SpaceATimezone);
+                    cfg.SpaceALanguage, cfg.SpaceAChildLang, cfg.SpaceATimezone, cfg.EnableDriveRootDefaultDeny);
                 var specB = BuildSpaceSpec(SpaceId.B, acctHandles[SpaceId.B], hostSid, stagedExe, stageDir, workSub,
-                    cfg.SpaceBLanguage, cfg.SpaceBChildLang, cfg.SpaceBTimezone);
+                    cfg.SpaceBLanguage, cfg.SpaceBChildLang, cfg.SpaceBTimezone, cfg.EnableDriveRootDefaultDeny);
 
                 report("正在启动纯 C# 双入口内嵌代理与 PSEC 1.1 引擎...");
                 bk = new RealDesktopPsecBackend(specA, specB, binDir, upHost, upPort, !liveForward);
@@ -212,7 +212,7 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         static RealDesktopSpaceSpec BuildSpaceSpec(SpaceId id, AccountHandle h, string hostSid, string stagedExe, string stageDir,
-            string workSub, string uiLang, string childLang, string tz) {
+            string workSub, string uiLang, string childLang, string tz, bool enableDriveRootDefaultDeny) {
             string home = SpaceAccountProvisioner.ProfileDirectory(h.OrigToken);
             return new RealDesktopSpaceSpec {
                 Space = id,
@@ -227,6 +227,7 @@ namespace ClaudeStudio.ControlPlane {
                 EnvLang = string.IsNullOrWhiteSpace(childLang) ? (id == SpaceId.A ? "zh_CN.UTF-8" : "en_US.UTF-8") : childLang,
                 EnvTimezone = string.IsNullOrWhiteSpace(tz) ? (id == SpaceId.A ? "Asia/Shanghai" : "America/Los_Angeles") : tz,
                 AppendElectronAppContainerFlags = true,
+                EnableDriveRootDefaultDeny = enableDriveRootDefaultDeny,
                 OrigToken = h.OrigToken,
                 CopyToken = h.CopyToken
             };

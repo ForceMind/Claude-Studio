@@ -28,7 +28,7 @@ namespace ClaudeStudio.ControlPlane {
             labDeniedDirectories = paths;
         }
 
-        public void SetLabDriveRootDefaultDeny(string nonce, string[] denyRoots, string[] extraReadOnly) {
+        public void SetLabDriveRootDefaultDeny(string nonce, string[] denyRoots, string[] extraReadOnly, bool allowUnmountedProbe = false) {
             if (labManifestDirectory == null || !System.Text.RegularExpressions.Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z"))
                 throw new ArgumentException("Bad default-deny lab nonce.");
             string[] roots = (denyRoots != null && denyRoots.Length > 0)
@@ -36,8 +36,9 @@ namespace ClaudeStudio.ControlPlane {
                 : PsecDefaultDenyPolicy.EnumerateLocalDriveRoots();
             if (roots.Length == 0) throw new ArgumentException("Expected drive roots to deny.");
             foreach (string root in roots) {
-                if (string.IsNullOrEmpty(root) || !System.Text.RegularExpressions.Regex.IsMatch(root, @"\A[A-Za-z]:\\\z") || !Directory.Exists(root))
-                    throw new InvalidDataException("Expected an existing local drive root: " + root);
+                if (string.IsNullOrEmpty(root) || !System.Text.RegularExpressions.Regex.IsMatch(root, @"\A[A-Za-z]:\\\z") ||
+                    (!allowUnmountedProbe && !Directory.Exists(root)))
+                    throw new InvalidDataException("Expected a local drive root: " + root);
             }
             if (extraReadOnly != null) {
                 foreach (string ro in extraReadOnly) ProjectLeaseManager.CanonicalizeDirectoryPath(ro);

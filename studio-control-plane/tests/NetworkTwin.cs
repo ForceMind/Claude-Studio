@@ -776,6 +776,43 @@ static class NetworkTwin {
         if (jRc != 0 && !isRp && Directory.Exists(rtJunc)) Directory.Delete(rtJunc, false);
         r["rtJuncCreateRc"] = jRc;
         r["rtJuncIsReparse"] = isRp;
+
+        // Verify real WinForms HWND creation + GDI+ Segoe UI font rendering inside PSEC under drive-root fs_deny!
+        bool guiOk = false, hwndCreated = false, hasInk = false;
+        string guiErr = "", resolvedFont = "";
+        try {
+            using (var form = new System.Windows.Forms.Form {
+                Text = "SyntheticGuiProbe-" + actor, Width = 320, Height = 180,
+                ShowInTaskbar = false, StartPosition = System.Windows.Forms.FormStartPosition.Manual,
+                Left = -20000, Top = -20000
+            })
+            using (var font = new System.Drawing.Font("Segoe UI", 10f))
+            using (var bmp = new System.Drawing.Bitmap(200, 48))
+            using (var g = System.Drawing.Graphics.FromImage(bmp)) {
+                form.Controls.Add(new System.Windows.Forms.Label { Text = "Space " + actor, Font = font, AutoSize = true });
+                IntPtr hwnd = form.Handle;
+                form.PerformLayout();
+                hwndCreated = hwnd != IntPtr.Zero && form.IsHandleCreated;
+                resolvedFont = font.Name;
+                g.Clear(System.Drawing.Color.White);
+                g.DrawString("Space " + actor + " Font Check", font, System.Drawing.Brushes.Black, 4f, 4f);
+                for (int y = 0; y < bmp.Height && !hasInk; y += 2) {
+                    for (int x = 0; x < bmp.Width; x += 2) {
+                        var px = bmp.GetPixel(x, y);
+                        if (px.R < 200 || px.G < 200 || px.B < 200) { hasInk = true; break; }
+                    }
+                }
+                guiOk = hwndCreated && hasInk && !string.IsNullOrEmpty(resolvedFont);
+            }
+        } catch (Exception ex) {
+            guiErr = Describe(ex);
+        }
+        r["guiWindowAndFontOk"] = guiOk;
+        r["guiHwndCreated"] = hwndCreated;
+        r["guiHasInk"] = hasInk;
+        r["guiFontName"] = resolvedFont;
+        r["guiError"] = guiErr;
+
         WriteReceipt(outFile, r);
         return 0;
     }
