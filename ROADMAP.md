@@ -7,7 +7,7 @@
 - 类型检查通过。首次并行构建期间便携模拟更新锁测试出现访问拒绝，构建后单独复测 6/6 通过，原断言全量复测 126 通过、1 跳过。
 - 本机安装版由 0.11.0 原位升级至 0.12.0，安装返回 0，程序、ASAR、安装标记与候选一致，卸载项版本已核对。原资料选择和资料树内容摘要未变。未启动真实站点，未核实服务端会话有效性。
 - [v0.12.0](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.12.0) 对应源码 `a936377`。[Windows CI](https://github.com/ForceMind/Claude-Studio/actions/runs/50226710491) 通过。安装版、便携版及 [SHA-256 清单](https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.0/SHA256SUMS.txt) 均已核对 GitHub 返回的摘要、大小和下载可用性。
-- [生产更新分支](https://github.com/ForceMind/Claude-Studio/tree/windows-updates) 的 `86d701c` 同步两份 Ed25519 清单，序号 2，**须在 2027-06-18 00:00 UTC 前用更高序号更新或续签**。同一序号不得改写。旧版需手动升级一次。
+- [生产更新分支](https://github.com/ForceMind/Claude-Studio/tree/windows-updates) 的 [f1bb57e](https://github.com/ForceMind/Claude-Studio/commit/f1bb57e6f5d0b222449545b48da643eeda5a604a) 将安装版与便携版 Ed25519 清单一次性续签至北京时间 2035 年 12 月 31 日结束（2035-12-31 16:00 UTC 到期）。两版序号均由 2 升至 3，版本、地址、大小和 SHA-256 保持不变。已从两个正式 URL 回读验签，0.12.0 更新模块在合成资料中保存序号 3，未触发重装。保留过期、错版、篡改和回退拒绝。未设置自动续签任务。后续发布须递增序号，下一次至少为 4。0.11.0 及更早版本仍须手动升级一次。
 
 ## Windows 双版自动更新（项目自签）
 
