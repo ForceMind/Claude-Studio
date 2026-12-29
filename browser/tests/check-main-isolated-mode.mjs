@@ -54,7 +54,7 @@ const proxy = http.createServer((req, res) => {
       navigatedReq = true;
       resolveNav();
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end('<!doctype html><title>Formal Shell Isolated Mode</title><h1>OK</h1><script>window.open("/popup", "_blank");</script>');
+      res.end('<!doctype html><title>Formal Shell Isolated Mode</title><h1>OK</h1><script>window.open("/popup", "_blank", "width=420,height=520");</script>');
       return;
     }
     if (phase === 'restart' && !restartReq) {

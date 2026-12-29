@@ -135,35 +135,67 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
   const store = recoveryStore(root, owner, tab, vault);
   let previous: RecordData | undefined, last = '', href = '', generation = 0;
   let running: Promise<void> | undefined;
-  let warned = false, stopped = false, ready = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let warned = false, stopped = false, ready = false, active = true, disabled = false;
   let retryUntil = 0;
   const warn = () => { if (!warned) warning(); warned = true; };
+  function stopTimer() {
+    if (!timer) return;
+    clearInterval(timer);
+    timer = undefined;
+  }
+  function startTimer() {
+    if (stopped || disabled || !active || timer) return;
+    timer = setInterval(() => { void tick(); }, 1200);
+    timer.unref();
+  }
   async function sample() {
-    if (!ready || stopped || contents.isDestroyed()) return;
+    if (!ready || stopped || disabled || contents.isDestroyed()) return;
     const url = contents.getURL();
     const page = recoveryPage(url);
     if (!page) return;
     const rev = generation;
     if (url !== href) {
-      previous = store.read(page);
+      try {
+        previous = store.read(page);
+      } catch {
+        previous = undefined;
+        last = '';
+        href = url;
+        warn();
+        if (!vault.isEncryptionAvailable()) {
+          disabled = true;
+          stopTimer();
+        }
+        return;
+      }
       last = previous ? JSON.stringify(previous) : '';
       retryUntil = Date.now() + 15000;
       href = url;
     }
     const code = '(' + pageSnapshot.toString() + ')(' + JSON.stringify(url) + ',' + JSON.stringify(previous) + ')';
     const result = await contents.executeJavaScriptInIsolatedWorld(1002, [{ code }]);
-    if (stopped || rev !== generation || contents.isDestroyed() || contents.getURL() !== url || !result) return;
+    if (stopped || disabled || rev !== generation || contents.isDestroyed() || contents.getURL() !== url || !result) return;
     const data = { page, text: result.text, scroll: result.scroll };
     if (!valid(data)) return;
     // Scroll may need to wait for older messages. Never insert the same text a second time.
     previous = result.waiting && Date.now() < retryUntil ? { ...data, text: '' } : undefined;
     const encoded = JSON.stringify(data);
     if (last !== encoded) {
-      store.write(data);
-      last = encoded;
+      try {
+        store.write(data);
+        last = encoded;
+      } catch {
+        warn();
+        if (!vault.isEncryptionAvailable()) {
+          disabled = true;
+          stopTimer();
+        }
+      }
     }
   }
   function tick(): Promise<void> {
+    if (stopped || disabled) return Promise.resolve();
     if (!running) {
       const rev = generation;
       running = sample().catch(() => {
@@ -172,15 +204,24 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
     }
     return running;
   }
-  const timer = setInterval(() => { void tick(); }, 1200);
-  timer.unref();
+  async function flush(): Promise<void> {
+    if (stopped || disabled) return;
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        (async () => { if (running) await running; await tick(); })(),
+        new Promise<void>(resolve => { expiry = setTimeout(resolve, 1100); })
+      ]);
+    } finally { clearTimeout(expiry); }
+  }
+  startTimer();
   function reset() { generation++; href = ''; previous = undefined; ready = false; }
-  function dispose() { stopped = true; clearInterval(timer); reset(); }
+  function dispose() { stopped = true; stopTimer(); reset(); }
   contents.once('destroyed', dispose);
   contents.on('did-start-navigation', event => {
     if (event.isMainFrame && !event.isSameDocument) reset();
   });
-  contents.on('dom-ready', () => { ready = true; void tick(); });
+  contents.on('dom-ready', () => { ready = true; if (active) void tick(); });
   contents.on('did-navigate-in-page', (_event, url, main) => {
     if (!main) return;
     const old = recoveryPage(href);
@@ -195,15 +236,17 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
   });
   return {
     dispose,
-    async flush() {
-      if (stopped) return;
-      let expiry: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          (async () => { if (running) await running; await tick(); })(),
-          new Promise<void>(resolve => { expiry = setTimeout(resolve, 1100); })
-        ]);
-      } finally { clearTimeout(expiry); }
+    flush,
+    setActive(next: boolean) {
+      if (stopped || disabled || active === next) return;
+      active = next;
+      if (active) {
+        startTimer();
+        void tick();
+      } else {
+        stopTimer();
+        void flush();
+      }
     }
   };
 }

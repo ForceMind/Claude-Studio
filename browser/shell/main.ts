@@ -13,7 +13,7 @@ import { detectWindowsProxyPort } from './proxy-detection';
 import { AccountNetwork, securePreferences } from './network';
 import { address, compareRenderers, effectiveProxyPort, environmentWidth, home, linkedTabMode, maxTabs, profileName, restorableURL, sameAccountEnvironment, webURL } from './model';
 import { configuredPageEnvironment, decodePageEnvironment } from './environment';
-import { isClaudeSite, mailboxSpaceKey, restorableHandoffURL, transferableClaudeURL } from './mailbox-route';
+import { isClaudeSite, isMailboxSpace, mailboxSpaceKey, restorableHandoffURL, transferableClaudeURL } from './mailbox-route';
 import type { Account, Command, Destination, ExitState, Mailbox, Page, PageCheck, Profile, Saved, Settings, SettingsPanelKind, ShellState, Tab } from './model';
 import { initialWorkspace, insertLinkedTab, loadState, makeTab, saveState, saveTabSelection } from './state';
 import { cacheablePageURL, ClosedPages } from './closed-pages';
@@ -178,7 +178,8 @@ function activeEnvironment(): ShellState['environment'] {
     const effectivePort = effectiveProxyPort(activeTab.mailboxId ? undefined : settings.profiles[account], settings.port);
     const status: ShellState['status'] = !effectivePort ? 'unset' :
       !activeTab.mailboxId && locales.get(account)?.starting ? 'connecting' :
-      snap?.status === 'running' ? 'online' : snap?.status === 'starting' ? 'connecting' : 'offline';
+      snap?.status === 'running' ? (snap.proxyOnline === false ? 'offline' : 'online') :
+      snap?.status === 'starting' ? 'connecting' : 'offline';
     return {
       configured: configuredPageEnvironment(
         appliedProfile(settings.profiles[account]), app.getPreferredSystemLanguages(), Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -228,7 +229,8 @@ function snapshot(): ShellState {
     const effectivePort = effectiveProxyPort(activeTab?.mailboxId ? undefined : settings.profiles[account], settings.port);
     const status: ShellState['status'] = !effectivePort ? 'unset' :
       !activeTab?.mailboxId && locales.get(account)?.starting ? 'connecting' :
-      activeSnap?.status === 'running' ? 'online' : activeSnap?.status === 'starting' ? 'connecting' : 'offline';
+      activeSnap?.status === 'running' ? (activeSnap.proxyOnline === false ? 'offline' : 'online') :
+      activeSnap?.status === 'starting' ? 'connecting' : 'offline';
     return {
       account, active: space.active, canRestore: space.closed.length > 0,
       tabs: space.tabs.map(tab => {
@@ -243,7 +245,7 @@ function snapshot(): ShellState {
           loading: remote?.loading ?? (snap?.status === 'starting' || (!tab.mailboxId && !!locales.get(account)?.starting && tab.id === space.active)),
           back: remote?.back ?? false,
           forward: remote?.forward ?? false,
-          error: failures.get(tab.id) ?? crashError
+          error: failures.get(tab.id) ?? remote?.error ?? crashError
         };
       }),
       settings, status,
@@ -251,12 +253,14 @@ function snapshot(): ShellState {
       fullscreen: win?.isFullScreen() ?? false, notice
     };
   }
+  const activeTab = space.tabs.find(tab => tab.id === space.active);
+  const sharedPort = effectiveProxyPort(activeTab?.mailboxId ? undefined : settings.profiles[account], settings.port);
   return {
     account, active: space.active, canRestore: space.closed.length > 0,
     tabs: space.tabs.map(tab => ({
       ...tab, ...live.get(tab.id)?.page, url: live.get(tab.id)?.page.url ?? tab.url, error: failures.get(tab.id) ?? live.get(tab.id)?.page.error
     })),
-    settings, status: network.status(pageSpace(account, space.tabs.find(tab => tab.id === space.active)?.mailboxId), settings.port),
+    settings, status: network.status(pageSpace(account, activeTab?.mailboxId), sharedPort),
     panel, mailPicker, claudeLink: claudeLink && { id: claudeLink.id, source: claudeLink.source }, environment: activeEnvironment(),
     fullscreen: win?.isFullScreen() ?? false, notice
   };
@@ -287,6 +291,7 @@ function layout(): void {
     if (entry.visible !== nextVisible) {
       entry.visible = nextVisible;
       entry.view.setVisible(nextVisible);
+      entry.recovery?.setActive(nextVisible);
     }
     if (id === workspace().active) {
       const pageWidth = Math.max(width - (environmentVisible() ? environmentWidth : 0), 1);
@@ -445,6 +450,12 @@ function prepareUpdateExit(): Promise<void> {
     flushState();
     await Promise.all([...live.values()].map(entry => entry.recovery?.flush()));
     await network.flushStorage();
+    if (instances) {
+      await Promise.race([
+        instances.stopAll().catch(() => {}),
+        new Promise<void>(resolve => setTimeout(resolve, 4000))
+      ]);
+    }
     if (closing) throw new Error('应用窗口已经开始关闭。');
   });
 }
@@ -1456,15 +1467,18 @@ async function dispatch(command: Command): Promise<void> {
         if (port && locales.get(account)?.exit.state !== 'checking') matchLocale(account, port, tab.id);
       } else if (instances) {
         const snap = instances.has(account) ? instances.snapshot(account) : undefined;
-        if (snap?.status === 'running' && instanceExits.get(account)?.state !== 'checking') {
+        if (snap?.status === 'running' && snap.proxyOnline !== false && instanceExits.get(account)?.state !== 'checking') {
           const targetAccount = account;
-          instanceExits.set(targetAccount, { state: 'checking' });
+          const pendingExit: ExitState = { state: 'checking' };
+          instanceExits.set(targetAccount, pendingExit);
           void instances.checkExit(targetAccount).then(
             address => {
+              if (instanceExits.get(targetAccount) !== pendingExit) return;
               instanceExits.set(targetAccount, { state: 'checked', address, checkedAt: Date.now() });
               if (account === targetAccount && environmentVisible()) publish();
             },
             () => {
+              if (instanceExits.get(targetAccount) !== pendingExit) return;
               instanceExits.set(targetAccount, { state: 'failed', checkedAt: Date.now() });
               if (account === targetAccount && environmentVisible()) publish();
             }
@@ -1866,6 +1880,78 @@ async function start(): Promise<void> {
           work.tabs.some(item => item.id === tabId && item.mailboxId === mailboxId));
         if (!ownerEntry) return;
         offerClaudeLink(ownerEntry[0], tabId, mailboxId, url);
+      },
+      onOpenLink: ({ spaceKey, tabId, newTabId, url, foreground }) => {
+        void serialize(() => {
+          if (closing) return;
+          let owner: Account | undefined;
+          let mailboxId: string | undefined;
+          for (const [id, work] of Object.entries(saved.workspaces)) {
+            const found = work.tabs.find(item => item.id === tabId && pageSpace(id, item.mailboxId) === spaceKey);
+            if (found) {
+              owner = id;
+              mailboxId = found.mailboxId;
+              break;
+            }
+          }
+          if (!owner && !isMailboxSpace(spaceKey) && Object.hasOwn(settings.profiles, spaceKey)) {
+            owner = spaceKey;
+          }
+          if (!owner || resettingAccount === owner || !Object.hasOwn(settings.profiles, owner)) {
+            if (newTabId && instances?.has(spaceKey)) instances.closeTab(spaceKey, newTabId);
+            return;
+          }
+          if (!newTabId) {
+            addTab(owner, url, { destination: mailboxId ? 'mail' : undefined, activate: foreground && owner === account, mailboxId });
+            return;
+          }
+          const work = workspace(owner);
+          if (work.tabs.length >= maxTabs) {
+            if (instances?.has(spaceKey)) instances.closeTab(spaceKey, newTabId);
+            if (owner === account) notify('标签页已达上限，请先关闭不需要的标签。');
+            return;
+          }
+          const tab = makeTab(restorableURL(url) ?? (mailboxId ? settings.mailboxes[mailboxId]?.url ?? home : home), mailboxId ? 'mail' : undefined);
+          tab.id = newTabId;
+          tab.mailboxId = mailboxId;
+          insertLinkedTab(work, tab, tabId);
+          if (foreground && owner === account && !hasSettingsDraft()) {
+            work.active = tab.id;
+          }
+          persist();
+          if (owner === account && foreground && !pageOverlay()) {
+            showTab(owner, tab, undefined, false);
+          } else {
+            publish();
+          }
+        }).catch(error => {
+          if (newTabId && instances?.has(spaceKey)) instances.closeTab(spaceKey, newTabId);
+          notify(error instanceof Error ? error.message : '无法打开新标签。');
+        });
+      },
+      onTabClosed: ({ spaceKey, tabId }) => {
+        void serialize(() => {
+          if (closing) return;
+          for (const [owner, work] of Object.entries(saved.workspaces)) {
+            const index = work.tabs.findIndex(item => item.id === tabId && pageSpace(owner, item.mailboxId) === spaceKey);
+            if (index < 0) continue;
+            if (work.tabs.length <= 1) return;
+            const wasActive = work.active === tabId;
+            work.tabs.splice(index, 1);
+            if (wasActive) work.active = work.tabs[Math.min(index, work.tabs.length - 1)].id;
+            persist();
+            if (owner === account && wasActive && !pageOverlay()) {
+              showTab(owner, selected(), undefined, false);
+            } else {
+              publish();
+            }
+            return;
+          }
+        }).catch(() => {});
+      },
+      onNotice: (spaceKey, message) => {
+        const activeTab = selected();
+        if (pageSpace(account, activeTab.mailboxId) === spaceKey) notify(message);
       },
       onNavigate: ({ spaceKey, tabId, url, sameDocument }) => {
         for (const [owner, work] of Object.entries(saved.workspaces)) {

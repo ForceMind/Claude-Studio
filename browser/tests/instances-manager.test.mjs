@@ -341,3 +341,77 @@ test('独立实例只为开启恢复的账号提供恢复根目录，邮箱和�
   assert.deepEqual(warnings, ['A']);
   await manager.shutdownAll();
 });
+
+test('InstanceManager 透传代理在线状态、新标签链接、提示消息、页面错误并支持 stopAll 恢复', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cb-proxy-link-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { spawnWorker, children } = makeFakeSpawner();
+  const profile = { name: '账号', language: 'en-US', zone: 'UTC', mail: '' };
+  const openedLinks = [];
+  const closedTabs = [];
+  const notices = [];
+  const manager = new InstanceManager({
+    dataRoot: root,
+    proxyPort: 7890,
+    migrateLegacy: false,
+    accounts: [{ accountId: 'A', profile, initialUrl: 'https://site.test/a' }],
+    spawnWorker,
+    onOpenLink: event => openedLinks.push(event),
+    onTabClosed: event => closedTabs.push(event),
+    onNotice: (spaceKey, message) => notices.push({ spaceKey, message })
+  });
+
+  await manager.activate('A');
+  const childA = children[0].child;
+
+  // Propagate proxyOnline false -> true and tab error via state message.
+  childA.emit('message', {
+    type: 'state',
+    activeTabId: 'tab-1',
+    tabs: [{ id: 'tab-1', url: 'https://site.test/a', title: 'Error', error: '网页加载失败（ERR_PROXY_CONNECTION_FAILED）。', rendererPid: 42000 }],
+    proxyOnline: false,
+    url: 'https://site.test/a',
+    title: 'Error',
+    rendererPid: 42000,
+    visible: true,
+    bounds: null
+  });
+  assert.equal(manager.snapshot('A').proxyOnline, false);
+  assert.equal(manager.snapshot('A').tabs[0].error, '网页加载失败（ERR_PROXY_CONNECTION_FAILED）。');
+
+  childA.emit('message', {
+    type: 'state',
+    activeTabId: 'tab-1',
+    tabs: [{ id: 'tab-1', url: 'https://site.test/a', title: 'OK', rendererPid: 42000 }],
+    proxyOnline: true,
+    url: 'https://site.test/a',
+    title: 'OK',
+    rendererPid: 42000,
+    visible: true,
+    bounds: null
+  });
+  assert.equal(manager.snapshot('A').proxyOnline, true);
+  assert.equal(manager.snapshot('A').tabs[0].error, undefined);
+
+  // Forward open-link, tab-closed and notice events.
+  childA.emit('message', {
+    type: 'open-link', spaceKey: 'A', tabId: 'tab-1', url: 'https://docs.anthropic.com/', foreground: false
+  });
+  childA.emit('message', {
+    type: 'tab-closed', spaceKey: 'A', tabId: 'tab-2'
+  });
+  childA.emit('message', {
+    type: 'notice', spaceKey: 'A', message: '已拦截这个链接使用的协议。'
+  });
+  assert.deepEqual(openedLinks, [{ spaceKey: 'A', tabId: 'tab-1', url: 'https://docs.anthropic.com/', foreground: false }]);
+  assert.deepEqual(closedTabs, [{ spaceKey: 'A', tabId: 'tab-2' }]);
+  assert.deepEqual(notices, [{ spaceKey: 'A', message: '已拦截这个链接使用的协议。' }]);
+
+  // stopAll stops all workers cleanly without permanently locking out subsequent ensureRunning.
+  await manager.stopAll();
+  assert.equal(manager.snapshot('A').status, 'stopped');
+  assert.equal(manager.snapshot('A').proxyOnline, undefined);
+  const resumed = await manager.activate('A');
+  assert.equal(resumed.status, 'running');
+  await manager.shutdownAll();
+});

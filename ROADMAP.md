@@ -1,5 +1,17 @@
 # Windows 同桌面双空间路线图
 
+## Windows 0.12.2 P0/P1 稳定性与独立实例体验补齐
+
+- 以 `f5172f5`（0.12.2 候选）为基线，完成全量源码审计确认的 P0 与 P1 缺陷修复，未触碰本机安装、正式发布或真实账号资料。
+- P0 自动更新退出交接：`InstanceManager` 新增可恢复的 `stopAll()`，`main.ts` 的 `prepareUpdateExit()` 在向原生安装助手发送 `COMMIT` 前先优雅停止全部独立实例进程，确保各账号加密草稿、Cookie 刷盘并释放 `ClaudeBrowser.exe` 句柄；若安装交接提前失败，宿主仍可按需重启实例。
+- P1 独立实例代理状态、链接新标签与页面能力对齐：
+  - `worker-main.ts` 接入 `AccountNetwork(() => publishState())` 并向主壳透传 `proxyOnline`，主壳 `activeEnvironment()` 和 `snapshot()` 真实反映代理掉线与恢复；同时修复共享进程兼容模式 `snapshot().status` 未按账号 `proxyPort` 判定的问题。
+  - `worker-main.ts` 补齐右键菜单（新标签打开、剪贴板、前进/后退/刷新）、非 HTTP(S) 协议拦截（`will-navigate`/`will-redirect`）、主框架加载失败与渲染进程崩溃错误回传，以及弹窗 `Ctrl+W` 与账号标题前缀。
+  - `worker-main.ts` 按 `linkedTabMode(disposition)` 区分新标签与独立弹窗，新标签直接在 worker 内接管 Chromium 原生 `guest` `WebContents`（保留 `window.opener` 与 `window.close()` 联动关标签）并同步主壳标签栏。
+  - 修复 `instanceExits` 在途异步回调覆盖旧状态竞态，并为 worker 出口探测增加 `AbortController` 取消机制。
+- P1 草稿恢复轮询与错误退避：`session-recovery.ts` 修复密文损坏或本机加密不可用时的 1.2 秒无限重试，并新增 `setActive(boolean)`，在独立实例与共享模式下均暂停后台隐藏标签轮询并在切走时刷盘一次。
+- 本机验证：`npm.cmd run typecheck` 通过；`npm.cmd test` 141 通过、1 跳过、0 失败（新增实例协议/状态透传及草稿退避/休眠回归用例）；`check-main-isolated-mode.mjs` 在官方 Electron 45.4.1（首请求 534.9ms）与预编译实验内核 45.4.1（首请求 778ms）均通过重启恢复验证；`check-dual-account-fingerprints.mjs` 通过（`allDistinctAndStable: true`）。
+
 ## Windows 便携版短路径升级
 
 - 以 `c60a91e` 为基线。先在同一固定盘只改变解包目录的 8.3 拼写，检查原生交接是否在 READY 前拒绝。随后按证据修复并在托管 Windows 上回归，保留签名、进程、路径、回滚和合成资料断言。禁止触碰实际账号、本机安装和发布源。

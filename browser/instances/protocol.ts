@@ -28,6 +28,7 @@ export type TabSummary = {
   loading?: boolean;
   back?: boolean;
   forward?: boolean;
+  error?: string;
   rendererPid: number | null;
 };
 
@@ -40,6 +41,7 @@ export type InstanceSnapshot = {
   activeTabId: string | null;
   tabs: TabSummary[];
   clientHintsScope?: 'native' | 'page';
+  proxyOnline?: boolean;
   url: string;
   title: string;
   visible: boolean;
@@ -93,6 +95,7 @@ export type WorkerToHostMessage =
       activeTabId: string;
       tabs: TabSummary[];
       clientHintsScope: 'native' | 'page';
+      proxyOnline?: boolean;
       url: string;
       title: string;
       visible: boolean;
@@ -102,6 +105,7 @@ export type WorkerToHostMessage =
       type: 'state';
       activeTabId: string | null;
       tabs: TabSummary[];
+      proxyOnline?: boolean;
       url: string;
       title: string;
       rendererPid: number | null;
@@ -109,6 +113,9 @@ export type WorkerToHostMessage =
       bounds: Rect | null;
     }
   | { type: 'claude-link'; spaceKey: Account; tabId: string; url: string }
+  | { type: 'open-link'; spaceKey: Account; tabId: string; newTabId?: string; url: string; foreground: boolean }
+  | { type: 'tab-closed'; spaceKey: Account; tabId: string }
+  | { type: 'notice'; spaceKey: Account; message: string }
   | { type: 'navigated'; spaceKey: Account; tabId: string; url: string; sameDocument: boolean }
   | { type: 'recovery-warning' }
   | { type: 'shortcut'; action: ShortcutAction }

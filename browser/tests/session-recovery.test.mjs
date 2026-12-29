@@ -171,3 +171,50 @@ test('旧配置缺省不开启，异常开关和时区拒绝；支持两种匿�
   assert.equal(parseRegion({ ip, location: { country_code: 'SG', timezone: 'Asia/Singapore' } }).language, 'en-SG');
   assert.throws(() => parseRegion({ ip, country: 'France', timezone: 'Fake/Zone' }));
 });
+
+test('损坏恢复文件与加密不可用不再死循环重试，非活动标签暂停轮询并在切走时刷盘', async t => {
+  const { root, open, store, vault } = fixture(t);
+  store().write({ page, text: draft, scroll: 10 });
+  const files = readdirSync(root, { recursive: true }).filter(f => f.endsWith('.bin'));
+  assert.equal(files.length, 1);
+  // Corrupt the ciphertext file and verify read() fails only once for the same URL.
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(path.join(root, files[0]), Buffer.from('corrupt-bytes'));
+  let decryptCalls = 0;
+  const origDecrypt = vault.decryptString.bind(vault);
+  vault.decryptString = buf => { decryptCalls++; return origDecrypt(buf); };
+
+  const corruptTab = open();
+  await corruptTab.load();
+  assert.equal(corruptTab.warnings(), 1);
+  assert.equal(decryptCalls, 1);
+  // Subsequent flush on the same URL must not keep retrying decrypting the corrupt file.
+  await corruptTab.flush();
+  assert.equal(decryptCalls, 1);
+  corruptTab.dispose();
+
+  // Verify setActive(false) flushes once and pauses background polling; setActive(true) resumes.
+  vault.decryptString = origDecrypt;
+  store('B').clear();
+  const activeTab = open('B');
+  let evalCount = 0;
+  const origExec = activeTab.contents.executeJavaScriptInIsolatedWorld.bind(activeTab.contents);
+  activeTab.contents.executeJavaScriptInIsolatedWorld = async (world, args) => {
+    evalCount++;
+    return origExec(world, args);
+  };
+  activeTab.editor.innerText = '切走前草稿';
+  await activeTab.load();
+  const countAfterLoad = evalCount;
+  activeTab.editor.innerText = '切走时最终草稿';
+  activeTab.setActive(false);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(store('B').read(page)?.text, '切走时最终草稿', 'setActive(false) flushes latest draft');
+  const countAfterDeactivate = evalCount;
+  assert.ok(countAfterDeactivate >= countAfterLoad);
+  // Reactivating triggers a fresh sample.
+  activeTab.setActive(true);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.ok(evalCount > countAfterDeactivate, 'setActive(true) resumes sampling');
+  activeTab.dispose();
+});

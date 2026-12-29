@@ -1,12 +1,12 @@
-import { X509Certificate } from 'node:crypto';
+import { randomUUID, X509Certificate } from 'node:crypto';
 import { readFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { trackRecovery } from '../shell/session-recovery.ts';
-import { app, BrowserWindow, safeStorage, session, WebContentsView } from 'electron';
-import type { Input } from 'electron';
+import { app, BrowserWindow, Menu, safeStorage, session, WebContentsView } from 'electron';
+import type { Input, MenuItemConstructorOptions, WebContents } from 'electron';
 import { decodePageEnvironment, probeExit } from '../shell/environment.ts';
 import { isClaudeSite, isMailboxSpace, transferableClaudeURL } from '../shell/mailbox-route.ts';
-import { webURL } from '../shell/model.ts';
+import { linkedTabMode, profileName, webURL } from '../shell/model.ts';
 import { AccountNetwork } from '../shell/network.ts';
 import { recoverPopupConnection } from './popup-recovery.ts';
 import type { HostToWorkerMessage, InstanceLaunchConfig, Rect, ShortcutAction, TabSummary, WorkerToHostMessage } from './protocol.ts';
@@ -65,6 +65,7 @@ type TabEntry = {
   recovery?: ReturnType<typeof trackRecovery>;
   url: string;
   title: string;
+  error?: string;
 };
 
 let win: BrowserWindow | undefined;
@@ -72,10 +73,12 @@ let network: AccountNetwork | undefined;
 let space: Space | undefined;
 let lastBounds: Rect | null = null;
 let closing = false;
+let exitAbort: AbortController | undefined;
 const tabs = new Map<string, TabEntry>();
 const popups = new Map<BrowserWindow, { ready: boolean }>();
 let activeTabId: string | null = null;
 const emptyPage = path.join(__dirname, 'profile-empty.html');
+const accountTitle = profileName(config.accountId, config.profile);
 
 function rendererPidOf(entry: TabEntry | undefined): number | null {
   if (!entry || entry.view.webContents.isDestroyed()) return null;
@@ -94,9 +97,17 @@ function summarizeTabs(): TabSummary[] {
       loading: alive ? contents.isLoadingMainFrame() : false,
       back: alive ? contents.navigationHistory.canGoBack() : false,
       forward: alive ? contents.navigationHistory.canGoForward() : false,
+      error: entry.error,
       rendererPid: rendererPidOf(entry)
     };
   });
+}
+
+function syncRecoveryActivity(): void {
+  const shown = Boolean(win && !win.isDestroyed() && win.isVisible());
+  for (const [id, entry] of tabs) {
+    entry.recovery?.setActive(shown && id === activeTabId);
+  }
 }
 
 function layoutViews(): void {
@@ -109,6 +120,7 @@ function layoutViews(): void {
       entry.view.setBounds({ x: 0, y: 0, width: Math.max(width, 1), height: Math.max(height, 1) });
     }
   }
+  syncRecoveryActivity();
 }
 
 function applyWindowBounds(bounds: Rect): void {
@@ -182,11 +194,231 @@ function publishState(): void {
     type: 'state',
     activeTabId,
     tabs: summary,
+    proxyOnline: Boolean(space?.relay.online),
     url: currentSummary?.url ?? config.initialUrl,
     title: currentSummary?.title ?? '',
     rendererPid: rendererPidOf(current),
     visible: win.isVisible(),
     bounds: win.isVisible() ? win.getBounds() : lastBounds
+  });
+}
+
+function attachPageGuards(contents: WebContents, tabId: string, requestLink?: (link: string) => void): void {
+  contents.on('will-navigate', event => {
+    if (!webURL(event.url) && event.url !== 'about:blank') {
+      event.preventDefault();
+      sendToHost({ type: 'notice', spaceKey: config.accountId, message: '已拦截这个链接使用的协议。' });
+    }
+  });
+  contents.on('will-redirect', event => {
+    if (event.isMainFrame && !webURL(event.url)) {
+      event.preventDefault();
+      sendToHost({ type: 'notice', spaceKey: config.accountId, message: '已拦截这个重定向使用的协议。' });
+    }
+  });
+  contents.on('will-attach-webview', event => event.preventDefault());
+  contents.on('context-menu', (_event, params) => {
+    const ownerWindow = BrowserWindow.fromWebContents(contents) ?? BrowserWindow.getFocusedWindow() ?? win;
+    if (!ownerWindow || ownerWindow.isDestroyed()) return;
+    const items: MenuItemConstructorOptions[] = [];
+    const target = webURL(params.linkURL);
+    if (target) {
+      items.push({
+        label: '在新标签打开链接',
+        click: () => {
+          if (mailboxInstance && isClaudeSite(target.href)) {
+            const link = transferableClaudeURL(target.href);
+            if (link && requestLink) requestLink(link);
+          } else {
+            sendToHost({ type: 'open-link', spaceKey: config.accountId, tabId, url: target.href, foreground: true });
+          }
+        }
+      });
+      items.push({ type: 'separator' });
+    }
+    if (params.isEditable) items.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' });
+    else if (params.selectionText) items.push({ role: 'copy' });
+    if (items.length && items.at(-1)?.type !== 'separator') items.push({ type: 'separator' });
+    items.push(
+      { label: '后退', enabled: contents.navigationHistory.canGoBack(), click: () => contents.navigationHistory.goBack() },
+      { label: '前进', enabled: contents.navigationHistory.canGoForward(), click: () => contents.navigationHistory.goForward() },
+      { label: '重新加载', click: () => contents.reload() }
+    );
+    Menu.buildFromTemplate(items).popup({ window: ownerWindow });
+  });
+}
+
+function attachTabListeners(entry: TabEntry, requestLink?: (link: string) => void): void {
+  const { id: tabId, view } = entry;
+  attachPageGuards(view.webContents, tabId, requestLink);
+
+  view.webContents.setWindowOpenHandler(details => {
+    const targetUrl = webURL(details.url);
+    if (mailboxInstance && isClaudeSite(details.url)) {
+      const target = transferableClaudeURL(details.url);
+      if (target && !details.postBody) requestLink!(target);
+      return { action: 'deny' };
+    }
+    if (!win || closing || (!targetUrl && details.url !== 'about:blank')) {
+      return { action: 'deny' };
+    }
+    const mode = linkedTabMode(details.disposition);
+    if (mode) {
+      const newTabId = randomUUID();
+      return {
+        action: 'allow',
+        outlivesOpener: true,
+        overrideBrowserWindowOptions: {
+          webPreferences: network!.webPreferences(space!)
+        },
+        createWindow(options) {
+          const { webContents: guest } = options as typeof options & { webContents: WebContents };
+          adoptLinkedTab(newTabId, tabId, guest, targetUrl?.href ?? details.url, mode === 'foreground');
+          return guest;
+        }
+      };
+    }
+    if (popups.size >= 16) {
+      sendToHost({ type: 'notice', spaceKey: config.accountId, message: '窗口数量已达上限，请先关闭不用的登录窗口。' });
+      return { action: 'deny' };
+    }
+    return {
+      action: 'allow',
+      overrideBrowserWindowOptions: {
+        parent: win,
+        modal: false,
+        show: false,
+        frame: true,
+        autoHideMenuBar: true,
+        width: 620,
+        height: 760,
+        minWidth: 420,
+        minHeight: 480,
+        title: accountTitle + ' · 网页窗口',
+        webPreferences: network!.webPreferences(space!)
+      },
+      createWindow(options) {
+        const popup = new BrowserWindow(options);
+        const guest = popup.webContents;
+        const owner = space!;
+        if (targetUrl && !details.postBody) {
+          recoverPopupConnection(guest, targetUrl.href, () =>
+            !closing && !popup.isDestroyed() && network?.canReuse(config.accountId, owner) === true);
+        }
+        const info = { ready: false };
+        popups.set(popup, info);
+        popup.setMenu(null);
+        attachPageGuards(guest, tabId, requestLink);
+        guest.on('before-input-event', (event, input) => {
+          if (input.type === 'keyDown' && input.control && input.key.toLowerCase() === 'w') {
+            event.preventDefault();
+            popup.close();
+          }
+        });
+        popup.on('page-title-updated', event => {
+          event.preventDefault();
+          popup.setTitle(accountTitle + ' · ' + (webURL(guest.getURL())?.host || '网页窗口'));
+        });
+        guest.on('did-fail-load', (_event, code, description, failUrl, mainFrame) => {
+          if (mainFrame && code !== -3 && !(mailboxInstance && isClaudeSite(failUrl))) {
+            sendToHost({ type: 'notice', spaceKey: config.accountId, message: '弹窗加载失败（' + description + '）。' });
+          }
+        });
+        popup.once('closed', () => popups.delete(popup));
+        void network!.preparePopup(guest, space!, requestLink && (link => {
+          if (!popup.isDestroyed() && (!webURL(guest.getURL()) || isClaudeSite(guest.getURL()))) popup.destroy();
+          requestLink(link);
+        })).then(failure => {
+          if (popup.isDestroyed()) return;
+          if (failure) {
+            popup.destroy();
+            sendToHost({ type: 'notice', spaceKey: config.accountId, message: '无法打开网页弹窗（' + failure + '）。请从原页面重试。' });
+            return;
+          }
+          info.ready = true;
+          if (win && !win.isDestroyed() && win.isVisible()) popup.show();
+        });
+        return guest;
+      }
+    };
+  });
+
+  if (config.recoveryRoot && config.profile.restoreSession && !mailboxInstance) {
+    entry.recovery = trackRecovery(view.webContents, config.recoveryRoot, config.accountId, tabId, safeStorage,
+      () => sendToHost({ type: 'recovery-warning' }));
+  }
+  view.webContents.on('before-input-event', (event, input) => {
+    const action = matchShellShortcut(input);
+    if (!action) return;
+    event.preventDefault();
+    sendToHost({ type: 'shortcut', action });
+  });
+  view.webContents.on('did-navigate', (_e, nextUrl) => {
+    entry.error = undefined;
+    if (!mailboxInstance || !isClaudeSite(nextUrl)) {
+      entry.url = nextUrl;
+      sendToHost({ type: 'navigated', spaceKey: config.accountId, tabId, url: nextUrl, sameDocument: false });
+    }
+    publishState();
+  });
+  view.webContents.on('did-navigate-in-page', (_e, nextUrl, mainFrame) => {
+    if (mainFrame && (!mailboxInstance || !isClaudeSite(nextUrl))) {
+      entry.error = undefined;
+      entry.url = nextUrl;
+      sendToHost({ type: 'navigated', spaceKey: config.accountId, tabId, url: nextUrl, sameDocument: true });
+      publishState();
+    }
+  });
+  view.webContents.on('did-start-loading', () => {
+    entry.error = undefined;
+    publishState();
+  });
+  view.webContents.on('did-stop-loading', publishState);
+  view.webContents.on('did-finish-load', publishState);
+  view.webContents.on('did-fail-load', (_e, code, description, failUrl, mainFrame) => {
+    if (mainFrame && code !== -3 && !(mailboxInstance && isClaudeSite(failUrl))) {
+      entry.error = '网页加载失败（' + description + '）。';
+      publishState();
+    }
+  });
+  view.webContents.on('render-process-gone', () => {
+    entry.error = '网页进程已退出，请重试。';
+    publishState();
+  });
+  view.webContents.on('page-title-updated', (_e, title) => {
+    entry.title = title;
+    publishState();
+  });
+}
+
+function adoptLinkedTab(newTabId: string, sourceTabId: string, guest: WebContents, initialUrl: string, foreground: boolean): void {
+  if (!win || !network || !space) return;
+  const view = new WebContentsView({ webContents: guest });
+  view.setVisible(false);
+  view.setBackgroundColor('#ffffff');
+  win.contentView.addChildView(view);
+  const entry: TabEntry = { id: newTabId, view, url: initialUrl, title: '' };
+  tabs.set(newTabId, entry);
+  const requestLink = mailboxInstance
+    ? (link: string) => sendToHost({ type: 'claude-link', spaceKey: config.accountId, tabId: newTabId, url: link })
+    : undefined;
+  attachTabListeners(entry, requestLink);
+  guest.once('destroyed', () => {
+    if (closing || !tabs.has(newTabId)) return;
+    closeTab(newTabId);
+    sendToHost({ type: 'tab-closed', spaceKey: config.accountId, tabId: newTabId });
+  });
+  if (foreground || !activeTabId) {
+    activeTabId = newTabId;
+  }
+  layoutViews();
+  sendToHost({ type: 'open-link', spaceKey: config.accountId, tabId: sourceTabId, newTabId, url: initialUrl, foreground });
+  publishState();
+  void network.preparePopup(guest, space, requestLink).then(failure => {
+    if (failure && tabs.get(newTabId) === entry) {
+      entry.error = '网页初始化失败（' + failure + '）。';
+      publishState();
+    }
   });
 }
 
@@ -212,54 +444,6 @@ async function createTab(tabId: string, url: string, activate = true): Promise<T
     ? (link: string) => sendToHost({ type: 'claude-link', spaceKey: config.accountId, tabId, url: link })
     : undefined;
 
-  view.webContents.setWindowOpenHandler(details => {
-    const targetUrl = webURL(details.url);
-    if (mailboxInstance && isClaudeSite(details.url)) {
-      const target = transferableClaudeURL(details.url);
-      if (target && !details.postBody) requestLink!(target);
-      return { action: 'deny' };
-    }
-    if (!win || closing || (!targetUrl && details.url !== 'about:blank') || popups.size >= 16) {
-      return { action: 'deny' };
-    }
-    return {
-      action: 'allow',
-      overrideBrowserWindowOptions: {
-        parent: win,
-        modal: false,
-        show: false,
-        frame: true,
-        autoHideMenuBar: true,
-        width: 620,
-        height: 760,
-        webPreferences: network!.webPreferences(space!)
-      },
-      createWindow(options) {
-        const popup = new BrowserWindow(options);
-        const guest = popup.webContents;
-        const owner = space!;
-        if (targetUrl && !details.postBody) {
-          recoverPopupConnection(guest, targetUrl.href, () =>
-            !closing && !popup.isDestroyed() && network?.canReuse(config.accountId, owner) === true);
-        }
-        const info = { ready: false };
-        popups.set(popup, info);
-        popup.setMenu(null);
-        popup.once('closed', () => popups.delete(popup));
-        void network!.preparePopup(guest, space!, requestLink && (link => {
-          if (!popup.isDestroyed() && (!webURL(guest.getURL()) || isClaudeSite(guest.getURL()))) popup.destroy();
-          requestLink(link);
-        })).then(failure => {
-          if (popup.isDestroyed()) return;
-          if (failure) { popup.destroy(); return; }
-          info.ready = true;
-          if (win && !win.isDestroyed() && win.isVisible()) popup.show();
-        });
-        return guest;
-      }
-    };
-  });
-
   const prepared = await network.prepare(view.webContents, space, emptyPage, requestLink);
   if (!prepared) {
     tabs.delete(tabId);
@@ -268,37 +452,7 @@ async function createTab(tabId: string, url: string, activate = true): Promise<T
     throw new Error('无法初始化标签网页环境。');
   }
 
-  if (config.recoveryRoot && config.profile.restoreSession && !mailboxInstance) {
-    entry.recovery = trackRecovery(view.webContents, config.recoveryRoot, config.accountId, tabId, safeStorage,
-      () => sendToHost({ type: 'recovery-warning' }));
-  }
-  view.webContents.on('before-input-event', (event, input) => {
-    const action = matchShellShortcut(input);
-    if (!action) return;
-    event.preventDefault();
-    sendToHost({ type: 'shortcut', action });
-  });
-  view.webContents.on('did-navigate', (_e, nextUrl) => {
-    if (!mailboxInstance || !isClaudeSite(nextUrl)) {
-      entry.url = nextUrl;
-      sendToHost({ type: 'navigated', spaceKey: config.accountId, tabId, url: nextUrl, sameDocument: false });
-    }
-    publishState();
-  });
-  view.webContents.on('did-navigate-in-page', (_e, nextUrl, mainFrame) => {
-    if (mainFrame && (!mailboxInstance || !isClaudeSite(nextUrl))) {
-      entry.url = nextUrl;
-      sendToHost({ type: 'navigated', spaceKey: config.accountId, tabId, url: nextUrl, sameDocument: true });
-      publishState();
-    }
-  });
-  view.webContents.on('did-start-loading', publishState);
-  view.webContents.on('did-stop-loading', publishState);
-  view.webContents.on('did-finish-load', publishState);
-  view.webContents.on('page-title-updated', (_e, title) => {
-    entry.title = title;
-    publishState();
-  });
+  attachTabListeners(entry, requestLink);
 
   if (activate || !activeTabId) {
     activeTabId = tabId;
@@ -328,6 +482,8 @@ function closeTab(tabId: string): void {
 async function shutdown(): Promise<void> {
   if (closing) return;
   closing = true;
+  exitAbort?.abort();
+  exitAbort = undefined;
   await Promise.all([...tabs.values()].map(entry => entry.recovery?.flush()));
   try {
     await network?.flushStorage();
@@ -350,7 +506,7 @@ async function start(): Promise<void> {
     (_details, callback) => callback({ cancel: true })
   );
 
-  network = new AccountNetwork(() => {});
+  network = new AccountNetwork(() => publishState());
   space = await network.connect(config.accountId, config.proxyPort, config.profile);
 
   if (config.trustedCertPemPath && config.trustedHosts?.length) {
@@ -407,12 +563,14 @@ async function start(): Promise<void> {
       for (const [popup, info] of popups) {
         if (!popup.isDestroyed() && info.ready && !popup.isVisible()) popup.showInactive();
       }
+      syncRecoveryActivity();
       publishState();
     } else if (msg.type === 'hide') {
       if (win.isVisible()) win.hide();
       for (const popup of popups.keys()) {
         if (!popup.isDestroyed() && popup.isVisible()) popup.hide();
       }
+      syncRecoveryActivity();
       void network?.flushStorage().catch(() => {});
       publishState();
     } else if (msg.type === 'set-bounds') {
@@ -436,6 +594,7 @@ async function start(): Promise<void> {
     } else if (msg.type === 'navigate') {
       const target = (msg.tabId ? tabs.get(msg.tabId) : undefined) ?? (activeTabId ? tabs.get(activeTabId) : undefined);
       if (target && !target.view.webContents.isDestroyed()) {
+        target.error = undefined;
         await target.view.webContents.loadURL(msg.url).catch(err => sendToHost({ type: 'error', message: String(err) }));
       }
     } else if (msg.type === 'nav') {
@@ -484,11 +643,15 @@ async function start(): Promise<void> {
         sendToHost({ type: 'exit-result', id: msg.id, ok: false, error: '本地代理未连通。' });
         return;
       }
+      exitAbort?.abort();
       const controller = new AbortController();
+      exitAbort = controller;
       void probeExit(space.session, space.relay.port, controller.signal).then(
         address => sendToHost({ type: 'exit-result', id: msg.id, ok: true, address }),
         err => sendToHost({ type: 'exit-result', id: msg.id, ok: false, error: String(err) })
-      );
+      ).finally(() => {
+        if (exitAbort === controller) exitAbort = undefined;
+      });
     } else if (msg.type === 'shutdown') {
       await shutdown();
     }
@@ -510,6 +673,7 @@ async function start(): Promise<void> {
     activeTabId: firstTab.id,
     tabs: summarizeTabs(),
     clientHintsScope,
+    proxyOnline: Boolean(space.relay.online),
     url: firstTab.url,
     title: firstTab.title,
     visible: win.isVisible(),

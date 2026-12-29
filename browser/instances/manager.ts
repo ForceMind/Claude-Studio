@@ -41,6 +41,7 @@ type ManagedEntry = {
   activeTabId: string | null;
   tabs: TabSummary[];
   clientHintsScope?: 'native' | 'page';
+  proxyOnline?: boolean;
   url: string;
   title: string;
   visible: boolean;
@@ -111,6 +112,9 @@ export class InstanceManager {
   private readonly migrateLegacy: boolean;
   private readonly onChange: () => void;
   private readonly onClaudeLink?: (link: { spaceKey: Account; tabId: string; url: string }) => void;
+  private readonly onOpenLink?: (event: { spaceKey: Account; tabId: string; newTabId?: string; url: string; foreground: boolean }) => void;
+  private readonly onTabClosed?: (event: { spaceKey: Account; tabId: string }) => void;
+  private readonly onNotice?: (spaceKey: Account, message: string) => void;
   private readonly onNavigate?: (event: { spaceKey: Account; tabId: string; url: string; sameDocument: boolean }) => void;
   private readonly onRecoveryWarning?: (id: Account) => void;
   private readonly onShortcut?: (action: ShortcutAction) => void;
@@ -128,6 +132,9 @@ export class InstanceManager {
     migrateLegacy?: boolean;
     onChange?: () => void;
     onClaudeLink?: (link: { spaceKey: Account; tabId: string; url: string }) => void;
+    onOpenLink?: (event: { spaceKey: Account; tabId: string; newTabId?: string; url: string; foreground: boolean }) => void;
+    onTabClosed?: (event: { spaceKey: Account; tabId: string }) => void;
+    onNotice?: (spaceKey: Account, message: string) => void;
     onNavigate?: (event: { spaceKey: Account; tabId: string; url: string; sameDocument: boolean }) => void;
     onRecoveryWarning?: (id: Account) => void;
     onShortcut?: (action: ShortcutAction) => void;
@@ -138,6 +145,9 @@ export class InstanceManager {
     this.migrateLegacy = options.migrateLegacy !== false;
     this.onChange = options.onChange ?? (() => {});
     this.onClaudeLink = options.onClaudeLink;
+    this.onOpenLink = options.onOpenLink;
+    this.onTabClosed = options.onTabClosed;
+    this.onNotice = options.onNotice;
     this.onNavigate = options.onNavigate;
     this.onRecoveryWarning = options.onRecoveryWarning;
     this.onShortcut = options.onShortcut;
@@ -215,6 +225,7 @@ export class InstanceManager {
       activeTabId: entry.activeTabId,
       tabs: entry.tabs.map(tab => ({ ...tab })),
       clientHintsScope: entry.clientHintsScope,
+      proxyOnline: entry.proxyOnline,
       url: entry.url,
       title: entry.title,
       visible: entry.visible,
@@ -347,6 +358,7 @@ export class InstanceManager {
         entry.activeTabId = msg.activeTabId;
         entry.tabs = msg.tabs;
         entry.clientHintsScope = msg.clientHintsScope;
+        entry.proxyOnline = msg.proxyOnline;
         entry.url = msg.url;
         entry.title = msg.title;
         entry.visible = msg.visible;
@@ -360,12 +372,28 @@ export class InstanceManager {
       } else if (msg.type === 'state') {
         entry.activeTabId = msg.activeTabId;
         entry.tabs = msg.tabs;
+        if (typeof msg.proxyOnline === 'boolean') entry.proxyOnline = msg.proxyOnline;
         entry.url = msg.url;
         entry.title = msg.title;
         entry.rendererPid = msg.rendererPid;
         entry.visible = msg.visible;
         entry.bounds = msg.bounds;
         this.onChange();
+      } else if (msg.type === 'open-link') {
+        this.onOpenLink?.({
+          spaceKey: msg.spaceKey,
+          tabId: msg.tabId,
+          ...(msg.newTabId ? { newTabId: msg.newTabId } : {}),
+          url: msg.url,
+          foreground: msg.foreground
+        });
+      } else if (msg.type === 'tab-closed') {
+        this.onTabClosed?.({
+          spaceKey: msg.spaceKey,
+          tabId: msg.tabId
+        });
+      } else if (msg.type === 'notice') {
+        this.onNotice?.(msg.spaceKey, msg.message);
       } else if (msg.type === 'navigated') {
         this.onNavigate?.({
           spaceKey: msg.spaceKey,
@@ -421,6 +449,7 @@ export class InstanceManager {
       entry.pid = null;
       entry.rendererPid = null;
       entry.clientHintsScope = undefined;
+      entry.proxyOnline = undefined;
       entry.visible = false;
       entry.lastExitCode = code;
       entry.lastSignal = signal;
@@ -642,8 +671,12 @@ export class InstanceManager {
     return pid;
   }
 
+  async stopAll(): Promise<void> {
+    await Promise.all([...this.entries.keys()].map(id => this.stop(id)));
+  }
+
   async shutdownAll(): Promise<void> {
     this.shuttingDown = true;
-    await Promise.all([...this.entries.keys()].map(id => this.stop(id)));
+    await this.stopAll();
   }
 }
