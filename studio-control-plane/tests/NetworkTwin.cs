@@ -426,6 +426,35 @@ static class NetworkTwin {
         result["nativeZoneReadable"] = !string.IsNullOrEmpty(TimeZoneInfo.Local.Id);
     }
 
+    // Both hosts compile this fixture map. No path is taken from a command.
+    internal sealed class FileLab {
+        public readonly string Nonce;
+        public readonly bool ChildGrant;
+        public readonly string[] Keys;
+        readonly string prefix;
+
+        public FileLab(string root, string nonce, bool childGrant) {
+            if (!Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z")) throw new InvalidDataException("Invalid file fixture");
+            Nonce = nonce;
+            ChildGrant = childGrant;
+            prefix = Path.Combine(root, "ClaudeStudioPrivacy-" + nonce + "-");
+            Keys = childGrant
+                ? new[] { "unmounted", "unmountedB", "parent", "onlyA", "onlyB", "shared", "onlyASrc", "onlyBSrc",
+                    "sharedSrc", "onlyA-backup", "onlyB-backup", "backupSrc" }
+                : new[] { "onlyA", "onlyB", "shared", "protected", "unmounted", "denied", "unmountedB", "deniedB" };
+        }
+
+        public string Dir(string key) {
+            if (Array.IndexOf(Keys, key) < 0) throw new InvalidDataException("Unknown file fixture");
+            if (!ChildGrant) return key == "protected" ? Path.Combine(prefix + "shared", "protected") : prefix + key;
+            if (key == "parent" || key == "unmounted" || key == "unmountedB") return prefix + key;
+            if (key == "backupSrc") return Path.Combine(prefix + "parent", "onlyA-backup", "src");
+            if (key.EndsWith("Src", StringComparison.Ordinal))
+                return Path.Combine(prefix + "parent", key.Substring(0, key.Length - 3), "src");
+            return Path.Combine(prefix + "parent", key);
+        }
+    }
+
     // Only the staged simulator may create these nonce-bound, synthetic files.
     // Derive paths from the staging directory, never from arbitrary IPC paths.
     static void DenyTest(Dictionary<string, object> command, Dictionary<string, object> result, bool edit) {
@@ -433,15 +462,16 @@ static class NetworkTwin {
         string stage = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
         if (!Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z") || (actor != "A" && actor != "B") ||
             Path.GetFileName(stage) != "ClaudeStudioNetworkTwin-" + nonce) throw new InvalidDataException("Invalid file fixture");
-        string prefix = Path.Combine(Path.GetDirectoryName(stage), "ClaudeStudioPrivacy-" + nonce + "-");
-        foreach (string key in new[] { "onlyA", "onlyB", "shared", "protected", "unmounted", "denied", "unmountedB", "deniedB" }) {
-            string dir = key == "protected" ? Path.Combine(prefix + "shared", "protected") : prefix + key;
+        var lab = new FileLab(Path.GetDirectoryName(stage), nonce, Field(command, "layout") == "child-grant");
+        foreach (string key in lab.Keys) {
+            string dir = lab.Dir(key);
             string name = "privacy-" + nonce + ".test";
             string path = Path.Combine(dir, name);
             string initial = nonce + "-" + key;
             if (edit) {
-                if (key != "only" + actor && key != "shared") continue;
-                string prior = initial + (actor == "B" && key == "shared" ? "-edited-A" : "");
+                bool shared = key == "shared" || key == "sharedSrc";
+                if (key != "only" + actor && key != "only" + actor + "Src" && !shared) continue;
+                string prior = initial + (actor == "B" && shared ? "-edited-A" : "");
                 int before = MarkerAccess(path, FileAccess.Read, prior);
                 int update = -1;
                 if (before == 0) {
@@ -457,13 +487,21 @@ static class NetworkTwin {
                     catch (IOException ex) { update = ex.HResult & 65535; }
                 }
                 result[key] = new { before, update, after = MarkerAccess(path, FileAccess.Read,
-                    initial + "-edited-" + (key == "shared" ? "A" : actor)) };
+                    initial + "-edited-" + (shared ? "A" : actor)) };
                 continue;
             }
             int list, create;
             try { list = Directory.GetFiles(dir, name).Length == 1 ? 0 : -1; }
             catch (UnauthorizedAccessException) { list = 5; }
             catch (IOException ex) { list = ex.HResult & 65535; }
+            if (key == "parent") {
+                // A filtered marker lookup alone cannot establish name privacy.
+                try {
+                    result["parentEntryCount"] = Directory.GetFileSystemEntries(dir).Length;
+                    result["parentEnumeration"] = 0;
+                } catch (UnauthorizedAccessException) { result["parentEnumeration"] = 5; }
+                catch (IOException ex) { result["parentEnumeration"] = ex.HResult & 65535; }
+            }
             try {
                 string output = Path.Combine(dir, "new-" + nonce + "-" + actor + ".test");
                 using (var f = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {

@@ -10,13 +10,14 @@ namespace ClaudeStudio.ControlPlane {
         readonly string labManifestDirectory;
         string[] labDeniedDirectories;
 
-        // The integration assembly can only select these three per-run fixture paths.
-        public void SetLabDenials(string nonce) {
+        // Only the fixed, per-run fixtures can be selected. Never accept an arbitrary path.
+        public void SetLabDenials(string nonce, bool childGrant = false) {
             if (labManifestDirectory == null || !System.Text.RegularExpressions.Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z"))
                 throw new ArgumentException("Bad deny fixture.");
             string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
                 "ClaudeStudioPrivacy-" + nonce + "-");
-            var paths = new[] { root + "denied", root + "deniedB", Path.Combine(root + "shared", "protected") };
+            var paths = childGrant ? new[] { root + "parent" } :
+                new[] { root + "denied", root + "deniedB", Path.Combine(root + "shared", "protected") };
             foreach (string path in paths) {
                 if (!Directory.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
                     !File.Exists(Path.Combine(path, "privacy-" + nonce + ".test")))

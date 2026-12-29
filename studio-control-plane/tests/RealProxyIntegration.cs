@@ -37,7 +37,7 @@ public static partial class RealProxyIntegration {
     }
 
     static bool RunCore(RealDesktopSpaceSpec specA, RealDesktopSpaceSpec specB,
-        string binDir, string manifestDir, string reportDir, bool upstreamExitOnly, PrivacyLab privacy, string denyNonce = null) {
+        string binDir, string manifestDir, string reportDir, bool upstreamExitOnly, PrivacyLab privacy, NetworkTwin.FileLab files = null) {
         if (!Directory.Exists(reportDir)) throw new DirectoryNotFoundException("Missing lab report directory.");
         string reportPath = Path.Combine(reportDir, "real-proxy-integration.json");
         string localFailurePath = Path.Combine(reportDir, "real-proxy-integration.failure.local.json");
@@ -59,9 +59,9 @@ public static partial class RealProxyIntegration {
             { "stages", matrix.Stages }
         };
         if (privacy != null) report["dnsBoundary"] = "Match per-phase results with the separate host ETW report.";
-        if (denyNonce != null) {
+        if (files != null) {
             report["selectedFaults"] = new string[0];
-            report["scenario"] = "explicit-file-deny-cold";
+            report["scenario"] = files.ChildGrant ? "denied-parent-child-grant" : "explicit-file-deny-cold";
             report.Remove("healthProbe");
             report.Remove("dnsBoundary");
             report.Remove("faultWindowBoundary");
@@ -73,8 +73,8 @@ public static partial class RealProxyIntegration {
                 report["hostContinuity"] = host.AllReadings;
                 try {
                     matrix.Require("host-baseline", host.CheckStage("baseline"));
-                    if (denyNonce != null) {
-                        matrix.ExerciseDenials(specA, specB, binDir, denyNonce, host);
+                    if (files != null) {
+                        matrix.ExerciseDenials(specA, specB, binDir, files, host);
                     } else
                     using (var http = new ControlledTarget(null))
                     using (var tls = new ControlledTarget(ProxyHealthTests.CreateEphemeralSelfSignedCert(TlsHost)))
@@ -93,7 +93,8 @@ public static partial class RealProxyIntegration {
             (failure != null ? matrix.Stage : matrix.Checks.Where(c => !c.Value).Select(c => c.Key).FirstOrDefault());
         bool passed = failure == null && firstFailedCheck == null && matrix.CleanupErrors.Count == 0;
         report["outcome"] = (passed ? "passed-" : "failed-") +
-            (denyNonce == null ? "real-psec-wfp-proxy-integration" : "real-psec-file-deny");
+            (files == null ? "real-psec-wfp-proxy-integration" :
+                files.ChildGrant ? "real-psec-child-grant" : "real-psec-file-deny");
         report["utcFinished"] = DateTime.UtcNow.ToString("o");
         report["firstFailedCheck"] = firstFailedCheck;
         report["exceptionType"] = failure != null ? failure.GetType().Name : null;

@@ -5,13 +5,14 @@ param(
     [switch]$UpstreamExitOnly,
     [switch]$PrivacyOnly,
     [switch]$DenyPathsOnly,
+    [switch]$ChildGrantOnly,
     [Parameter(DontShow)][ValidatePattern('^[a-f0-9]{32}$')][string]$RunId,
     [Parameter(DontShow)][ValidatePattern('^S-1-[0-9-]+$')][string]$InitiatingSid
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-if (($UpstreamExitOnly -and $PrivacyOnly) -or ($DenyPathsOnly -and ($UpstreamExitOnly -or $PrivacyOnly))) {
+if (@(@($UpstreamExitOnly,$PrivacyOnly,$DenyPathsOnly,$ChildGrantOnly) | Where-Object { $_.IsPresent }).Count -gt 1) {
     throw 'Select only one scenario.'
 }
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or ![Environment]::Is64BitProcess) {
@@ -48,6 +49,7 @@ if (!$isAdmin) {
     if ($UpstreamExitOnly) { $elevatedArgs += ' -UpstreamExitOnly' }
     if ($PrivacyOnly) { $elevatedArgs += ' -PrivacyOnly' }
     if ($DenyPathsOnly) { $elevatedArgs += ' -DenyPathsOnly' }
+    if ($ChildGrantOnly) { $elevatedArgs += ' -ChildGrantOnly' }
     $child = Start-Process -FilePath $psExe -ArgumentList $elevatedArgs -Verb RunAs -WindowStyle Hidden -PassThru
     try {
         $child.WaitForExit()
@@ -232,10 +234,11 @@ try {
     $integration = [Reflection.Assembly]::LoadFrom((Join-Path $BinDir 'RealProxyIntegration.dll'))
     $runMethod = $integration.GetType('RealProxyIntegration', $true).GetMethod('Run')
     if (!$runMethod -or $runMethod.GetParameters().Count -ne 6) { throw 'Rebuild the simulator test runner before running.' }
-    if ($DenyPathsOnly) {
-        if (!$integration.GetType('RealProxyIntegration', $true).GetMethod('RunDenyPaths')) { throw 'Rebuild the file deny lab first.' }
+    if ($DenyPathsOnly -or $ChildGrantOnly) {
+        $fileEntry = if ($ChildGrantOnly) { 'RunChildGrant' } else { 'RunDenyPaths' }
+        if (!$integration.GetType('RealProxyIntegration', $true).GetMethod($fileEntry)) { throw 'Rebuild the file deny lab first.' }
         . (Join-Path $PSScriptRoot 'tests\PrivacyFixtures.ps1')
-        $report.scenario = 'explicit-file-deny-cold'
+        $report.scenario = if ($ChildGrantOnly) { 'denied-parent-child-grant' } else { 'explicit-file-deny-cold' }
     } elseif ($PrivacyOnly) {
         if (!$integration.GetType('RealProxyIntegration', $true).GetMethod('RunPrivacy')) { throw 'Rebuild the privacy lab first.' }
         . (Join-Path $PSScriptRoot 'tests\PrivacyFixtures.ps1')
@@ -388,16 +391,22 @@ public static class StudioProxyLabHostIo {
     if (Test-Path -LiteralPath (Join-Path ([IO.Path]::GetTempPath()) "ClaudeStudioTwinPreview-$PID")) {
         throw 'An existing preview directory uses this controller PID.'
     }
-    if ($DenyPathsOnly) {
-        New-PrivacyFixtures -DenyPaths
+    if ($DenyPathsOnly -or $ChildGrantOnly) {
+        New-PrivacyFixtures -DenyPaths:$DenyPathsOnly -ChildGrant:$ChildGrantOnly
         $report.preflight.privacyAclReadbacks = $privacyFixtures.Count
-        Assert-MatchedFileAcls
-        $report.preflight.matchedAclPairs = 3
+        $report.preflight.matchedAclPairs = Assert-MatchedFileAcls
+        $pairCount = if ($ChildGrantOnly) { 10 } else { 3 }
+        if ($report.preflight.matchedAclPairs -ne $pairCount) { throw 'Missing ACL comparison before test.' }
         $backendEntered = $true
-        $report.integrationPassed = [RealProxyIntegration]::RunDenyPaths($specs['A'], $specs['B'], $BinDir,
-            $manifestDir, $ReportDir, $RunId)
-        Assert-MatchedFileAcls
-        $report.cleanup.matchedAclPairs = 3
+        if ($ChildGrantOnly) {
+            $report.integrationPassed = [RealProxyIntegration]::RunChildGrant($specs['A'], $specs['B'], $BinDir,
+                $manifestDir, $ReportDir, $RunId)
+        } else {
+            $report.integrationPassed = [RealProxyIntegration]::RunDenyPaths($specs['A'], $specs['B'], $BinDir,
+                $manifestDir, $ReportDir, $RunId)
+        }
+        $report.cleanup.matchedAclPairs = Assert-MatchedFileAcls
+        if ($report.cleanup.matchedAclPairs -ne $pairCount) { throw 'Missing ACL comparison after test.' }
     } elseif ($PrivacyOnly) {
         New-PrivacyFixtures
         $report.preflight.privacyAclReadbacks = $privacyFixtures.Count
