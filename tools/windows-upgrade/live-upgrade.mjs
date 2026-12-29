@@ -251,6 +251,7 @@ async function run(){
   await shell.send({type:'account',id:key});
   await waitFor('account '+key,async()=>{
    const s=await shell.read();
+   assert.deepEqual(s.tabs.map(t=>t.id),state.workspaces[s.account].tabs.map(t=>t.id));
    return s.account===key&&s.active===state.workspaces[key].active&&s.tabs.find(t=>t.id===s.active)?.title==='signed-'+key&&has(phase,key);
   });
   assert.deepEqual(bad,[]);
@@ -301,6 +302,27 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
 $p=Get-Process -Id ${restarted.pid}
 if($p.ProcessName -ne 'ClaudeBrowser'){throw 'Unexpected app'}
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class AccountClick {
+  [StructLayout(LayoutKind.Sequential)] struct Point { public int x, y; }
+  [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr hwnd, ref Point pt);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  public static void Press(IntPtr hwnd, int x, int y) {
+    var pt = new Point {x=x,y=y};
+    if (!ScreenToClient(hwnd,ref pt) || pt.x < 0 || pt.y < 0) throw new Exception("Invalid button rectangle");
+    IntPtr pos = new IntPtr((pt.y<<16) | pt.x);
+    PostMessage(hwnd,0x0200,IntPtr.Zero,pos);
+    System.Threading.Thread.Sleep(60);
+    PostMessage(hwnd,0x0201,new IntPtr(1),pos);
+    System.Threading.Thread.Sleep(80);
+    PostMessage(hwnd,0x0202,IntPtr.Zero,pos);
+  }
+}
+'@
+[void][AccountClick]::SetProcessDPIAware()
 $root=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
 $condition=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button)
 function Select-AccountButton([string]$pattern){
@@ -309,12 +331,9 @@ function Select-AccountButton([string]$pattern){
     $match=@($buttons|Where-Object {$_.Current.Name -match $pattern -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen})
     if($match.Count -eq 1){
       $button=$match[0]
-      $invoke=$null
-      if($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)){
-        $invoke.Invoke()
-      }else{
-        $button.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
-      }
+      $box=$button.Current.BoundingRectangle
+      if($box.IsEmpty){throw 'Account control has no visible rectangle'}
+      [AccountClick]::Press($p.MainWindowHandle,[int]($box.Left+$box.Width/2),[int]($box.Top+$box.Height/2))
       return
     }
     Start-Sleep -Milliseconds 350
@@ -323,11 +342,12 @@ function Select-AccountButton([string]$pattern){
 }
 Select-AccountButton '^账户环境'
 Start-Sleep -Milliseconds 600
-Select-AccountButton '账户 B$'
+Select-AccountButton '账户 B\\s*$'
 `);
  await waitFor('B login after automatic restart',()=>has('auto','B'),15000);
  assert.deepEqual(bad,[]);
  await powershell("if(!(Get-Process -Id "+restarted.pid+").CloseMainWindow()){throw 'close failed'}");
+ console.log('clean close requested after A/B restore');
  await waitFor('clean close',noApp,50000);
  phase='manual';
  const last=await launch();
