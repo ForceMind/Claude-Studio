@@ -24,7 +24,11 @@ const execute=promisify(execFile);
 const loopback='127.0.0.1', origin='http://isolated-upgrade.test';
 const hash=f=>createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 const json=f=>JSON.parse(fs.readFileSync(f,'utf8'));
-const temp=fs.mkdtempSync(path.join(process.env.RUNNER_TEMP,'live-'));
+// NSIS and the pinned installer require canonical fixed-drive paths.
+const temp=fs.mkdtempSync(path.join(fs.realpathSync.native(path.join(process.env.LOCALAPPDATA,'Temp')),'live-'));
+const unpack=path.join(temp,'unpack');
+fs.mkdirSync(unpack);
+process.env.TEMP=process.env.TMP=unpack;
 const name=setup?'ClaudeBrowser-Setup.exe':'ClaudeBrowser.exe', pkg=path.join(temp,name);
 const appDir=setup?path.join(temp,'Installed'):temp, image=path.join(appDir,'ClaudeBrowser.exe');
 const local=path.join(process.env.APPDATA,'Claude Browser');
@@ -40,7 +44,7 @@ const id='win32-x64-stable'+(setup?'-setup':'');
 const checkFile=path.join(data,'update-state',id+'.json');
 const staging=path.join(data,'update-staging',id);
 const jobs=path.join(data,setup?'update-install-setup':'update-install');
-const powershell=async code=>{const {stdout,stderr}=await execute('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from("$ErrorActionPreference='Stop'\n"+code,'utf16le').toString('base64')],{windowsHide:true,timeout:30000});if(stderr)console.log(stderr.slice(-900));return stdout.trim()};
+const powershell=async code=>{const {stdout,stderr}=await execute('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from("$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'\n"+code,'utf16le').toString('base64')],{windowsHide:true,timeout:30000});if(stderr)console.log(stderr.slice(-900));return stdout.trim()};
 const identify=async()=>JSON.parse(await powershell(`
 $apps=@(Get-CimInstance Win32_Process -Filter "Name='ClaudeBrowser.exe'" | Where-Object {$_.CommandLine -notmatch '--type=|--lang=' -and (Test-Path -LiteralPath (Join-Path (Split-Path $_.ExecutablePath) 'resources\\app.asar'))})
 $p=@($apps|ForEach-Object {Get-Process -Id $_.ProcessId} |Where-Object {$_.MainWindowHandle -ne 0})
@@ -229,6 +233,7 @@ async function run(){
   await execute(pkg,['/S','/currentuser','/D='+appDir],{timeout:120000,windowsHide:true});
  }
  const oldImage=hash(image);
+ console.log('unpack directory canonical',fs.realpathSync.native(unpack)===unpack);
  proxy.listen(0,loopback);await once(proxy,'listening');
  const settings=structuredClone(defaults);settings.port=proxy.address().port;settings.profiles.B.language='de-DE';
  await saveSettings(data,settings);
@@ -271,7 +276,13 @@ async function run(){
  phase='auto';
  await updateMenu(shell,old.pid,true);
  shell.disconnect();
- await waitFor('old process exit',()=>child.exitCode!==null,100000);
+ await waitFor('old process exit',()=>{
+   if(child.exitCode!==null)return true;
+   if(fs.existsSync(jobs))for(const key of fs.readdirSync(jobs)){
+     const f=path.join(jobs,key,'result.json');
+     if(fs.existsSync(f))assert.equal(json(f).code,'INSTALLED','handoff: '+json(f).code);
+   }
+ },100000);
  const job=await waitFor('installer receipt',()=>{
   if(!fs.existsSync(jobs))return;
   for(const key of fs.readdirSync(jobs)){const f=path.join(jobs,key,'result.json');if(fs.existsSync(f))return f}
@@ -284,9 +295,35 @@ async function run(){
  const restarted=await waitFor('restarted process',identify);assert.notEqual(restarted.pid,old.pid);checkVersion(restarted,to);
  checkState();assert.deepEqual(await loadSettings(data),original);
  console.log('automatic restart',old.pid,restarted.pid,restarted.version);
+ // The helper relaunches without debugging flags. Use the visible account controls.
  await powershell(`
-Add-Type -AssemblyName System.Windows.Forms
-[System.Windows.Forms.SendKeys]::SendWait('^%2')
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+[Console]::OutputEncoding=[Text.Encoding]::UTF8
+$p=Get-Process -Id ${restarted.pid}
+if($p.ProcessName -ne 'ClaudeBrowser'){throw 'Unexpected app'}
+$root=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+$condition=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button)
+function Select-AccountButton([string]$pattern){
+  for($n=0;$n -lt 16;$n++){
+    $buttons=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
+    $match=@($buttons|Where-Object {$_.Current.Name -match $pattern -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen})
+    if($match.Count -eq 1){
+      $button=$match[0]
+      $invoke=$null
+      if($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)){
+        $invoke.Invoke()
+      }else{
+        $button.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+      }
+      return
+    }
+    Start-Sleep -Milliseconds 350
+  }
+  throw ('Account control unavailable: '+(($buttons|ForEach-Object {$_.Current.Name}) -join '|'))
+}
+Select-AccountButton '^账户环境'
+Start-Sleep -Milliseconds 600
+Select-AccountButton '账户 B$'
 `);
  await waitFor('B login after automatic restart',()=>has('auto','B'),15000);
  assert.deepEqual(bad,[]);
@@ -301,4 +338,4 @@ Add-Type -AssemblyName System.Windows.Forms
  assert.equal(json(checkFile).sequence,sequence);
  console.log(kind,from,'->',to,'PASS: automatic restart, second launch, A/B distinct persistent synthetic logins, settings, 4 tabs, order and selections');
 }
-run().then(()=>process.exit(0),e=>{console.error((e.stderr||e.message).slice(-600),e.stack?.split('\n').find(line=>line.includes('live-upgrade')));process.exit(1)});
+run().then(()=>process.exit(0),e=>{console.error((e.stderr||e.message).replaceAll(/<[^>]+>/g,'').slice(0,700),e.stack?.split('\n').find(line=>line.includes('live-upgrade')));process.exit(1)});
