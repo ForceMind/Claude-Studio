@@ -1,7 +1,8 @@
 import { X509Certificate } from 'node:crypto';
 import { readFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, session, WebContentsView } from 'electron';
+import { trackRecovery } from '../shell/session-recovery.ts';
+import { app, BrowserWindow, safeStorage, session, WebContentsView } from 'electron';
 import type { Input } from 'electron';
 import { decodePageEnvironment, probeExit } from '../shell/environment.ts';
 import { isClaudeSite, isMailboxSpace, transferableClaudeURL } from '../shell/mailbox-route.ts';
@@ -61,6 +62,7 @@ type Space = Awaited<ReturnType<AccountNetwork['connect']>>;
 type TabEntry = {
   id: string;
   view: WebContentsView;
+  recovery?: ReturnType<typeof trackRecovery>;
   url: string;
   title: string;
 };
@@ -266,6 +268,10 @@ async function createTab(tabId: string, url: string, activate = true): Promise<T
     throw new Error('无法初始化标签网页环境。');
   }
 
+  if (config.recoveryRoot && config.profile.restoreSession && !mailboxInstance) {
+    entry.recovery = trackRecovery(view.webContents, config.recoveryRoot, config.accountId, tabId, safeStorage,
+      () => sendToHost({ type: 'recovery-warning' }));
+  }
   view.webContents.on('before-input-event', (event, input) => {
     const action = matchShellShortcut(input);
     if (!action) return;
@@ -308,6 +314,7 @@ async function createTab(tabId: string, url: string, activate = true): Promise<T
 function closeTab(tabId: string): void {
   const entry = tabs.get(tabId);
   if (!entry) return;
+  entry.recovery?.dispose();
   tabs.delete(tabId);
   if (win && !win.isDestroyed()) win.contentView.removeChildView(entry.view);
   if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close({ waitForBeforeUnload: false });
@@ -321,6 +328,7 @@ function closeTab(tabId: string): void {
 async function shutdown(): Promise<void> {
   if (closing) return;
   closing = true;
+  await Promise.all([...tabs.values()].map(entry => entry.recovery?.flush()));
   try {
     await network?.flushStorage();
   } catch { /* best-effort flush */ }

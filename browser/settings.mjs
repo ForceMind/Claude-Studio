@@ -50,9 +50,23 @@ export function checkProfile(profile) {
   if (name !== undefined && (typeof name !== 'string' || !name.trim() || name.length > 40 || /[\u0000-\u001f\u007f]/.test(name))) {
     throw new Error('请输入 1–40 个字符的账号名称。');
   }
+  for (const flag of [profile.autoLocale, profile.restoreSession]) {
+    if (flag !== undefined && typeof flag !== 'boolean') throw new Error('账号恢复或地区设置无效。');
+  }
+  let matchedLocale;
+  if (profile.autoLocale && profile.matchedLocale !== undefined) {
+    const { language: lang, zone: tz } = profile.matchedLocale ?? {};
+    if (typeof lang !== 'string' || !/^[a-z]{2,3}-[A-Z]{2}$/.test(lang) ||
+        typeof tz !== 'string' || !tz.includes('/')) throw new Error('自动地区设置无效。');
+    Intl.getCanonicalLocales(lang);
+    new Intl.DateTimeFormat('en', { timeZone: tz });
+    matchedLocale = { language: lang, zone: tz };
+  }
   const fingerprint = profile.fingerprint;
   const checked = {
     language, zone, mail,
+    ...(profile.autoLocale ? { autoLocale: true } : {}), ...(matchedLocale ? { matchedLocale } : {}),
+    ...(profile.restoreSession ? { restoreSession: true } : {}),
     ...(name !== undefined ? { name: name.trim() } : {}),
     ...(proxyPort !== undefined && proxyPort !== null ? { proxyPort } : {})
   };

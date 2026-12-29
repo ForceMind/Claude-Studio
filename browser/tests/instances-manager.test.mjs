@@ -314,3 +314,30 @@ test('按账号独立 proxyPort 校验、持久化向后兼容与独立实例目
   await assert.rejects(readFile(path.join(instanceDataDir(root, 'B'), 'migration-v1.json')));
   await manager.shutdownAll();
 });
+
+test('独立实例只为开启恢复的账号提供恢复根目录，邮箱和其他账号不参与', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cb-recovery-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { appliedProfile } = await import('../shell/exit-locale.ts');
+  const matchedLocale = { language: 'fr-FR', zone: 'Europe/Paris' };
+  const basic = { language: 'en-US', zone: 'America/Los_Angeles', mail: '' };
+  const profile = checkProfile({ ...basic, matchedLocale, autoLocale: true, restoreSession: true });
+  const { spawnWorker, children } = makeFakeSpawner();
+  const warnings = [];
+  const manager = new InstanceManager({ dataRoot: root, proxyPort: 7890, spawnWorker,
+    onRecoveryWarning: id => warnings.push(id),
+    accounts: ['A', 'B', 'mailbox:work'].map(accountId => ({
+      accountId, initialUrl: 'https://app.test/', profile: accountId === 'A' ? appliedProfile(profile) : basic
+    }))
+  });
+  for (const id of ['A', 'B', 'mailbox:work']) await manager.activate(id);
+  const [a,b,mail] = children;
+  assert.equal(a.config.profile.language, 'fr-FR');
+  assert.equal(a.config.profile.zone, 'Europe/Paris');
+  assert.equal(a.config.recoveryRoot, root);
+  assert.equal(b.config.recoveryRoot, undefined);
+  assert.equal(mail.config.recoveryRoot, undefined);
+  a.child.emit('message', { type: 'recovery-warning' });
+  assert.deepEqual(warnings, ['A']);
+  await manager.shutdownAll();
+});

@@ -21,6 +21,9 @@ export type Profile = {
   mail: string;
   name?: string;
   proxyPort?: number | null;
+  autoLocale?: boolean;
+  matchedLocale?: PageEnvironment;
+  restoreSession?: boolean;
   fingerprint?: { version: 1; localFontsOrigin: string | null; limitClientHints?: boolean; device?: DeviceFingerprint };
 };
 
@@ -31,7 +34,7 @@ export function effectiveProxyPort(profile: Profile | undefined, sharedPort: num
 // Resolve legacy settings without rewriting the user's profile on startup.
 export function accountEnvironment(profile: Profile) {
   return {
-    language: profile.language, zone: profile.zone,
+    ...(profile.autoLocale && profile.matchedLocale ? profile.matchedLocale : { language: profile.language, zone: profile.zone }),
     localFontsOrigin: profile.fingerprint?.localFontsOrigin ?? null,
     limitClientHints: profile.fingerprint?.limitClientHints ?? false
   };
@@ -105,6 +108,8 @@ export type AccountEnvironment = {
   versions: { electron: string; chromium: string };
   status: ShellState['status'];
   exit: ExitState;
+  localeRegion?: string;
+  localePending?: boolean;
 };
 export function compareEnvironment(profile: Profile, env: AccountEnvironment) {
   const reading = env.page.state === 'checked' && env.application === 'applied' ? env.page.reading : undefined;

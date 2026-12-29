@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { app, dialog, net, session } from 'electron';
 import type { BrowserWindow, ClientRequestConstructorOptions, MenuItemConstructorOptions } from 'electron';
-import { DesktopUpdates, ReleaseDataError } from '../update/desktop-updates.mjs';
+import { DesktopUpdates, ReleaseDataError, downloadLabel } from '../update/desktop-updates.mjs';
 import { desktopTarget } from '../update/desktop-policy.mjs';
 import { createUpdateTransport } from '../update/proxy-transport.mjs';
 import { sha256 } from '../update/release-manifest.mjs';
@@ -117,7 +117,7 @@ export function createProductionUpdates(root: string, port: () => number | null,
       return { label: '更新', submenu: [
         { label, enabled: false },
         ...(lastInstall ? [{ label: lastInstall, enabled: false }] : []),
-        { label: '检查更新', enabled: status?.kind !== 'checking', click: () => { action = ''; checker.open(); } },
+        { label: '检查更新', enabled: !dialogOpen && status?.kind !== 'checking', click: () => { if (dialogOpen) return; action = ''; checker.open(); } },
         ...(unavailable ? [{ label: 'macOS 应用内下载暂未启用', enabled: false }] : []),
         ...(offer && !ready ? [{
           label: '下载并验包 ' + offer.version, enabled: !dialogOpen, click: () => {
@@ -128,10 +128,23 @@ export function createProductionUpdates(root: string, port: () => number | null,
                 detail: '下载完成后会验证文件和发布者签名。'
               });
               if (result.response !== 1) return;
-              action = '正在下载和验证更新包';
-              changed();
-              await updater.download(offer.token);
-              action = '更新包已验证';
+              let percent = -1;
+              try {
+                await updater.download(offer.token, (written: number, total: number, verifying: boolean) => {
+                  // The window menu reads the latest label each time it opens.
+                  action = downloadLabel(written, total, verifying);
+                  const next = Math.floor(100 * written / total);
+                  if (percent === next && !verifying) return;
+                  percent = next;
+                  if (!parent.isDestroyed()) parent.setProgressBar(written / total);
+                  if (!written || verifying) changed();
+                });
+                action = '更新包已验证';
+              } catch {
+                action = '下载或验证失败，请重新检查更新。';
+              } finally {
+                if (!parent.isDestroyed()) parent.setProgressBar(-1);
+              }
             });
           }
         }] : []),

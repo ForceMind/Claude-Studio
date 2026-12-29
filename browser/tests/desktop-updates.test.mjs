@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout } from 'node:timers/promises';
-import { DesktopUpdates, ReleaseDataError } from '../update/desktop-updates.mjs';
+import { DesktopUpdates, ReleaseDataError, downloadLabel } from '../update/desktop-updates.mjs';
 import { desktopTarget, normalizeDesktopPolicy } from '../update/desktop-policy.mjs';
 import { sha256, signReleaseManifest } from '../update/release-manifest.mjs';
 import { createUpdateTransport } from '../update/proxy-transport.mjs';
@@ -444,4 +444,31 @@ test('自签策略必须显式启用，缺省走系统信任，错误类型拒�
   assert.equal(target.projectTrust, false);
   assert.equal(desktopTarget(config(true), 'win32', 'x64', '0.11.0').projectTrust, true);
   assert.throws(() => normalizeDesktopPolicy(config('true')), /项目签名/);
+});
+
+test('更新下载以签名总量和写入字节计进度，完成后仍须验签，失败可重试', async t => {
+  const events = [];
+  let fail = true;
+  const { updater } = await sandbox(t, {
+    request: async url => url === feed ? new Response(manifest()) : new Response(new ReadableStream({
+      start(c) { c.enqueue(fileBytes.subarray(0, 5)); c.enqueue(fileBytes.subarray(5)); c.close(); }
+    })),
+    verifyPlatform: async () => {
+      assert.deepEqual(events.at(-1), [fileBytes.length, fileBytes.length, true]);
+      if (fail) throw Error('rejected');
+    }
+  });
+  await updater.check(signal);
+  const token = updater.offer.token;
+  await assert.rejects(updater.download(token, (...event) => events.push(event)), /rejected/);
+  assert.equal(updater.ready, undefined);
+  const n = fileBytes.length;
+  assert.deepEqual(events, [[0,n,false], [5,n,false], [n,n,false], [n,n,true]]);
+  fail = false;
+  events.length = 0;
+  await updater.download(token, (...event) => events.push(event));
+  assert.equal(events[0][0], 0);
+  assert.equal(updater.ready.token, token);
+  assert.match(downloadLabel(64 * 1048576, 100 * 1048576, false), /64%.*64.0 MB \/ 100.0 MB/);
+  assert.match(downloadLabel(n, n, true), /验证更新包.*100%/);
 });

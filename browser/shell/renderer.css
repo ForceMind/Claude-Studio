@@ -350,3 +350,7 @@ p { margin: 0; color: var(--muted); }
 .claude-link-dialog .claude-link-option input { width: auto; margin: 0; height: auto; accent-color: var(--accent); }
 .claude-link-option:has(:checked) { background: #f9eee8; }
 .claude-link-option small { margin-left: auto; flex: none; }
+
+.settings-card label.account-option { display: flex; gap: 9px; align-items: center; }
+.settings-card .account-option input { width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--accent); }
+.settings-card input:disabled { color: var(--muted); background: #f6f2ee; }

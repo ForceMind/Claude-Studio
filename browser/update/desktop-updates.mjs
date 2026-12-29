@@ -155,14 +155,14 @@ export class DesktopUpdates {
     });
   }
 
-  async download(token) {
+  async download(token, progress = (_written, _total, _verifying) => {}) {
     if (!this.#verifyPlatform || this.#download) throw new Error('当前无法下载更新。');
-    this.#download = this.#downloadCandidate(token);
+    this.#download = this.#downloadCandidate(token, progress);
     try { return await this.#download; }
     finally { this.#download = undefined; }
   }
 
-  async #downloadCandidate(token) {
+  async #downloadCandidate(token, progress) {
     if (this.#ready?.token === token) {
       await this.verifyReady(token);
       return this.ready;
@@ -174,6 +174,7 @@ export class DesktopUpdates {
     const file = path.join(directory, 'ClaudeBrowser-' + candidate.version + this.#target.extension);
     let retained = false;
     try {
+      progress(0, candidate.size, false);
       const response = await this.#request(candidate.url, control, {
         githubRelease: this.#target.isGitHubReleaseAsset?.(candidate) === true
       });
@@ -185,7 +186,9 @@ export class DesktopUpdates {
           size += bytes.byteLength;
           hash.update(bytes);
           await staged.writeFile(bytes);
+          progress(size, candidate.size, false);
         }
+        if (size === candidate.size) progress(size, candidate.size, true);
         if (size !== candidate.size || hash.digest('hex') !== candidate.sha256) {
           throw new ReleaseDataError('更新包的大小或哈希与签名清单不符。');
         }
@@ -317,4 +320,11 @@ export class DesktopUpdates {
       }
     }
   }
+}
+
+export function downloadLabel(written, total, verifying) {
+  const mb = bytes => (bytes / 1048576).toFixed(1);
+  const percent = Math.floor(written * 100 / total);
+  return (verifying ? '正在验证更新包…' : '正在下载更新') +
+    '  ' + percent + '%  ·  ' + mb(written) + ' MB / ' + mb(total) + ' MB';
 }

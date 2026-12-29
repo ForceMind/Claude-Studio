@@ -112,6 +112,7 @@ export class InstanceManager {
   private readonly onChange: () => void;
   private readonly onClaudeLink?: (link: { spaceKey: Account; tabId: string; url: string }) => void;
   private readonly onNavigate?: (event: { spaceKey: Account; tabId: string; url: string; sameDocument: boolean }) => void;
+  private readonly onRecoveryWarning?: (id: Account) => void;
   private readonly onShortcut?: (action: ShortcutAction) => void;
   private activeId: Account | null = null;
   private pendingClaudeLink: PendingClaudeLink | null = null;
@@ -128,6 +129,7 @@ export class InstanceManager {
     onChange?: () => void;
     onClaudeLink?: (link: { spaceKey: Account; tabId: string; url: string }) => void;
     onNavigate?: (event: { spaceKey: Account; tabId: string; url: string; sameDocument: boolean }) => void;
+    onRecoveryWarning?: (id: Account) => void;
     onShortcut?: (action: ShortcutAction) => void;
   }) {
     this.dataRoot = path.resolve(options.dataRoot);
@@ -137,6 +139,7 @@ export class InstanceManager {
     this.onChange = options.onChange ?? (() => {});
     this.onClaudeLink = options.onClaudeLink;
     this.onNavigate = options.onNavigate;
+    this.onRecoveryWarning = options.onRecoveryWarning;
     this.onShortcut = options.onShortcut;
     for (const spec of options.accounts) {
       this.registerAccount(spec);
@@ -306,6 +309,7 @@ export class InstanceManager {
       userDataDir: entry.userDataDir,
       proxyPort: effectivePort,
       profile: entry.spec.profile,
+      recoveryRoot: entry.spec.profile.restoreSession && !isMailboxSpace(accountId) ? this.dataRoot : undefined,
       initialUrl: firstTab?.url ?? (entry.url || entry.spec.initialUrl),
       initialTabId: firstTab?.id ?? entry.spec.initialTabId
     });
@@ -369,6 +373,8 @@ export class InstanceManager {
           url: msg.url,
           sameDocument: msg.sameDocument
         });
+      } else if (msg.type === 'recovery-warning') {
+        this.onRecoveryWarning?.(entry.spec.accountId);
       } else if (msg.type === 'shortcut') {
         this.onShortcut?.(msg.action);
       } else if (msg.type === 'claude-link') {

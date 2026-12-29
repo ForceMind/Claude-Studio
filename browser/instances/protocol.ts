@@ -61,6 +61,7 @@ export type InstanceLaunchConfig = {
   userDataDir: string;
   proxyPort: number;
   profile: Profile;
+  recoveryRoot?: string;
   initialUrl: string;
   initialTabId?: string;
   trustedCertPemPath?: string;
@@ -109,6 +110,7 @@ export type WorkerToHostMessage =
     }
   | { type: 'claude-link'; spaceKey: Account; tabId: string; url: string }
   | { type: 'navigated'; spaceKey: Account; tabId: string; url: string; sameDocument: boolean }
+  | { type: 'recovery-warning' }
   | { type: 'shortcut'; action: ShortcutAction }
   | { type: 'focused' }
   | { type: 'command-result'; id: string; ok: boolean; value?: unknown; error?: string }

@@ -1,8 +1,10 @@
 import path from 'node:path';
+import { pruneRecovery, trackRecovery } from './session-recovery';
+import { appliedProfile, lookupRegion } from './exit-locale';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, screen, session, WebContentsView } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, safeStorage, screen, session, WebContentsView } from 'electron';
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions, WebContents } from 'electron';
 import { addMailbox, addProfile, checkPort, checkProfile, loadSettings, moveProfile, removeProfile, saveSettings } from '../settings.mjs';
 import { effectiveMailbox } from '../preferences.mjs';
@@ -51,6 +53,7 @@ app.enableSandbox();
 
 type Space = Awaited<ReturnType<AccountNetwork['connect']>>;
 type LiveTab = {
+  recovery?: ReturnType<typeof trackRecovery>;
   account: Account;
   mailboxId?: string;
   handoff?: boolean;
@@ -174,10 +177,11 @@ function activeEnvironment(): ShellState['environment'] {
         : 'pending';
     const effectivePort = effectiveProxyPort(activeTab.mailboxId ? undefined : settings.profiles[account], settings.port);
     const status: ShellState['status'] = !effectivePort ? 'unset' :
+      !activeTab.mailboxId && locales.get(account)?.starting ? 'connecting' :
       snap?.status === 'running' ? 'online' : snap?.status === 'starting' ? 'connecting' : 'offline';
     return {
       configured: configuredPageEnvironment(
-        settings.profiles[account], app.getPreferredSystemLanguages(), Intl.DateTimeFormat().resolvedOptions().timeZone
+        appliedProfile(settings.profiles[account]), app.getPreferredSystemLanguages(), Intl.DateTimeFormat().resolvedOptions().timeZone
       ),
       page, pageOrigin, application, renderers,
       processIsolation: 'isolated-instance',
@@ -185,7 +189,7 @@ function activeEnvironment(): ShellState['environment'] {
       clientHintsScope: application !== 'applied' ? undefined : snap?.clientHintsScope,
       versions: { electron: process.versions.electron, chromium: process.versions.chrome },
       status,
-      exit: instanceExits.get(account) ?? { state: 'unmeasured' }
+      ...localeStatus(account, instanceExits.get(account) ?? { state: 'unmeasured' })
     };
   }
   const entry = live.get(tabId);
@@ -200,7 +204,7 @@ function activeEnvironment(): ShellState['environment'] {
   else if (pageOrigin && entry.environment) page = entry.environment;
   return {
     configured: configuredPageEnvironment(
-      settings.profiles[account], app.getPreferredSystemLanguages(), Intl.DateTimeFormat().resolvedOptions().timeZone
+      appliedProfile(settings.profiles[account]), app.getPreferredSystemLanguages(), Intl.DateTimeFormat().resolvedOptions().timeZone
     ),
     page, pageOrigin, application,
     renderers: application === 'mailbox' ? 'mailbox' :
@@ -210,8 +214,8 @@ function activeEnvironment(): ShellState['environment'] {
     clientHintsScope: application !== 'applied' ? undefined :
       typeof entry?.space.session.setRestrictHighEntropyUserAgentHints === 'function' ? 'native' : 'page',
     versions: { electron: process.versions.electron, chromium: process.versions.chrome },
-    status: network.status(account, settings.port),
-    exit: network.exits.read(account)
+    status: network.status(account, effectiveProxyPort(settings.profiles[account], settings.port)),
+    ...localeStatus(account, network.exits.read(account))
   };
 }
 
@@ -223,6 +227,7 @@ function snapshot(): ShellState {
     const activeSnap = instances.has(activeSpaceKey) ? instances.snapshot(activeSpaceKey) : undefined;
     const effectivePort = effectiveProxyPort(activeTab?.mailboxId ? undefined : settings.profiles[account], settings.port);
     const status: ShellState['status'] = !effectivePort ? 'unset' :
+      !activeTab?.mailboxId && locales.get(account)?.starting ? 'connecting' :
       activeSnap?.status === 'running' ? 'online' : activeSnap?.status === 'starting' ? 'connecting' : 'offline';
     return {
       account, active: space.active, canRestore: space.closed.length > 0,
@@ -235,7 +240,7 @@ function snapshot(): ShellState {
           ...tab,
           url: remote?.url ?? tab.url,
           title: remote?.title,
-          loading: remote?.loading ?? (snap?.status === 'starting'),
+          loading: remote?.loading ?? (snap?.status === 'starting' || (!tab.mailboxId && !!locales.get(account)?.starting && tab.id === space.active)),
           back: remote?.back ?? false,
           forward: remote?.forward ?? false,
           error: failures.get(tab.id) ?? crashError
@@ -266,7 +271,8 @@ function layout(): void {
     const activeSpace = pageSpace(account, selected().mailboxId);
     const crashed = instances.has(activeSpace) && instances.snapshot(activeSpace).status === 'crashed';
     const effectivePort = effectiveProxyPort(selected().mailboxId ? undefined : settings.profiles[account], settings.port);
-    instances.setHostVisible(!pageOverlay() && win.isVisible() && !win.isMinimized() && !crashed && Boolean(effectivePort));
+    instances.setHostVisible(instances.active === activeSpace && !pageOverlay() && win.isVisible() && !win.isMinimized() && !crashed && Boolean(effectivePort) &&
+      (selected().mailboxId !== undefined || !locales.get(account)?.starting));
     instances.setContentBounds({ x: content.x, y: content.y + shellHeight, width: pageWidth, height: pageHeight });
     return;
   }
@@ -437,6 +443,7 @@ function prepareUpdateExit(): Promise<void> {
     if (!win || win.isDestroyed() || closing) throw new Error('应用窗口已经开始关闭。');
     saved.bounds = { ...win.getNormalBounds(), maximized: win.isMaximized() };
     flushState();
+    await Promise.all([...live.values()].map(entry => entry.recovery?.flush()));
     await network.flushStorage();
     if (closing) throw new Error('应用窗口已经开始关闭。');
   });
@@ -446,6 +453,11 @@ function serialize<T>(run: () => Promise<T> | T): Promise<T> {
   const result = queued.then(run);
   queued = result.catch(() => {});
   return result;
+}
+
+function recoveryWarning(id: Account) {
+  if (!closing && Object.hasOwn(settings.profiles, id))
+    notify(accountLabel(id) + ' 的本机恢复记录不可用，请检查本机加密和资料目录。');
 }
 
 function notify(message: string): void {
@@ -614,6 +626,9 @@ function constructTab(owner: Account, tab: Tab, space: Space, guest?: WebContent
   view.setBackgroundColor('#ffffff');
   win!.contentView.addChildView(view);
   const entry: LiveTab = { account: owner, mailboxId: tab.mailboxId, handoff: handoffTargets.has(tab.id), space, view, visible: false, page: {} };
+  if (!tab.mailboxId && settings.profiles[owner].restoreSession) {
+    entry.recovery = trackRecovery(contents, root, owner, tab.id, safeStorage, () => recoveryWarning(owner));
+  }
   live.set(tab.id, entry);
   configureRemote(contents, owner, space, tab.id, tab.mailboxId);
   function update(patch: Page = {}): void {
@@ -743,7 +758,7 @@ function mount(owner: Account, tab: Tab): Promise<LiveTab | undefined> {
   if (existing && !existing.view.webContents.isDestroyed()) return Promise.resolve(existing);
   const mailboxId = tab.mailboxId;
   if (mailboxId && !Object.hasOwn(settings.mailboxes, mailboxId)) return Promise.resolve(undefined);
-  const profile = mailboxId ? { language: 'system', zone: 'system', mail: '' } : settings.profiles[owner];
+  const profile = mailboxId ? { language: 'system', zone: 'system', mail: '' } : appliedProfile(settings.profiles[owner]);
   const targetPort = effectiveProxyPort(mailboxId ? undefined : profile, settings.port);
   if (!targetPort || closing || resettingAccount === owner) return Promise.resolve(undefined);
   failures.delete(tab.id);
@@ -800,7 +815,7 @@ function syncInstanceSpecs(): void {
     const firstTab = work?.tabs.find(t => t.id === work.active && !t.mailboxId) ?? work?.tabs.find(t => !t.mailboxId);
     instances.registerAccount({
       accountId: id,
-      profile,
+      profile: appliedProfile(profile),
       proxyPort: effectiveProxyPort(profile, settings.port) ?? undefined,
       initialUrl: firstTab?.url || home,
       initialTabId: firstTab?.id
@@ -816,7 +831,84 @@ function syncInstanceSpecs(): void {
   }
 }
 
+type Lookup = { starting: boolean; controller: AbortController; exit: ExitState; region?: string; deferred?: boolean;
+  resume?: () => void };
+const locales = new Map<Account, Lookup>();
+
+function forgetLocale(id: Account) {
+  locales.get(id)?.controller.abort();
+  locales.delete(id);
+}
+
+function localeStatus(id: Account, exit: ExitState) {
+  const lookup = locales.get(id);
+  if (!settings.profiles[id].autoLocale || selected().mailboxId) return { exit };
+  return { exit: lookup?.exit ?? { state: 'unmeasured' as const },
+    localeRegion: lookup?.region, localePending: lookup?.deferred };
+}
+
+function matchLocale(id: Account, port: number, manualTab?: string): Lookup {
+  forgetLocale(id);
+  const task: Lookup = { starting: !manualTab, controller: new AbortController(), exit: { state: 'checking' } };
+  locales.set(id, task);
+  const valid = () => !closing && locales.get(id) === task && settings.profiles[id]?.autoLocale &&
+    effectiveProxyPort(settings.profiles[id], settings.port) === port;
+  const relevant = () => account === id && selected().id === manualTab && environmentVisible() && !panel;
+  const run = async () => {
+    const partition = session.fromPartition('locale-' + id, { cache: false });
+    const result = await lookupRegion(partition, port, task.controller.signal);
+    await serialize(async () => {
+      if (!valid()) return;
+      const profile = settings.profiles[id];
+      const matchedLocale = { language: result.language, zone: result.zone };
+      const prior = appliedProfile(profile);
+      const changed = prior.language !== result.language || prior.zone !== result.zone;
+      task.region = result.region;
+      if (manualTab && changed) {
+        const accepted = relevant() && win && (await dialog.showMessageBox(win, {
+          type: 'question', message: '应用新的语言和时区？',
+          detail: result.region + ' · ' + result.language + ' · ' + result.zone +
+            '。将重新打开此账号的网页并关闭它的弹窗。',
+          buttons: ['暂不更改', '重新打开并应用'], defaultId: 0, cancelId: 0
+        })).response === 1;
+        if (!valid()) return;
+        if (accepted && relevant()) await updateSettings(id, settings.port!, profile, matchedLocale);
+        else task.deferred = true;
+      } else if (!profile.matchedLocale || changed) {
+        const next = { ...settings, profiles: { ...settings.profiles, [id]: { ...profile, matchedLocale } } };
+        await storeAccountSettings(next);
+        settings = next;
+      }
+      task.exit = { state: 'checked', address: result.address, checkedAt: Date.now() };
+    });
+  };
+  void run().catch(() => {
+    task.exit = { state: 'failed', checkedAt: Date.now() };
+    task.region = undefined;
+  }).finally(() => {
+    if (!valid()) return;
+    task.starting = false;
+    const resume = task.resume;
+    task.resume = undefined;
+    resume?.();
+    publish();
+  });
+  return task;
+}
+
 function showTab(owner = account, tab = selected(), target?: string, focus = true): void {
+  const profile = settings.profiles[owner];
+  const port = effectiveProxyPort(profile, settings.port);
+  if (!tab.mailboxId && profile.autoLocale && port && !closing && resettingAccount !== owner) {
+    const task = locales.get(owner) ?? matchLocale(owner, port);
+    if (task.exit.state === 'checking' && task.starting) {
+      task.resume = () => {
+        if (owner === account && tab.id === workspace().active) showTab(owner, tab, target, focus);
+      };
+      publish();
+      return;
+    }
+  }
   if (instances) {
     publish();
     const targetPort = effectiveProxyPort(tab.mailboxId ? undefined : settings.profiles[owner], settings.port);
@@ -871,6 +963,7 @@ function closeView(id: string): void {
   failures.delete(id);
   const entry = live.get(id);
   if (!entry) return;
+  entry.recovery?.dispose();
   live.delete(id);
   if (win && !win.isDestroyed() && entry.cachedMute === undefined) win.contentView.removeChildView(entry.view);
   if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close({ waitForBeforeUnload: false });
@@ -1077,6 +1170,7 @@ async function resetAccount(id: Account, remove: boolean): Promise<void> {
   if (response !== 1 || closing) return;
   resettingAccount = id;
   try {
+    forgetLocale(id);
     await closeAccountContents(id);
     if (closing) return;
     if (instances) {
@@ -1086,6 +1180,7 @@ async function resetAccount(id: Account, remove: boolean): Promise<void> {
     } else {
       await network.clearAccountData(id, settings.profiles[id]);
     }
+    pruneRecovery(root, id);
     if (remove) {
       await saveSettings(root, next);
       settings = next;
@@ -1114,13 +1209,16 @@ async function storeAccountSettings(next: Settings): Promise<void> {
   }
 }
 
-async function updateSettings(id: Account, port: number, draft: Profile): Promise<void> {
+async function updateSettings(id: Account, port: number, draft: Profile, match?: Profile['matchedLocale']): Promise<void> {
   knownAccount(id);
   checkPort(port);
-  const profile: Profile = checkProfile({ fingerprint: settings.profiles[id].fingerprint, ...draft });
+  const profile: Profile = checkProfile({ fingerprint: settings.profiles[id].fingerprint, ...draft,
+    matchedLocale: match ?? settings.profiles[id].matchedLocale });
+  const oldPort = settings.port;
   const portChanged = settings.port !== port;
   const previous = settings.profiles[id];
-  const preferencesChanged = !sameAccountEnvironment(previous, profile);
+  const preferencesChanged = !sameAccountEnvironment(previous, profile) ||
+    !!previous.autoLocale !== !!profile.autoLocale || !!previous.restoreSession !== !!profile.restoreSession;
   const affected = new Set(portChanged ? [...Object.keys(settings.profiles), ...Object.keys(settings.mailboxes).map(mailboxSpaceKey)] :
     preferencesChanged ? [id] : []);
   const next = { ...settings, port, profiles: { ...settings.profiles, [id]: profile } };
@@ -1128,6 +1226,13 @@ async function updateSettings(id: Account, port: number, draft: Profile): Promis
   settings = next;
   settingsDirty = false;
   if (portChanged) productionUpdates?.proxyChanged();
+  for (const key of affected) {
+    if (key === id && match) continue;
+    if ((key === id && !!profile.autoLocale !== !!previous.autoLocale) ||
+        effectiveProxyPort(next.profiles[key], port) !== effectiveProxyPort(key === id ? previous : next.profiles[key], oldPort))
+      forgetLocale(key);
+  }
+  await Promise.all([...live.values()].filter(entry => affected.has(entry.account)).map(entry => entry.recovery?.flush()));
   if (previous.mail !== profile.mail && profile.mail) {
     for (const tab of [...workspace(id).tabs, ...workspace(id).closed].filter(tab => tab.destination === 'mail' && !tab.mailboxId)) {
       tab.url = profile.mail;
@@ -1137,17 +1242,26 @@ async function updateSettings(id: Account, port: number, draft: Profile): Promis
   }
   for (const [tabId, entry] of live) if (affected.has(pageSpace(entry.account, entry.mailboxId))) closeView(tabId);
   for (const [owner, work] of Object.entries(saved.workspaces)) {
-    for (const tab of work.tabs) if (affected.has(pageSpace(owner, tab.mailboxId))) pending.delete(tab.id);
+    for (const tab of work.tabs) if (affected.has(pageSpace(owner, tab.mailboxId))) {
+      pending.delete(tab.id);
+      instancePageEnv.delete(tab.id);
+    }
   }
   for (const [popup, data] of popups) if (affected.has(pageSpace(data.account, data.mailboxId))) popup.destroy();
   await Promise.all([...affected].map(key => network.disconnect(key)));
   if (instances) {
     syncInstanceSpecs();
     await Promise.all([...affected].map(async key => {
-      if (instances!.has(key) && instances!.snapshot(key).status === 'running') {
-        await instances!.restart(key);
+      instanceExits.delete(key);
+      if (instances!.has(key) && ['running', 'starting'].includes(instances!.snapshot(key).status)) {
+        if (settings.profiles[key]?.autoLocale && !locales.has(key)) await instances!.stop(key);
+        else await instances!.restart(key);
       }
     }));
+  }
+  if (previous.restoreSession && !profile.restoreSession) {
+    try { pruneRecovery(root, id); }
+    catch { recoveryWarning(id); }
   }
   try {
     await network.applyNativeClientHints(id, profile);
@@ -1158,6 +1272,10 @@ async function updateSettings(id: Account, port: number, draft: Profile): Promis
   if (closing) return;
   panel = null;
   if (preferencesChanged && id === account) environmentOpen = true;
+  // A setting can be edited while viewing another account or a shared mailbox.
+  const nextPort = effectiveProxyPort(profile, port);
+  if (profile.autoLocale && nextPort && !locales.has(id) && (id !== account || selected().mailboxId))
+    matchLocale(id, nextPort);
   win?.setTitle(accountLabel() + ' · Claude Browser');
   refreshMenu();
   showTab();
@@ -1333,7 +1451,10 @@ async function dispatch(command: Command): Promise<void> {
       if (!environmentVisible() || command.id !== account || command.tabId !== workspace().active)
         throw new Error('环境卡已切换，请在当前账户重新检测。');
       readActivePageEnvironment(true);
-      if (instances) {
+      if (settings.profiles[account].autoLocale && !tab.mailboxId) {
+        const port = effectiveProxyPort(settings.profiles[account], settings.port);
+        if (port && locales.get(account)?.exit.state !== 'checking') matchLocale(account, port, tab.id);
+      } else if (instances) {
         const snap = instances.has(account) ? instances.snapshot(account) : undefined;
         if (snap?.status === 'running' && instanceExits.get(account)?.state !== 'checking') {
           const targetAccount = account;
@@ -1606,11 +1727,24 @@ function createWindow(): void {
       return;
     }
     closing = true;
+    for (const id of locales.keys()) forgetLocale(id);
     claudeLink = undefined;
     handoffTargets.clear();
     if (win) {
       saved.bounds = { ...win.getNormalBounds(), maximized: win.isMaximized() };
       persist();
+    }
+    const draining = [...live.values()].flatMap(entry => entry.recovery ? [entry.recovery.flush()] : []);
+    if (draining.length && !instances) {
+      event.preventDefault();
+      window.hide();
+      void Promise.allSettled(draining).then(() => {
+        for (const id of [...live.keys(), ...pending.keys()]) closeView(id);
+        for (const popup of popups.keys()) if (!popup.isDestroyed()) popup.destroy();
+        network.close();
+        if (!window.isDestroyed()) window.destroy();
+      });
+      return;
     }
     for (const id of [...live.keys(), ...pending.keys()]) closeView(id);
     for (const popup of popups.keys()) if (!popup.isDestroyed()) popup.destroy();
@@ -1641,7 +1775,7 @@ function createWindow(): void {
     app.quit();
   });
   // Overlap initial space connection and tab preparation with shell window startup.
-  if (settings.port && !instances) void mount(account, selected());
+  if (settings.port && !instances && !settings.profiles[account].autoLocale) void mount(account, selected());
 }
 
 async function pickInstalledData(localRoot: string): Promise<boolean> {
@@ -1709,6 +1843,12 @@ async function start(): Promise<void> {
   settings = await loadSettings(root);
   if (!Object.hasOwn(settings.profiles, account)) account = Object.keys(settings.profiles)[0];
   saved = loadState(root, Object.keys(settings.profiles), settings.mailboxes);
+  for (const [id, work] of Object.entries(saved.workspaces)) {
+    try {
+      pruneRecovery(root, id, settings.profiles[id].restoreSession ?
+        [...work.tabs, ...work.closed].filter(tab => !tab.mailboxId).map(tab => tab.id) : []);
+    } catch { recoveryWarning(id); }
+  }
   if (isolatedInstances) {
     instances = new InstanceManager({
       dataRoot: root,
@@ -1742,6 +1882,7 @@ async function start(): Promise<void> {
           return;
         }
       },
+      onRecoveryWarning: recoveryWarning,
       onShortcut: handleIsolatedShortcut
     });
     syncInstanceSpecs();

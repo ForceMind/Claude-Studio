@@ -93,6 +93,8 @@ function accountSettingsForm(profile: Profile | undefined, id: Account) {
   const localFontsOrigin = profile?.fingerprint?.localFontsOrigin ?? '';
   return {
     name: profile ? profileName(id, profile) : '',
+    autoLocale: profile?.autoLocale ?? false,
+    restoreSession: profile?.restoreSession ?? false,
     language: profile?.language ?? 'en-US',
     zone: profile?.zone ?? 'system',
     mail: effectiveMailbox(profile?.mail ?? ''),
@@ -113,6 +115,7 @@ function SettingsPanel({ state, send }: {
   const [zones] = useState(() => timeZoneOptions());
   const stored = accountSettingsForm(adding ? undefined : state.settings.profiles[id], id);
   const [form, setForm] = useState(stored);
+  const match = form.autoLocale && !adding ? state.settings.profiles[id]?.matchedLocale : undefined;
   const [port, setPort] = useState(state.settings.port?.toString() ?? '');
   const [saving, setSaving] = useState(false);
   const [managing, setManaging] = useState(false);
@@ -128,6 +131,7 @@ function SettingsPanel({ state, send }: {
     catch { originError = '请填写完整的 HTTPS 来源，不含路径或参数。'; }
   }
   const dirty = port !== (state.settings.port?.toString() ?? '') ||
+    form.autoLocale !== stored.autoLocale || form.restoreSession !== stored.restoreSession ||
     form.name !== stored.name || form.language !== stored.language || form.zone !== stored.zone ||
     form.mail !== stored.mail || form.proxyPort !== stored.proxyPort || form.fontAccess !== stored.fontAccess || form.limitClientHints !== stored.limitClientHints ||
     !sameDeviceFingerprint(form.device, stored.device) ||
@@ -192,6 +196,7 @@ function SettingsPanel({ state, send }: {
     }
     const trimmedProxy = form.proxyPort.trim();
     const profile: Profile = {
+      autoLocale: form.autoLocale, restoreSession: form.restoreSession,
       name: form.name.trim(), language: form.language.trim(), zone: form.zone.trim(), mail: form.mail.trim(),
       ...(trimmedProxy ? { proxyPort: Number(trimmedProxy) } : {}),
       fingerprint: { version: 1, localFontsOrigin, limitClientHints: form.limitClientHints, device: form.device }
@@ -260,13 +265,24 @@ function SettingsPanel({ state, send }: {
     </label>
     <fieldset className="font-access-settings" disabled={busy}>
       <legend>账号环境 · {form.name.trim() || '新账号'}</legend>
+      <label className="account-option">
+        <input type="checkbox" checked={form.autoLocale}
+          onChange={e => setForm({ ...form, autoLocale: e.target.checked })}/>
+        根据代理出口自动匹配语言和时区
+      </label>
+      <p className="hint">开启后，启动账号或更换代理时通过该代理向 ipapi.is 查询地区。服务可见出口 IP，失败时沿用原设置。</p>
       <div className="field-pair">
+      {form.autoLocale ? <>
+        <label>网页语言<input readOnly disabled value={match ? languageOptions.find(l => l.value === match.language)?.label ?? match.language : '保存后匹配'}/></label>
+        <label>时区<input readOnly disabled value={match ? zoneWithCity(match.zone) : '保存后匹配'}/></label>
+      </> : <>
       <PreferenceField key={id + '-language'} label="网页语言" presets={languageOptions}
         discouraged={chineseLanguage} value={form.language} change={language => setForm({ ...form, language })}
         customLabel="自定义语言代码" placeholder="例如 en-CA" disabled={busy}/>
       <PreferenceField key={id + '-zone'} label="时区" presets={zones} discouraged={chineseZone}
         value={form.zone} change={zone => setForm({ ...form, zone })}
         customLabel="自定义 IANA 时区" placeholder="例如 America/Toronto" disabled={busy}/>
+      </>}
         <label>本机字体访问
           <select value={form.fontAccess} onChange={event => {
             setForm({ ...form, fontAccess: event.target.value });
@@ -305,6 +321,15 @@ function SettingsPanel({ state, send }: {
       </div>
       <p id="font-access-hint" className="hint">字体授权仅限指定网站的顶层页面。限制详细信息时，基本浏览器标识仍可读取。</p>
       <p className="hint">时区按当地规则切换夏令时。{!adding && '修改环境只会重新打开所选账号的网页并关闭它的弹窗。'}</p>
+    </fieldset>
+    <fieldset className="font-access-settings" disabled={busy}>
+      <legend>重启恢复</legend>
+      <label className="account-option">
+        <input type="checkbox" checked={form.restoreSession}
+          onChange={e => setForm({ ...form, restoreSession: e.target.checked })}/>
+        恢复此账号的 Claude 草稿和阅读位置
+      </label>
+      <p className="hint">仅在本机加密保存，优先保留网页已有草稿。不保存邮箱、登录表单或附件。关闭并保存会清除此账号的本机恢复记录。</p>
     </fieldset>
     <PreferenceField key={id + '-mail'} label="此账号的旧邮箱" presets={mailboxOptions} discouraged={chineseMailbox}
       value={form.mail} change={mail => setForm({ ...form, mail })} customLabel="自定义 HTTPS 邮箱主页"
@@ -456,8 +481,8 @@ function EnvironmentCard({ state, environment, send }: {
     mailbox: '当前为共享邮箱，不参与账号进程对照'
   }[environment.renderers];
   const rows = [
-    ['网页语言', (profile.language === 'system' ? '系统 · ' : '') + configured.language, reading?.language],
-    ['网页时区', (profile.zone === 'system' ? '系统 · ' : '') + zoneWithCity(configured.zone),
+    ['网页语言', (!profile.matchedLocale && profile.language === 'system' ? '系统 · ' : '') + configured.language, reading?.language],
+    ['网页时区', (!profile.matchedLocale && profile.zone === 'system' ? '系统 · ' : '') + zoneWithCity(configured.zone),
       reading && zoneWithCity(reading.zone)],
     ['本机字体访问', fontOrigin ? '指定网站' : '阻止', fontPermissionText[fontStatus]],
     ['详细浏览器信息', profile.fingerprint?.limitClientHints ? '限制' : '标准', hintsStatus]
@@ -511,10 +536,16 @@ function EnvironmentCard({ state, environment, send }: {
         <dt>实际出口</dt>
         <dd aria-live="polite" aria-atomic="true">
           {exit.state === 'checked' ? <code className="exit-address">{exit.address}</code> : exit.state === 'unmeasured' && status !== 'online' ? '代理连通后可测' : exitText[exit.state]}
+          {!mailbox && environment.localeRegion && <small>{environment.localeRegion}</small>}
           {(exit.state === 'checked' || exit.state === 'failed') &&
             <small>{exit.state === 'checked' ? '成功于' : '失败于'} {detectedTime.format(exit.checkedAt)}（本机时间）</small>}
         </dd>
       </div>
+      {!mailbox && profile.autoLocale && <div><dt>匹配方式</dt>
+        <dd aria-live="polite">跟随代理出口
+          {exit.state === 'failed' && <small>地区查询失败，沿用{profile.matchedLocale ? '上次匹配' : '手动设置'}。</small>}
+          {environment.localePending && <small>新地区尚未应用，刷新检测可重试。</small>}
+        </dd></div>}
     </dl>
     <section className="environment-font-access" aria-label="账号环境对照">
       <h3>{name} 的环境</h3>
@@ -600,7 +631,9 @@ function EnvironmentCard({ state, environment, send }: {
       <button type="button" className="secondary"
         onClick={() => void send({ type: 'settings', open: true })}>账户设置</button>
     </div>
-    <p className="environment-source">代理连通时，刷新会通过当前账号代理向 ipify 查询出口 IP。</p>
+    <p className="environment-source">{!mailbox && profile.autoLocale ?
+      '刷新会通过当前账号代理向 ipapi.is 查询出口地区。应用变化前会先确认。' :
+      '代理连通时，刷新会通过当前账号代理向 ipify 查询出口 IP。'}</p>
   </aside>;
 }
 

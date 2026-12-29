@@ -49,7 +49,7 @@ async function until(condition) {
 }
 
 async function start(t, release, {
-  port = 30202, decisions = [], isolated = false, failClear, fakePages = false, installed, savedSettings = defaults, failSettingsSave, failStateSave, afterSelectionWrite, applyNativeHints
+  regionFetch, updateFetch, port = 30202, decisions = [], isolated = false, failClear, fakePages = false, installed, savedSettings = defaults, failSettingsSave, failStateSave, afterSelectionWrite, applyNativeHints
 } = {}) {
   const parent = path.resolve(tmpdir());
   const root = await mkdtemp(path.join(parent, 'claude-production-shell-'));
@@ -107,7 +107,10 @@ async function start(t, release, {
       return {
         webRequest: { onBeforeSendHeaders() {} }, async setProxy(config) { proxy = config; },
         async closeAllConnections() {}, async resolveProxy() { return 'PROXY 127.0.0.1:43210'; },
-        async fetch(url) { requests.push(url); return new Response(url === setupFeed ? setupEnvelope : envelope); }
+        async fetch(url, options) { requests.push(url);
+          if (name === 'claude-release-updates' && updateFetch) return updateFetch(url);
+          if (name.startsWith('locale-') && regionFetch) return regionFetch(name, url, options);
+          return new Response(url === setupFeed ? setupEnvelope : envelope); }
       };
     }
   };
@@ -131,6 +134,7 @@ async function start(t, release, {
       this.emit('closed');
       return true;
     }
+    setProgressBar(value) { this.progress = value; }
     setTitle() {}
     setAppDetails(details) { this.details = details; }
     setMenuBarVisibility() {}
@@ -170,7 +174,9 @@ async function start(t, release, {
     screen: { getAllDisplays: () => [] },
     ipcMain: { handle: (name, fn) => handlers.set(name, fn), on: (name, fn) => events.set(name, fn) },
     Menu: {
-      buildFromTemplate: entries => entries,
+      buildFromTemplate: entries => Object.assign(entries, {
+        popup: () => { currentWindow.popup = entries; }
+      }),
       setApplicationMenu: entries => { menu = entries; },
       getApplicationMenu: () => ({ getMenuItemById: id => menu.flatMap(item => item.submenu).find(item => item.id === id) })
     },
@@ -952,4 +958,96 @@ test('已挂载页面加载时省去旧地址和重复状态，仍即时发布�
   page.emit('did-navigate', {}, target);
   assert.equal(sent.at(-1).back, true);
   assert.equal(sent.at(-1).error, undefined);
+});
+
+test('自动出口匹配在创建网页前完成，手动更改须确认，查询失败不丢失上次值', windows, async t => {
+  const regions = [
+    { country: 'Japan', timezone: 'Asia/Tokyo' },
+    { country: 'France', timezone: 'Europe/Paris' },
+    { country: 'France', timezone: 'Europe/Paris' }, {}
+  ];
+  const shell = await start(t, null, { fakePages: true, decisions: [0, 1],
+    savedSettings: { ...defaults, profiles: { ...defaults.profiles, A: { ...defaults.profiles.A, autoLocale: true } } },
+    regionFetch(name, url, options) {
+      assert.equal(name, 'locale-A');
+      assert.equal(url, 'https://api.ipapi.is/');
+      assert.equal(options.credentials, 'omit');
+      assert.equal(options.redirect, 'error');
+      return Response.json({ ip: '203.0.113.24', ...regions.shift() });
+    }
+  });
+  shell.window.emit('ready-to-show');
+  await until(() => shell.pages[0]?.webContents.loads);
+  await shell.send({ type: 'environment', open: true });
+  assert.equal(shell.state().environment.configured.language, 'ja-JP');
+  const refresh = async () => {
+    await shell.send({ type: 'check-exit', id: 'A', tabId: shell.state().active });
+    await until(() => shell.state().environment?.exit.state !== 'checking');
+  };
+  await refresh();
+  assert(shell.state().environment.localePending);
+  assert.equal(shell.state().environment.configured.zone, 'Asia/Tokyo');
+  await refresh();
+  await until(() => shell.pages.length === 2);
+  assert.equal(shell.state().environment.configured.language, 'fr-FR');
+  await refresh();
+  assert.equal(shell.state().environment.exit.state, 'failed');
+  assert.deepEqual((await loadSettings(shell.user)).profiles.A.matchedLocale, { language: 'fr-FR', zone: 'Europe/Paris' });
+  assert(!shell.state().settings.profiles.B.autoLocale);
+});
+
+test('账号 A 的出口查询迟到时，切换账号和更换代理都不应用旧响应', windows, async t => {
+  let finish;
+  const shell = await start(t, null, { fakePages: true,
+    savedSettings: { ...defaults, profiles: { ...defaults.profiles, A: { ...defaults.profiles.A, autoLocale: true } } },
+    regionFetch() { return new Promise(resolve => { finish = resolve; }); }
+  });
+  shell.window.emit('ready-to-show');
+  await until(() => finish);
+  assert.equal(shell.pages.length, 0);
+  await shell.send({ type: 'account', id: 'B' });
+  await until(() => shell.pages.length);
+  await shell.send({ type: 'settings', open: true });
+  await shell.send({ type: 'save', id: 'A', port: 30202, profile: { ...defaults.profiles.A, proxyPort: 30203 } });
+  finish(Response.json({ ip: '203.0.113.1', country: 'Japan', timezone: 'Asia/Tokyo' }));
+  await setTimeout(30);
+  assert.equal(shell.state().account, 'B');
+  assert.equal(shell.state().settings.profiles.A.proxyPort, 30203);
+  assert.equal(shell.state().settings.profiles.A.matchedLocale, undefined);
+  assert.equal(shell.state().settings.profiles.B.matchedLocale, undefined);
+});
+
+for (const setup of [false, true]) test((setup ? '安装' : '便携') + '版重新打开菜单读取真实流进度，损坏包不可安装', windows, async t => {
+  let body;
+  const payload = Buffer.alloc(1024 * 1024, 1);
+  const source = signReleaseManifest({
+    schema: 1, product, channel: 'stable', platform: 'win32', arch: 'x64', edition: setup ? 'setup' : undefined,
+    version: '0.5.1', sequence: 10, expiresAt: Date.now() + 600_000,
+    size: payload.length, sha256: sha256(payload),
+    url: setup ? setupBase + 'ClaudeBrowser-Setup.exe' : base + 'ClaudeBrowser.exe'
+  }, privateKey);
+  const shell = await start(t, { config: setup ? setupPolicy : policy, verifierHash: '1'.repeat(64) }, {
+    installed: setup ? 'reuse' : undefined, decisions: [1],
+    updateFetch(url) {
+      if (url === (setup ? setupFeed : feed)) return new Response(source);
+      return new Response(new ReadableStream({ start(controller) { body = controller; } }));
+    }
+  });
+  await until(() => shell.menu().some(item => item.label.startsWith('下载并验包')));
+  shell.menu().find(item => item.label.startsWith('下载并验包')).click();
+  await until(() => body);
+  body.enqueue(payload.subarray(0, payload.length / 2));
+  await until(() => shell.window.progress === 0.5);
+  for (let n = 0; n < 2; n++) {
+    await shell.send({ type: 'menu', menu: 'app' });
+    const updates = shell.window.popup.find(item => item.label === '更新').submenu;
+    assert.match(updates[0].label, /50%.*0.5 MB \/ 1.0 MB/);
+    assert.equal(updates.find(item => item.label === '检查更新').enabled, false);
+  }
+  body.enqueue(Buffer.alloc(payload.length / 2));
+  body.close();
+  await until(() => shell.window.progress === -1);
+  assert.match(shell.menu()[0].label, /失败/);
+  assert(!shell.menu().some(item => item.label.startsWith('退出并安装')));
+  assert.equal(shell.menu().find(item => item.label === '检查更新').enabled, true);
 });

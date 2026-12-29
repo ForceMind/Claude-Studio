@@ -1,0 +1,173 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { runInNewContext } from 'node:vm';
+import { recoveryPage, recoveryStore, trackRecovery, pruneRecovery } from '../shell/session-recovery.ts';
+import { checkProfile, defaults } from '../settings.mjs';
+import { parseRegion } from '../shell/exit-locale.ts';
+
+const page = '/chat/11111111-2222-3333-4444-555555555555';
+const url = 'https://claude.ai' + page;
+const draft = '旅行计划\n<keep as text>';
+function fixture(t) {
+  const root = mkdtempSync(path.join(tmpdir(), 'recovery-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const key = randomBytes(32);
+  const vault = {
+    isEncryptionAvailable: () => true,
+    encryptString(input) {
+      const iv = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', key, iv);
+      return Buffer.concat([iv, cipher.update(input), cipher.final(), cipher.getAuthTag()]);
+    },
+    decryptString(blob) {
+      const decipher = createDecipheriv('aes-256-gcm', key, blob.subarray(0, 12));
+      decipher.setAuthTag(blob.subarray(-16));
+      return Buffer.concat([decipher.update(blob.subarray(12, -16)), decipher.final()]).toString();
+    }
+  };
+  const store = (id = 'A', tab = 't1') => recoveryStore(root, id, tab, vault);
+  function open(id = 'A', tab = 't1', href = url) {
+    const pane = { scrollTop: 0, scrollHeight: 2000, clientHeight: 500 };
+    const listeners = {};
+    const window = { addEventListener: (name, fn) => { listeners[name] = fn; } };
+    window.top = window;
+    const editor = {
+      isConnected: true, getClientRects: () => [{}], children: [], innerText: '',
+      closest: () => null, querySelector: () => null,
+      replaceChildren(...nodes) { this.children = nodes; },
+      dispatchEvent(e) { assert.equal(e.type, 'input'); }
+    };
+    const document = {
+      querySelector: selector => selector.startsWith('div.ProseMirror') ? editor : null,
+      scrollingElement: pane, createElement: tag => ({ tagName: tag.toUpperCase(), append() {} })
+    };
+    const context = {
+      window, document, location: new URL(href), HTMLTextAreaElement: class {},
+      InputEvent: class { constructor(type) { this.type = type; } }
+    };
+    let warnings = 0;
+    const contents = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false, getURL: () => context.location.href,
+      async executeJavaScriptInIsolatedWorld(world, [{ code }]) {
+        assert.equal(world, 1002);
+        return runInNewContext(code, context);
+      }
+    });
+    const recorder = trackRecovery(contents, root, id, tab, vault, () => warnings++);
+    t.after(recorder.dispose);
+    return { ...recorder, editor, pane, context, listeners, contents, warnings: () => warnings,
+      async load() { contents.emit('dom-ready'); await recorder.flush(); } };
+  }
+  return { root, vault, store, open };
+}
+
+test('合成重启按账号、标签和对话恢复明文内容与滚动位置，磁盘只有密文', async t => {
+  const { root, open, store } = fixture(t);
+  const a = open();
+  a.editor.innerText = draft;
+  a.pane.scrollTop = 425;
+  await a.load();
+  a.dispose();
+  const files = readdirSync(root, { recursive: true }).filter(f => f.endsWith('.bin'));
+  assert.equal(files.length, 1);
+  const bytes = readFileSync(path.join(root, files[0]));
+  for (const secret of [draft, page, '旅行计划']) assert(!bytes.includes(secret));
+  assert.equal(store('B').read(page), undefined);
+  assert.equal(store('A', 't2').read(page), undefined);
+  assert.equal(store().read('/new'), undefined);
+  const b = open('B');
+  await b.load();
+  assert.equal(b.editor.children.length, 0);
+  assert.equal(b.pane.scrollTop, 0);
+  const next = open();
+  await next.load();
+  assert.equal(next.editor.children.map(n => n.textContent).join('\n'), draft);
+  assert.equal(next.pane.scrollTop, 425);
+  assert.equal(next.warnings(), 0);
+  next.editor.children = [];
+  await next.flush();
+  assert.equal(store().read(page).text, '');
+});
+
+test('等待编辑器和历史消息，保留网页草稿，用户滚动或输入后不再回填', async t => {
+  const { open, store } = fixture(t);
+  store().write({ page, text: draft, scroll: 886 });
+  const tab = open();
+  tab.editor.isConnected = false;
+  await tab.load();
+  tab.listeners.input({ type: 'input', isTrusted: true });
+  tab.editor.isConnected = true;
+  tab.pane.scrollHeight = 600;
+  await tab.flush();
+  assert.equal(tab.editor.children.length, 0);
+  tab.listeners.wheel({ type: 'wheel', isTrusted: true });
+  tab.pane.scrollHeight = 2000;
+  tab.pane.scrollTop = 80;
+  await tab.flush();
+  assert.equal(tab.pane.scrollTop, 80);
+  assert.equal(store().read(page).text, '');
+  tab.dispose();
+  store().write({ page, text: draft, scroll: 100 });
+  const next = open();
+  next.editor.innerText = '网页版本';
+  await next.load();
+  assert.equal(store().read(page).text, '网页版本');
+  assert.equal(next.editor.children.length, 0);
+});
+
+test('新对话发送后不回填，邮箱、登录、外站、嵌入页及带参数页面不记录', async t => {
+  const { open, store } = fixture(t);
+  for (const address of ['https://mail.google.com/', url + '?token=test', url + '#test',
+    'https://claude.ai/login', 'https://claude.ai/oauth', 'http://claude.ai/', 'https://claude.ai.example.test/'])
+    assert.equal(recoveryPage(address), undefined);
+  const tab = open('A', 't1', 'https://claude.ai/new');
+  tab.editor.innerText = draft;
+  await tab.load();
+  assert.deepEqual(store().read('/new'), { page: '/new', text: draft, scroll: null });
+  tab.context.location = new URL(url);
+  tab.contents.emit('did-navigate-in-page', {}, url, true);
+  tab.context.window.top = {};
+  await tab.flush();
+  assert.equal(store().read('/new'), undefined);
+  assert.equal(store().read(page), undefined);
+});
+
+test('关闭恢复仅清理指定账号，加密不可用时不写明文，迟到结果不能写回', async t => {
+  const { open, store, root, vault } = fixture(t);
+  const data = { text: draft, scroll: 1, page };
+  store().write(data);
+  store('B').write(data);
+  const tab = open();
+  let finish;
+  tab.contents.executeJavaScriptInIsolatedWorld = () => new Promise(resolve => { finish = resolve; });
+  tab.contents.emit('dom-ready');
+  tab.dispose();
+  pruneRecovery(root, 'A');
+  finish(data);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store().read(page), undefined);
+  assert.deepEqual(store('B').read(page), data);
+  vault.isEncryptionAvailable = () => false;
+  const disabled = open();
+  disabled.editor.innerText = draft;
+  await disabled.load();
+  assert.equal(disabled.warnings(), 1);
+  assert.throws(() => store().write(data));
+  assert.equal(readdirSync(root, { recursive: true }).filter(f => f.endsWith('.bin')).length, 1);
+});
+
+test('旧配置缺省不开启，异常开关和时区拒绝；支持两种匿名地区响应格式', () => {
+  assert.equal(checkProfile(defaults.profiles.A).restoreSession, undefined);
+  for (const option of [{ autoLocale: 1 }, { restoreSession: 'false' },
+    { autoLocale: true, matchedLocale: { language: 'en-US', zone: 'Bad/Zone' } }])
+    assert.throws(() => checkProfile({ ...defaults.profiles.A, ...option }));
+  const ip = '203.0.113.24';
+  assert.equal(parseRegion({ ip, country: 'United States', timezone: 'America/Los_Angeles' }).language, 'en-US');
+  assert.equal(parseRegion({ ip, location: { country_code: 'SG', timezone: 'Asia/Singapore' } }).language, 'en-SG');
+  assert.throws(() => parseRegion({ ip, country: 'France', timezone: 'Fake/Zone' }));
+});
