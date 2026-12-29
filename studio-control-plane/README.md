@@ -81,9 +81,13 @@ $bin = Join-Path $run 'bin'
 .\build-real-proxy-health.ps1 -OutDir $bin
 .\test-real-proxy-health.ps1 -BinDir $bin -ReportDir $reports
 # 如仅获准补测上游停止监听，在上一条命令末尾追加 -UpstreamExitOnly。
-# 如获准做真实 PSEC 隐私复测，改为追加 -PrivacyOnly。两项开关互斥。
+# 如获准做真实 PSEC 隐私复测，改为追加 -PrivacyOnly。
 # 隐私复测另创建五个一次性测试目录，使用临时 DNS Client ETW 跟踪，
 # 检查 A/B 资料、宿主标记、项目、回环与两种 DNS 调用。只用合成数据。
+# 如仅获准验证 PSEC 显式目录拒绝，在运行命令末尾追加 -DenyPathsOnly。三个开关互斥。
+# 此模式用两个临时标准用户和八个新建合成目录，核对同权限对照、独占读写、
+# 共享只读与子目录拒绝。容器保持闭网，只安装限定容器的临时静态阻断，
+# 不做上游故障或 DNS 跟踪。结束自动回滚并复测宿主。普通构建不启用拒绝列表。
 # 退出码非零时分开核对联调报告中的失败断言与宿主报告中的回滚、DNS 证据。
 # 现有结果和未挂载目录、UDP 发送返回值的限制见 ROADMAP.md 顶部。
 

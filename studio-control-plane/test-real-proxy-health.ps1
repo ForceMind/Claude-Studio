@@ -4,13 +4,16 @@ param(
     [Parameter(Mandatory)][string]$ReportDir,
     [switch]$UpstreamExitOnly,
     [switch]$PrivacyOnly,
+    [switch]$DenyPathsOnly,
     [Parameter(DontShow)][ValidatePattern('^[a-f0-9]{32}$')][string]$RunId,
     [Parameter(DontShow)][ValidatePattern('^S-1-[0-9-]+$')][string]$InitiatingSid
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-if ($UpstreamExitOnly -and $PrivacyOnly) { throw 'Select only one scenario.' }
+if (($UpstreamExitOnly -and $PrivacyOnly) -or ($DenyPathsOnly -and ($UpstreamExitOnly -or $PrivacyOnly))) {
+    throw 'Select only one scenario.'
+}
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or ![Environment]::Is64BitProcess) {
     throw 'Run in x64 Windows PowerShell 5.1.'
 }
@@ -44,6 +47,7 @@ if (!$isAdmin) {
         $PSCommandPath, $BinDir.TrimEnd('\'), $ReportDir.TrimEnd('\'), $RunId, $hostSid
     if ($UpstreamExitOnly) { $elevatedArgs += ' -UpstreamExitOnly' }
     if ($PrivacyOnly) { $elevatedArgs += ' -PrivacyOnly' }
+    if ($DenyPathsOnly) { $elevatedArgs += ' -DenyPathsOnly' }
     $child = Start-Process -FilePath $psExe -ArgumentList $elevatedArgs -Verb RunAs -WindowStyle Hidden -PassThru
     try {
         $child.WaitForExit()
@@ -228,7 +232,11 @@ try {
     $integration = [Reflection.Assembly]::LoadFrom((Join-Path $BinDir 'RealProxyIntegration.dll'))
     $runMethod = $integration.GetType('RealProxyIntegration', $true).GetMethod('Run')
     if (!$runMethod -or $runMethod.GetParameters().Count -ne 6) { throw 'Rebuild the simulator test runner before running.' }
-    if ($PrivacyOnly) {
+    if ($DenyPathsOnly) {
+        if (!$integration.GetType('RealProxyIntegration', $true).GetMethod('RunDenyPaths')) { throw 'Rebuild the file deny lab first.' }
+        . (Join-Path $PSScriptRoot 'tests\PrivacyFixtures.ps1')
+        $report.scenario = 'explicit-file-deny-cold'
+    } elseif ($PrivacyOnly) {
         if (!$integration.GetType('RealProxyIntegration', $true).GetMethod('RunPrivacy')) { throw 'Rebuild the privacy lab first.' }
         . (Join-Path $PSScriptRoot 'tests\PrivacyFixtures.ps1')
         . (Join-Path (Split-Path $PSScriptRoot -Parent) 'mock-desktop\windows-lab-dns-trace.ps1')
@@ -380,7 +388,17 @@ public static class StudioProxyLabHostIo {
     if (Test-Path -LiteralPath (Join-Path ([IO.Path]::GetTempPath()) "ClaudeStudioTwinPreview-$PID")) {
         throw 'An existing preview directory uses this controller PID.'
     }
-    if ($PrivacyOnly) {
+    if ($DenyPathsOnly) {
+        New-PrivacyFixtures -DenyPaths
+        $report.preflight.privacyAclReadbacks = $privacyFixtures.Count
+        Assert-MatchedFileAcls
+        $report.preflight.matchedAclPairs = 3
+        $backendEntered = $true
+        $report.integrationPassed = [RealProxyIntegration]::RunDenyPaths($specs['A'], $specs['B'], $BinDir,
+            $manifestDir, $ReportDir, $RunId)
+        Assert-MatchedFileAcls
+        $report.cleanup.matchedAclPairs = 3
+    } elseif ($PrivacyOnly) {
         New-PrivacyFixtures
         $report.preflight.privacyAclReadbacks = $privacyFixtures.Count
         $trace = Start-LabDnsTrace -RunDirectory $receiptRoot -Prefix ('studio-' + $RunId.Substring(0, 16)) -AccountMatch

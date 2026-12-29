@@ -37,7 +37,7 @@ public static partial class RealProxyIntegration {
     }
 
     static bool RunCore(RealDesktopSpaceSpec specA, RealDesktopSpaceSpec specB,
-        string binDir, string manifestDir, string reportDir, bool upstreamExitOnly, PrivacyLab privacy) {
+        string binDir, string manifestDir, string reportDir, bool upstreamExitOnly, PrivacyLab privacy, string denyNonce = null) {
         if (!Directory.Exists(reportDir)) throw new DirectoryNotFoundException("Missing lab report directory.");
         string reportPath = Path.Combine(reportDir, "real-proxy-integration.json");
         string localFailurePath = Path.Combine(reportDir, "real-proxy-integration.failure.local.json");
@@ -59,6 +59,13 @@ public static partial class RealProxyIntegration {
             { "stages", matrix.Stages }
         };
         if (privacy != null) report["dnsBoundary"] = "Match per-phase results with the separate host ETW report.";
+        if (denyNonce != null) {
+            report["selectedFaults"] = new string[0];
+            report["scenario"] = "explicit-file-deny-cold";
+            report.Remove("healthProbe");
+            report.Remove("dnsBoundary");
+            report.Remove("faultWindowBoundary");
+        }
         Exception failure = null;
         try {
             matrix.Require("distinct-synthetic-spaces", ValidSpecs(specA, specB));
@@ -66,6 +73,9 @@ public static partial class RealProxyIntegration {
                 report["hostContinuity"] = host.AllReadings;
                 try {
                     matrix.Require("host-baseline", host.CheckStage("baseline"));
+                    if (denyNonce != null) {
+                        matrix.ExerciseDenials(specA, specB, binDir, denyNonce, host);
+                    } else
                     using (var http = new ControlledTarget(null))
                     using (var tls = new ControlledTarget(ProxyHealthTests.CreateEphemeralSelfSignedCert(TlsHost)))
                     using (var wrongTls = new ControlledTarget(ProxyHealthTests.CreateEphemeralSelfSignedCert(TlsHost)))
@@ -82,7 +92,8 @@ public static partial class RealProxyIntegration {
         string firstFailedCheck = matrix.FailedCheck ??
             (failure != null ? matrix.Stage : matrix.Checks.Where(c => !c.Value).Select(c => c.Key).FirstOrDefault());
         bool passed = failure == null && firstFailedCheck == null && matrix.CleanupErrors.Count == 0;
-        report["outcome"] = passed ? "passed-real-psec-wfp-proxy-integration" : "failed-real-psec-wfp-proxy-integration";
+        report["outcome"] = (passed ? "passed-" : "failed-") +
+            (denyNonce == null ? "real-psec-wfp-proxy-integration" : "real-psec-file-deny");
         report["utcFinished"] = DateTime.UtcNow.ToString("o");
         report["firstFailedCheck"] = firstFailedCheck;
         report["exceptionType"] = failure != null ? failure.GetType().Name : null;
@@ -203,9 +214,7 @@ public static partial class RealProxyIntegration {
             return result;
         }
 
-        void ColdStart(RealDesktopSpaceSpec specA, RealDesktopSpaceSpec specB) {
-            Stage = "cold-start";
-            var stage = AddStage(Stage);
+        void StartContainedTwins(RealDesktopSpaceSpec specA, RealDesktopSpaceSpec specB) {
             foreach (var spec in new[] { specA, specB }) {
                 Stage = "cold-start-" + spec.Space;
                 var snapshot = engine.StartSpace(spec.Space);
@@ -220,7 +229,11 @@ public static partial class RealProxyIntegration {
             var b = engine.GetSnapshot(SpaceId.B);
             Require("cold-start-distinct-probes-and-containers", twins[SpaceId.A].Pid != twins[SpaceId.B].Pid &&
                 a.ProxyPort != b.ProxyPort && !string.Equals(a.ContainerSid, b.ContainerSid, StringComparison.Ordinal));
+        }
 
+        void ColdStart(RealDesktopSpaceSpec specA, RealDesktopSpaceSpec specB) {
+            var stage = AddStage("cold-start");
+            StartContainedTwins(specA, specB);
             Stage = "cold-first-container-requests";
             stage["targetHitsBeforeFirstCommand"] = new { http = http.HitCount, tls = tls.HitCount, wrongTls = wrongTls.HitCount };
             Require("cold-no-admitted-or-target-requests-before-first-command",

@@ -8,6 +8,24 @@ namespace ClaudeStudio.ControlPlane {
     // and supplies an administrator-protected directory for these receipts.
     public sealed partial class RealDesktopPsecBackend {
         readonly string labManifestDirectory;
+        string[] labDeniedDirectories;
+
+        // The integration assembly can only select these three per-run fixture paths.
+        public void SetLabDenials(string nonce) {
+            if (labManifestDirectory == null || !System.Text.RegularExpressions.Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z"))
+                throw new ArgumentException("Bad deny fixture.");
+            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "ClaudeStudioPrivacy-" + nonce + "-");
+            var paths = new[] { root + "denied", root + "deniedB", Path.Combine(root + "shared", "protected") };
+            foreach (string path in paths) {
+                if (!Directory.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
+                    !File.Exists(Path.Combine(path, "privacy-" + nonce + ".test")))
+                    throw new InvalidDataException("Expected a synthetic deny fixture.");
+            }
+            labDeniedDirectories = paths;
+        }
+
+        partial void GetLabDeniedDirectories(ref string[] directories) { directories = labDeniedDirectories; }
 
         public RealDesktopPsecBackend(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, string helperBinDir,
             string upstreamHost, int upstreamPort, bool zeroEgress, UpstreamHealthProbeConfig probe,

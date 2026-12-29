@@ -102,6 +102,7 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         partial void RecordLabRulesBeforeInstall(SpaceId space, Slot slot);
+        partial void GetLabDeniedDirectories(ref string[] directories);
 
         public string[] GetAllObservedContainerSids() {
             lock (gate) {
@@ -235,7 +236,10 @@ namespace ClaudeStudio.ControlPlane {
 
                 var enumAncestors = new List<string> { @"C:\", @"C:\ProgramData", @"C:\Users", aHome, Path.Combine(aHome, "AppData"), aLocal, Path.Combine(aLocal, "Temp") };
                 string psecBin = Path.Combine(sealedDir, "psec-" + id + ".bin");
-                File.WriteAllBytes(psecBin, PsecFlatBufferBuilder.BuildLoopbackOnlyPsecV1Full(rwList.ToArray(), roList.ToArray(), enumAncestors.ToArray(), false));
+                string[] denied = null;
+                GetLabDeniedDirectories(ref denied);
+                File.WriteAllBytes(psecBin, PsecFlatBufferBuilder.BuildLoopbackOnlyPsecV1Full(
+                    rwList.ToArray(), roList.ToArray(), enumAncestors.ToArray(), false, denied));
 
                 string readyPath = Path.Combine(scratchDir, "l1-ready.json");
                 sl.L1StopFile = Path.Combine(scratchDir, "l1-stop");

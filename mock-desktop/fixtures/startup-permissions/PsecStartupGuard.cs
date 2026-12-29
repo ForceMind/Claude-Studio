@@ -147,6 +147,10 @@ public static class PsecFlatBufferBuilder {
     }
 
     public static byte[] BuildLoopbackOnlyPsecV1Full(string[] rwDirs, string[] roDirs, string[] enumDirs, bool disallowWin32k) {
+        return BuildLoopbackOnlyPsecV1Full(rwDirs, roDirs, enumDirs, disallowWin32k, null);
+    }
+
+    internal static byte[] BuildLoopbackOnlyPsecV1Full(string[] rwDirs, string[] roDirs, string[] enumDirs, bool disallowWin32k, string[] denyDirs) {
         var b = new Builder();
 
         // 1. EndpointPolicy { default_action = deny (0), allow = null, deny = null }
@@ -166,17 +170,19 @@ public static class PsecFlatBufferBuilder {
         //   3: ui_restrictions: uint64 (default 0)
         //   4: fs_read_write: [string]
         //   5: fs_read_only: [string]
-        //   6: fs_deny: [string] (absent)
+        //   6: fs_deny: [string] (absent unless explicitly supplied)
         //   7: network_policy: NetworkPolicy
         //   8: fs_enumerate: [string]
         int capsOffset = b.CreateString("networkLoopback");
         int rwVecOffset = b.CreateStringVector(rwDirs);
         int roVecOffset = b.CreateStringVector(roDirs);
+        int denyVecOffset = (denyDirs != null && denyDirs.Length > 0) ? b.CreateStringVector(denyDirs) : 0;
         int enumVecOffset = (enumDirs != null && enumDirs.Length > 0) ? b.CreateStringVector(enumDirs) : 0;
 
         int rootOffset = b.BuildTable(9, slots => {
             if (enumVecOffset != 0) { b.PutOffset(enumVecOffset); slots[8] = b.Offset; }
             b.PutOffset(networkOffset); slots[7] = b.Offset;
+            if (denyVecOffset != 0) { b.PutOffset(denyVecOffset); slots[6] = b.Offset; }
             b.PutOffset(roVecOffset); slots[5] = b.Offset;
             b.PutOffset(rwVecOffset); slots[4] = b.Offset;
             b.PutOffset(capsOffset); slots[1] = b.Offset;

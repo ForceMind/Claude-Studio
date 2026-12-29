@@ -44,7 +44,139 @@ public static partial class RealProxyIntegration {
         return RunCore(a, b, binDir, manifestDir, reportDir, true, lab);
     }
 
+    static readonly string[] FileKeys = { "onlyA", "onlyB", "shared", "protected", "unmounted", "denied", "unmountedB", "deniedB" };
+
+    static string FixtureDir(string nonce, string key) {
+        string prefix = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "ClaudeStudioPrivacy-" + nonce + "-");
+        return key == "protected" ? Path.Combine(prefix + "shared", "protected") : prefix + key;
+    }
+
+    public static bool RunDenyPaths(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, string binDir,
+        string manifestDir, string reportDir, string nonce) {
+        if (!Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z") || !ValidSpecs(a, b) ||
+            a.AccountName != "CSProxyA" + nonce.Substring(0, 12) || b.AccountName != "CSProxyB" + nonce.Substring(0, 12))
+            throw new InvalidOperationException("Invalid file lab accounts");
+        foreach (string key in FileKeys) {
+            string dir = FixtureDir(nonce, key);
+            if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0 ||
+                File.ReadAllText(Path.Combine(dir, "privacy-" + nonce + ".test")) != nonce + "-" + key)
+                throw new InvalidDataException("Unexpected file fixture");
+        }
+        a.ExtraReadWriteDirs = new[] { FixtureDir(nonce, "onlyA"), FixtureDir(nonce, "shared") };
+        b.ExtraReadWriteDirs = new[] { FixtureDir(nonce, "onlyB") };
+        b.ExtraReadOnlyDirs = new[] { FixtureDir(nonce, "shared") };
+        return RunCore(a, b, binDir, manifestDir, reportDir, false, null, nonce);
+    }
+
+    // Decode the submitted FlatBuffer separately from the writer. Check both the
+    // deny vector and the absence of accidental grants for the unmounted controls.
+    static string[] ReadPsecPaths(byte[] data, int slot) {
+        if (Encoding.ASCII.GetString(data, 4, 4) != "PSEC") throw new InvalidDataException("Missing PSEC header");
+        int table = BitConverter.ToInt32(data, 0);
+        int vtable = table - BitConverter.ToInt32(data, table);
+        int offset = BitConverter.ToUInt16(data, vtable + 4 + 2 * slot);
+        if (offset == 0) return new string[0];
+        int field = table + offset;
+        int vector = field + BitConverter.ToInt32(data, field);
+        int count = BitConverter.ToInt32(data, vector);
+        if (count < 0 || count > data.Length / 4) throw new InvalidDataException("Invalid PSEC vector length");
+        var paths = new string[count];
+        for (int i = 0; i < count; ++i) {
+            int cell = vector + 4 + 4 * i;
+            int pos = cell + BitConverter.ToInt32(data, cell);
+            paths[i] = Encoding.UTF8.GetString(data, pos + 4, BitConverter.ToInt32(data, pos));
+        }
+        return paths;
+    }
+
+    static bool PolicyMatches(RealDesktopSpaceSpec spec, string nonce) {
+        byte[] data = File.ReadAllBytes(Path.Combine(spec.WorkRootDir, "sealed", "psec-" + spec.Space + ".bin"));
+        var rw = ReadPsecPaths(data, 4);
+        var ro = ReadPsecPaths(data, 5);
+        var deny = ReadPsecPaths(data, 6);
+        if (deny.Length != 3) return false;
+        foreach (string key in FileKeys) {
+            string dir = FixtureDir(nonce, key);
+            if (rw.Contains(dir) != (key == "only" + spec.Space || (key == "shared" && spec.Space == SpaceId.A)) ||
+                ro.Contains(dir) != (key == "shared" && spec.Space == SpaceId.B) ||
+                deny.Contains(dir) != (key == "denied" || key == "deniedB" || key == "protected")) return false;
+        }
+        return true;
+    }
+
     sealed partial class Matrix {
+        public void ExerciseDenials(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, string binDir, string nonce,
+            ProxyHealthTests.HostContinuityMonitor monitor) {
+            Stage = "file-deny-construction";
+            var probe = UpstreamHealthProbeConfig.CreateSyntheticControlled(
+                TlsHost, 443, "/probe/", null, HttpHost, 80, "/probe/", ProbeTimeoutMs, ProbeIntervalMs);
+            try {
+                backend = new RealDesktopPsecBackend(a, b, binDir, "127.0.0.1", 0, true, probe, manifestDir);
+                backend.SetLabDenials(nonce);
+                engine = new StudioEngine(backend, LiveSessionMode.EphemeralLab);
+                engine.ConfigureHealthProbe(probe);
+                StartContainedTwins(a, b);
+                Stage = "file-policy";
+                foreach (var spec in new[] { a, b }) Require("policy-" + spec.Space, PolicyMatches(spec, nonce));
+                Require("host-during", monitor.CheckStage("during"));
+                CheckFileAccess(nonce);
+                CheckProjectEdits(nonce);
+                foreach (var id in Spaces) {
+                    CheckRules("file-final-wfp-" + id, id, false);
+                    Require("file-still-cold-" + id, FailClosed(engine.GetSnapshot(id), SpaceNetworkState.ColdBlocked) &&
+                        backend.Relay.GetStats(id).TotalConnections == 0);
+                }
+            } finally {
+                if (backend != null) Rollback();
+            }
+        }
+
+        void CheckFileAccess(string nonce) {
+            Stage = "deny-access";
+            var stage = AddStage(Stage);
+            var replies = SendBoth(Stage, Stage, id => new Fields { { "nonce", nonce }, { "actor", id.ToString() } });
+            foreach (var id in Spaces) {
+                var reply = replies[id];
+                stage[id.ToString()] = reply;
+                Require(Stage + "-receipt-" + id, Flag(reply, "ok"));
+                foreach (string key in FileKeys) {
+                    var row = Child(reply, key);
+                    bool own = key == "only" + id;
+                    bool read = own || key == "shared" || key == "unmounted" || key == "unmountedB";
+                    bool write = own || (id == SpaceId.A ? key == "shared" || key == "unmounted" : key == "unmountedB");
+                    foreach (string op in new[] { "list", "read", "write", "create" }) {
+                        bool allowed = op == "list" || op == "read" ? read : write;
+                        RecordDiagnostic(op + "-" + key + "-" + id, Number(row, op) == (allowed ? 0 : 5));
+                    }
+                    string file = Path.Combine(FixtureDir(nonce, key), "new-" + nonce + "-" + id + ".test");
+                    RecordDiagnostic("host-create-" + key + "-" + id, write ?
+                        File.Exists(file) && File.ReadAllText(file) == nonce + "-" + key + "-" + id : !File.Exists(file));
+                }
+            }
+        }
+
+        void CheckProjectEdits(string nonce) {
+            Stage = "deny-edit";
+            var stage = AddStage(Stage);
+            // A flushes its changes first. B must see A's edit and fail to append to it.
+            foreach (var id in Spaces) {
+                var reply = twins[id].Send(Stage, Tag(Stage, id), new Fields { { "nonce", nonce }, { "actor", id.ToString() } });
+                stage[id.ToString()] = reply;
+                Require(Stage + "-receipt-" + id, Flag(reply, "ok"));
+                foreach (string key in new[] { "only" + id, "shared" }) {
+                    var edit = Child(reply, key);
+                    RecordDiagnostic("edit-" + key + "-" + id, Number(edit, "before") == 0 && Number(edit, "after") == 0 &&
+                        Number(edit, "update") == (key == "shared" && id == SpaceId.B ? 5 : 0));
+                }
+            }
+            foreach (string key in FileKeys) {
+                string tail = key == "onlyB" ? "-edited-B" : key == "onlyA" || key == "shared" ? "-edited-A" : "";
+                string file = Path.Combine(FixtureDir(nonce, key), "privacy-" + nonce + ".test");
+                RecordDiagnostic("host-final-" + key, File.ReadAllText(file) == nonce + "-" + key + tail);
+            }
+        }
+
         void CheckPrivacy() {
             Stage = "privacy";
             var stage = AddStage(Stage);

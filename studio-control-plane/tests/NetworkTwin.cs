@@ -426,6 +426,61 @@ static class NetworkTwin {
         result["nativeZoneReadable"] = !string.IsNullOrEmpty(TimeZoneInfo.Local.Id);
     }
 
+    // Only the staged simulator may create these nonce-bound, synthetic files.
+    // Derive paths from the staging directory, never from arbitrary IPC paths.
+    static void DenyTest(Dictionary<string, object> command, Dictionary<string, object> result, bool edit) {
+        string nonce = Field(command, "nonce"), actor = Field(command, "actor");
+        string stage = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+        if (!Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z") || (actor != "A" && actor != "B") ||
+            Path.GetFileName(stage) != "ClaudeStudioNetworkTwin-" + nonce) throw new InvalidDataException("Invalid file fixture");
+        string prefix = Path.Combine(Path.GetDirectoryName(stage), "ClaudeStudioPrivacy-" + nonce + "-");
+        foreach (string key in new[] { "onlyA", "onlyB", "shared", "protected", "unmounted", "denied", "unmountedB", "deniedB" }) {
+            string dir = key == "protected" ? Path.Combine(prefix + "shared", "protected") : prefix + key;
+            string name = "privacy-" + nonce + ".test";
+            string path = Path.Combine(dir, name);
+            string initial = nonce + "-" + key;
+            if (edit) {
+                if (key != "only" + actor && key != "shared") continue;
+                string prior = initial + (actor == "B" && key == "shared" ? "-edited-A" : "");
+                int before = MarkerAccess(path, FileAccess.Read, prior);
+                int update = -1;
+                if (before == 0) {
+                    try {
+                        using (var f = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.Read)) {
+                            f.Seek(0, SeekOrigin.End);
+                            byte[] tail = Utf8.GetBytes("-edited-" + actor);
+                            f.Write(tail, 0, tail.Length);
+                            f.Flush(true);
+                        }
+                        update = 0;
+                    } catch (UnauthorizedAccessException) { update = 5; }
+                    catch (IOException ex) { update = ex.HResult & 65535; }
+                }
+                result[key] = new { before, update, after = MarkerAccess(path, FileAccess.Read,
+                    initial + "-edited-" + (key == "shared" ? "A" : actor)) };
+                continue;
+            }
+            int list, create;
+            try { list = Directory.GetFiles(dir, name).Length == 1 ? 0 : -1; }
+            catch (UnauthorizedAccessException) { list = 5; }
+            catch (IOException ex) { list = ex.HResult & 65535; }
+            try {
+                string output = Path.Combine(dir, "new-" + nonce + "-" + actor + ".test");
+                using (var f = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                    byte[] data = Utf8.GetBytes(initial + "-" + actor);
+                    f.Write(data, 0, data.Length);
+                    f.Flush(true);
+                }
+                create = 0;
+            } catch (UnauthorizedAccessException) { create = 5; }
+            catch (IOException ex) { create = ex.HResult & 65535; }
+            result[key] = new {
+                list, read = MarkerAccess(path, FileAccess.Read, initial),
+                write = MarkerAccess(path, FileAccess.Write, null), create
+            };
+        }
+    }
+
     sealed class CommandLoop : IDisposable {
         readonly int port;
         HeldFlow http;
@@ -468,6 +523,11 @@ static class NetworkTwin {
                         result["http"] = freshHttp;
                         result["tls"] = freshTls;
                         result["ok"] = (bool)freshHttp["ok"] && (bool)freshTls["ok"];
+                        break;
+                    case "deny-access":
+                    case "deny-edit":
+                        DenyTest(command, result, action == "deny-edit");
+                        result["ok"] = true;
                         break;
                     case "privacy":
                         Privacy(command, result, port);

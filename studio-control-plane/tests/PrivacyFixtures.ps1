@@ -1,4 +1,4 @@
-# Loaded only by the real test runner's -PrivacyOnly path, in Windows PowerShell 5.1.
+# Loaded only by the real privacy and file-deny labs in Windows PowerShell 5.1.
 function Get-PrivacyAclRows($Acl) {
     $Acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object {
         '{0}:{1}:{2}:{3}:{4}' -f $_.IdentityReference.Value, $_.AccessControlType, [int]$_.FileSystemRights, $_.InheritanceFlags, $_.PropagationFlags
@@ -6,18 +6,27 @@ function Get-PrivacyAclRows($Acl) {
 }
 
 function New-PrivacyFixtures {
-    $local = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
-    $hostTemp = Get-LocalDirectory (Join-Path $local 'Temp')
+    param([switch]$DenyPaths)
+    if ($DenyPaths) {
+        $keys = 'onlyA','onlyB','shared','unmounted','denied','unmountedB','deniedB','protected'
+    } else {
+        $keys = 'host','onlyA','onlyB','shared','unmounted'
+        $local = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        $hostTemp = Get-LocalDirectory (Join-Path $local 'Temp')
+    }
     $createAcl = [ClaudeStudio.ControlPlane.NtfsSingleWriterEnforcer].GetMethod('CreateProjectAcl', $flags)
     if (!$createAcl) { throw 'Missing project ACL template.' }
-    foreach ($key in 'host','onlyA','onlyB','shared','unmounted') {
+    foreach ($key in $keys) {
         $parent = if ($key -ceq 'host') { $hostTemp } else { $programData }
         $dir = Join-Path $parent ("ClaudeStudioPrivacy-$RunId-" + $key)
+        if ($key -ceq 'protected') {
+            $dir = Join-Path (Get-LocalDirectory $privacyFixtures['shared'].directory) 'protected'
+        }
         if (Test-Path -LiteralPath $dir) { throw 'Privacy fixture path occupied.' }
-        # Host read/write only, A only, B only, or A writer/B reader. The last
-        # two have identical NTFS ACLs. Only "shared" is mounted in PSEC.
-        $writer = if ($key -ceq 'onlyB') { $accounts.B.sid } elseif ($key -cne 'host') { $accounts.A.sid }
-        $reader = if ($key -in @('shared','unmounted')) { $accounts.B.sid }
+        # The unmounted controls have the same DACL as their deny counterparts.
+        $writer = if ($key -in @('onlyB','unmountedB','deniedB')) { $accounts.B.sid } elseif ($key -cne 'host') { $accounts.A.sid }
+        $reader = if ($key -in @('shared','protected','unmounted','denied')) { $accounts.B.sid }
+                  elseif ($key -in @('unmountedB','deniedB')) { $accounts.A.sid }
         $acl = $createAcl.Invoke($null, [object[]]@([string]$hostSid, [string]$writer, [string]$reader, $null))
         if ($key -ceq 'host') {
             $acl.PurgeAccessRules([Security.Principal.SecurityIdentifier]::new('S-1-15-2-1'))
@@ -38,8 +47,27 @@ function New-PrivacyFixtures {
     }
 }
 
+function Assert-MatchedFileAcls {
+    foreach ($pair in @(@('unmounted','denied'),@('unmountedB','deniedB'),@('shared','protected'))) {
+        $left = $privacyFixtures[$pair[0]]
+        $right = $privacyFixtures[$pair[1]]
+        $dirA = [IO.Directory]::GetAccessControl((Get-LocalDirectory $left.directory))
+        $dirB = [IO.Directory]::GetAccessControl((Get-LocalDirectory $right.directory))
+        $fileA = [IO.File]::GetAccessControl($left.marker)
+        $fileB = [IO.File]::GetAccessControl($right.marker)
+        if (!$dirA.AreAccessRulesProtected -or !$dirB.AreAccessRulesProtected -or
+            (Compare-Object $left.acl @(Get-PrivacyAclRows $dirA)) -or
+            (Compare-Object $left.acl @(Get-PrivacyAclRows $dirB)) -or
+            (Compare-Object @(Get-PrivacyAclRows $fileA) @(Get-PrivacyAclRows $fileB))) {
+            throw "File or directory ACL mismatch for $($pair[0]) and $($pair[1])"
+        }
+    }
+}
+
 function Remove-PrivacyFixtures {
-    foreach ($key in $privacyFixtures.Keys) {
+    $keys = @($privacyFixtures.Keys)
+    [array]::Reverse($keys)
+    foreach ($key in $keys) {
         try {
             $receipt = $privacyFixtures[$key]
             $path = Get-LocalDirectory $receipt.directory
@@ -47,12 +75,21 @@ function Remove-PrivacyFixtures {
             $expectedParent = if ($key -ceq 'host') {
                 Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'Temp'
             } else { $programData }
+            if ($key -ceq 'protected') {
+                $expectedParent = Join-Path $programData "ClaudeStudioPrivacy-$RunId-shared"
+                $expected = 'protected'
+            }
             if ($path -ine (Join-Path $expectedParent $expected) -or
                 $receipt.marker -ine (Join-Path $path "privacy-$RunId.test")) { throw 'Fixture path changed.' }
-            if (Test-Path -LiteralPath $receipt.marker) {
-                $item = Get-Item -LiteralPath $receipt.marker -Force
+            $files = @($receipt.marker)
+            if ($DenyPathsOnly) {
+                foreach ($actor in 'A','B') { $files += Join-Path $path "new-$RunId-$actor.test" }
+            }
+            foreach ($file in $files) {
+                if (!(Test-Path -LiteralPath $file)) { continue }
+                $item = Get-Item -LiteralPath $file -Force
                 if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected marker type.' }
-                [IO.File]::Delete($receipt.marker)
+                [IO.File]::Delete($file)
             }
             [IO.Directory]::Delete($path, $false)
             if (Test-Path -LiteralPath $path) { throw "Fixture remains: $key" }
