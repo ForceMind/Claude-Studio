@@ -298,18 +298,22 @@ namespace ClaudeStudio.ControlPlane {
                         (cutA.State == SpaceNetworkState.FaultCutoff) && cutA.StaticBlockActive && !cutA.DynamicExceptionOpen &&
                         (stillB.State == SpaceNetworkState.ProxyOnline) && stillB.DynamicExceptionOpen;
 
-                    // 4. Single-Writer Project Lease + Windows Junction Alias Conflict + Controlled Handoff
+                    // 4. Single-Writer Project Lease + Windows Junction Alias Rejection + Controlled Handoff
                     var grantA = engine.Leases.RequestMount(SpaceId.A, repoDir, ProjectAccessMode.ReadWrite);
                     var roB = engine.Leases.RequestMount(SpaceId.B, repoDir, ProjectAccessMode.ReadOnly);
                     var conflictDirect = engine.Leases.RequestMount(SpaceId.B, repoDir, ProjectAccessMode.ReadWrite);
-                    var conflictJunction = engine.Leases.RequestMount(SpaceId.B, aliasDir, ProjectAccessMode.ReadWrite);
-                    var handoffWhileARunning = engine.Leases.ControlledHandoffWriter(aliasDir, SpaceId.B, engine.IsSpaceStopped);
+                    var conflictCaseSlash = engine.Leases.RequestMount(SpaceId.B, repoDir.ToUpperInvariant() + @"\", ProjectAccessMode.ReadWrite);
+                    var rejectJunctionMount = engine.Leases.RequestMount(SpaceId.B, aliasDir, ProjectAccessMode.ReadWrite);
+                    var rejectJunctionHandoff = engine.Leases.ControlledHandoffWriter(aliasDir, SpaceId.B, engine.IsSpaceStopped);
+                    var handoffWhileARunning = engine.Leases.ControlledHandoffWriter(repoDir, SpaceId.B, engine.IsSpaceStopped);
                     engine.StopSpaceAndRollback(SpaceId.A);
-                    var handoffAfterAStopped = engine.Leases.ControlledHandoffWriter(aliasDir, SpaceId.B, engine.IsSpaceStopped);
+                    var handoffAfterAStopped = engine.Leases.ControlledHandoffWriter(repoDir, SpaceId.B, engine.IsSpaceStopped);
                     checks["singleWriterJunctionAndControlledHandoff"] =
                         grantA.Ok && roB.Ok &&
                         (!conflictDirect.Ok && conflictDirect.Code == "WRITE_CONFLICT") &&
-                        (!conflictJunction.Ok && conflictJunction.Code == "WRITE_CONFLICT") &&
+                        (!conflictCaseSlash.Ok && conflictCaseSlash.Code == "WRITE_CONFLICT") &&
+                        (!rejectJunctionMount.Ok && rejectJunctionMount.Code == "INVALID_PATH") &&
+                        (!rejectJunctionHandoff.Ok && rejectJunctionHandoff.Code == "INVALID_PATH") &&
                         (!handoffWhileARunning.Ok && handoffWhileARunning.Code == "WRITER_STILL_RUNNING") &&
                         handoffAfterAStopped.Ok && (handoffAfterAStopped.Holder == SpaceId.B);
 

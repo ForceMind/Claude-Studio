@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -11,28 +12,47 @@ namespace ClaudeStudio.ControlPlane {
     //   - ALL APPLICATION PACKAGES (S-1-15-2-1): Modify (actual write permission is intersected with User SID + PSEC!)
     public static class NtfsSingleWriterEnforcer {
         public static string CaptureOriginalSddl(string directoryPath) {
-            return Directory.GetAccessControl(directoryPath).GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+            string verified = ProjectLeaseManager.CanonicalizeDirectoryPath(directoryPath);
+            return Directory.GetAccessControl(verified).GetSecurityDescriptorSddlForm(AccessControlSections.Access);
         }
 
         public static void ApplySingleWriterAcl(string directoryPath, string hostSid, string writerUserSid, string readerUserSid) {
-            if (string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath)) {
-                throw new DirectoryNotFoundException("Project directory not found: " + directoryPath);
-            }
-            var acl = CreateProjectAcl(hostSid, writerUserSid, readerUserSid, null);
-            Directory.SetAccessControl(directoryPath, acl);
-            // Legacy fixture entry point. Live project mounts use ProjectAclRecovery.
-            foreach (string child in Directory.GetFileSystemEntries(directoryPath, "*", SearchOption.AllDirectories)) {
-                try {
-                    if (Directory.Exists(child)) {
-                        var dSec = Directory.GetAccessControl(child);
-                        dSec.SetAccessRuleProtection(false, false);
-                        Directory.SetAccessControl(child, dSec);
-                    } else if (File.Exists(child)) {
-                        var fSec = File.GetAccessControl(child);
-                        fSec.SetAccessRuleProtection(false, false);
-                        File.SetAccessControl(child, fSec);
+            string verifiedRoot = ProjectLeaseManager.CanonicalizeDirectoryPath(directoryPath);
+            // Validate the entire tree before writing any ACL so symlinks, junctions,
+            // custom reparse points, and hard links can never cause out-of-scope ACL edits.
+            var dirs = new List<string>();
+            var files = new List<string>();
+            var pending = new Queue<string>();
+            pending.Enqueue(verifiedRoot);
+            while (pending.Count > 0) {
+                string current = pending.Dequeue();
+                foreach (string entry in Directory.EnumerateFileSystemEntries(current)) {
+                    FileAttributes attr = File.GetAttributes(entry);
+                    if ((attr & FileAttributes.ReparsePoint) != 0) {
+                        throw new IOException("Refused reparse point in project tree: " + entry);
                     }
-                } catch { }
+                    if ((attr & FileAttributes.Directory) != 0) {
+                        string verifiedDir = ProjectLeaseManager.CanonicalizeDirectoryPath(entry);
+                        dirs.Add(verifiedDir);
+                        pending.Enqueue(verifiedDir);
+                    } else {
+                        files.Add(ProjectLeaseManager.VerifyCanonicalLocalFile(entry));
+                    }
+                }
+            }
+
+            var acl = CreateProjectAcl(hostSid, writerUserSid, readerUserSid, null);
+            Directory.SetAccessControl(verifiedRoot, acl);
+            // Legacy fixture entry point. Live project mounts use ProjectAclRecovery.
+            foreach (string childDir in dirs) {
+                var dSec = Directory.GetAccessControl(childDir);
+                dSec.SetAccessRuleProtection(false, false);
+                Directory.SetAccessControl(childDir, dSec);
+            }
+            foreach (string childFile in files) {
+                var fSec = File.GetAccessControl(childFile);
+                fSec.SetAccessRuleProtection(false, false);
+                File.SetAccessControl(childFile, fSec);
             }
         }
 

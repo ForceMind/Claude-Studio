@@ -28,6 +28,25 @@ namespace ClaudeStudio.ControlPlane {
 
         partial void GetLabDeniedDirectories(ref string[] directories) { directories = labDeniedDirectories; }
 
+        public static bool VerifyLabProjectAclRejected(string path, string hostSid, string writerSid, string readerSid) {
+            var recovery = new ProjectAclRecovery(new RegistryAclReceipts(), p => new WindowsProjectAclTree(p));
+            var acl = NtfsSingleWriterEnforcer.CreateProjectAcl(hostSid, writerSid, null, readerSid);
+            WindowsProjectAclTree.MarkManaged(acl);
+            string sddl = acl.GetSecurityDescriptorSddlForm(System.Security.AccessControl.AccessControlSections.Access);
+            try {
+                recovery.Apply(path, sddl);
+                return false;
+            } catch (IOException) {
+                return true;
+            } catch (System.ComponentModel.Win32Exception) {
+                return true;
+            }
+        }
+
+        public static bool HasPendingLabProjectAclReceipts() {
+            return new ProjectAclRecovery(new RegistryAclReceipts(), p => new WindowsProjectAclTree(p)).HasPending;
+        }
+
         public RealDesktopPsecBackend(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, string helperBinDir,
             string upstreamHost, int upstreamPort, bool zeroEgress, UpstreamHealthProbeConfig probe,
             string manifestDirectory)

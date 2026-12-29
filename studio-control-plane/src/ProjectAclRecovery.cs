@@ -48,7 +48,7 @@ namespace ClaudeStudio.ControlPlane {
         readonly JavaScriptSerializer serializer = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
         static string Name(string root) {
-            using (var hash = SHA256.Create()) return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(root.ToUpperInvariant())));
+            using (var hash = SHA256.Create()) return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(root.TrimEnd('\\').ToUpperInvariant())));
         }
 
         public IEnumerable<string> Roots() {
@@ -124,6 +124,7 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         internal void Apply(string root, string access) {
+            ValidateRootSyntax(root);
             foreach (string active in receipts.Roots()) {
                 if (Overlap(root, active) || Overlap(active, root))
                     throw new IOException("项目目录与已有挂载重叠，请先卸载已有项目。");
@@ -131,8 +132,25 @@ namespace ClaudeStudio.ControlPlane {
             Change(root, access);
         }
 
+        static void ValidateRootSyntax(string root) {
+            if (string.IsNullOrWhiteSpace(root) || root.StartsWith(@"\\", StringComparison.Ordinal) ||
+                root.IndexOf('/') >= 0 || root.IndexOf(@"\\", StringComparison.Ordinal) >= 0)
+                throw new IOException("项目根目录路径格式不受支持：" + root);
+            string trimmed = root.TrimEnd('\\');
+            if (trimmed.Length <= 2 || !char.IsLetter(trimmed[0]) || trimmed[1] != ':' || (trimmed.Length > 2 && trimmed[2] != '\\'))
+                throw new IOException("项目根目录必须是本地子目录：" + root);
+            foreach (string seg in trimmed.Substring(3).Split('\\')) {
+                if (seg.Length == 0 || seg == "." || seg == ".." ||
+                    seg.EndsWith(" ", StringComparison.Ordinal) || seg.EndsWith(".", StringComparison.Ordinal) ||
+                    seg.IndexOf(':') >= 0)
+                    throw new IOException("项目根目录包含非法路径段：" + root);
+            }
+        }
+
         static bool Overlap(string parent, string child) {
-            return child.StartsWith(parent.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+            string p = parent.TrimEnd('\\');
+            string c = child.TrimEnd('\\');
+            return c.StartsWith(p + "\\", StringComparison.OrdinalIgnoreCase);
         }
 
         internal void Restore(string root) { Change(root, null); }

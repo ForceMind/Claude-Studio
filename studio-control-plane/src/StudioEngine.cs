@@ -49,12 +49,16 @@ namespace ClaudeStudio.ControlPlane {
             var cfg = GetConfig(id);
             string mounted = null;
             if (!string.IsNullOrWhiteSpace(projectDir)) {
-                // Never send free-form project textbox contents or another space's lease to the twin.
-                foreach (var p in leaseManager.ListProjects()) {
-                    if (p.WriterSpace != id && !(id == SpaceId.A ? p.SpaceAReadOnly : p.SpaceBReadOnly)) continue;
-                    if (string.Equals(p.CanonicalPath, projectDir.Trim().TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) {
-                        mounted = p.CanonicalPath;
-                        break;
+                // Never send free-form project textbox contents, reparse aliases, or another space's lease to the twin.
+                string verifiedInput = null;
+                try { verifiedInput = ProjectLeaseManager.CanonicalizeDirectoryPath(projectDir); } catch { verifiedInput = null; }
+                if (verifiedInput != null) {
+                    foreach (var p in leaseManager.ListProjects()) {
+                        if (p.WriterSpace != id && !(id == SpaceId.A ? p.SpaceAReadOnly : p.SpaceBReadOnly)) continue;
+                        if (string.Equals(p.CanonicalPath, verifiedInput, StringComparison.OrdinalIgnoreCase)) {
+                            mounted = verifiedInput;
+                            break;
+                        }
                     }
                 }
             }
@@ -365,17 +369,21 @@ namespace ClaudeStudio.ControlPlane {
             if (cfg.Projects != null) {
                 foreach (var p in cfg.Projects) {
                     if (string.IsNullOrWhiteSpace(p.CanonicalPath) || !Directory.Exists(p.CanonicalPath)) continue;
-                    if (liveBackend is RealDesktopPsecBackend) {
-                        leaseManager.RegisterProject(p.CanonicalPath);
-                        continue;
+                    try {
+                        if (liveBackend is RealDesktopPsecBackend) {
+                            leaseManager.RegisterProject(p.CanonicalPath);
+                            continue;
+                        }
+                        SpaceId writer;
+                        if (Enum.TryParse<SpaceId>(p.WriterSpace, out writer) && (writer == SpaceId.A || writer == SpaceId.B)) {
+                            var r = leaseManager.RequestMount(writer, p.CanonicalPath, ProjectAccessMode.ReadWrite);
+                            if (r.Ok) restoredProjects++;
+                        }
+                        if (p.SpaceAReadOnly) leaseManager.RequestMount(SpaceId.A, p.CanonicalPath, ProjectAccessMode.ReadOnly);
+                        if (p.SpaceBReadOnly) leaseManager.RequestMount(SpaceId.B, p.CanonicalPath, ProjectAccessMode.ReadOnly);
+                    } catch (Exception) {
+                        AddAudit("CONFIG_REJECT", "GLOBAL", "Skipped persisted project failing canonical path verification.");
                     }
-                    SpaceId writer;
-                    if (Enum.TryParse<SpaceId>(p.WriterSpace, out writer) && (writer == SpaceId.A || writer == SpaceId.B)) {
-                        var r = leaseManager.RequestMount(writer, p.CanonicalPath, ProjectAccessMode.ReadWrite);
-                        if (r.Ok) restoredProjects++;
-                    }
-                    if (p.SpaceAReadOnly) leaseManager.RequestMount(SpaceId.A, p.CanonicalPath, ProjectAccessMode.ReadOnly);
-                    if (p.SpaceBReadOnly) leaseManager.RequestMount(SpaceId.B, p.CanonicalPath, ProjectAccessMode.ReadOnly);
                 }
             }
             summary = string.Format("Loaded config (upstreamConfigured={0}, liveForward={1}, projects={2}).",

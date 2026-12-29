@@ -229,15 +229,24 @@ namespace ClaudeStudio.ControlPlane {
                 File.Copy(layer2TemplateExe, l2Exe, true);
 
                 var rwList = new List<string> { scratchDir, userDataDir, cData, c3p, cLoc, cLogs, rClaude, aRoam };
-                if (sp.ExtraReadWriteDirs != null) rwList.AddRange(sp.ExtraReadWriteDirs);
+                if (sp.ExtraReadWriteDirs != null) {
+                    foreach (string dir in sp.ExtraReadWriteDirs) rwList.Add(ProjectLeaseManager.CanonicalizeDirectoryPath(dir));
+                }
                 var roList = new List<string> { sealedDir };
-                if (!string.IsNullOrEmpty(sp.SharedAppReadOnlyDir)) roList.Add(sp.SharedAppReadOnlyDir);
-                if (sp.ExtraReadOnlyDirs != null) roList.AddRange(sp.ExtraReadOnlyDirs);
+                if (!string.IsNullOrEmpty(sp.SharedAppReadOnlyDir)) roList.Add(ProjectLeaseManager.CanonicalizeDirectoryPath(sp.SharedAppReadOnlyDir));
+                if (sp.ExtraReadOnlyDirs != null) {
+                    foreach (string dir in sp.ExtraReadOnlyDirs) roList.Add(ProjectLeaseManager.CanonicalizeDirectoryPath(dir));
+                }
 
                 var enumAncestors = new List<string> { @"C:\", @"C:\ProgramData", @"C:\Users", aHome, Path.Combine(aHome, "AppData"), aLocal, Path.Combine(aLocal, "Temp") };
                 string psecBin = Path.Combine(sealedDir, "psec-" + id + ".bin");
                 string[] denied = null;
                 GetLabDeniedDirectories(ref denied);
+                if (denied != null && denied.Length > 0) {
+                    var verifiedDenied = new string[denied.Length];
+                    for (int i = 0; i < denied.Length; i++) verifiedDenied[i] = ProjectLeaseManager.CanonicalizeDirectoryPath(denied[i]);
+                    denied = verifiedDenied;
+                }
                 File.WriteAllBytes(psecBin, PsecFlatBufferBuilder.BuildLoopbackOnlyPsecV1Full(
                     rwList.ToArray(), roList.ToArray(), enumAncestors.ToArray(), false, denied));
 
@@ -470,7 +479,10 @@ namespace ClaudeStudio.ControlPlane {
 
                 var a = slots[SpaceId.A].Spec;
                 var b = slots[SpaceId.B].Spec;
-                string root = proposal.CanonicalPath;
+                string root = ProjectLeaseManager.CanonicalizeDirectoryPath(proposal.CanonicalPath);
+                if (!string.Equals(root, proposal.CanonicalPath, StringComparison.OrdinalIgnoreCase)) {
+                    throw new IOException("项目目录路径与实际目标不一致：" + proposal.CanonicalPath);
+                }
                 if (proposal.WriterSpace == SpaceId.None && !proposal.SpaceAReadOnly && !proposal.SpaceBReadOnly) {
                     projectAcl.Restore(root);
                 } else {

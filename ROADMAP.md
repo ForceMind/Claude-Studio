@@ -1,5 +1,27 @@
 # Windows 同桌面双空间路线图
 
+## 2026.12.29 · 路径别名、符号链接、Junction 与重解析点防御性回归
+
+**修复并实测通过，已全量回滚。** 从 `9647d2f` 接续，先审查并复现了控制平面路径规范化与授权链路的默认放行与解引用缺陷，收紧校验为默认拒绝后完成非提权回归，并在本机 Windows x64（10.0.26300）真实 PSEC 下通过 `-PathGuardOnly` 的 **354/354** 项联调断言。普通构建未启用父目录拒绝列表，未启动真实客户端，未触碰保留端口 `10810`。
+
+- **基线源码审查与复现（修复前 `9647d2f`）。** [WindowsProjectAclTree](studio-control-plane/src/WindowsProjectAclTree.cs) 对直接传入的节点本身已按 `FILE_FLAG_OPEN_REPARSE_POINT`、`Links == 1` 和 `GetFinalPathNameByHandleW` 校验；但上游 [ProjectLeaseManager.CanonicalizeDirectoryPath](studio-control-plane/src/ProjectLeaseManager.cs) 存在两类高危缺口：一是打开句柄未带 `FILE_FLAG_OPEN_REPARSE_POINT`，会静默解引用根目录或祖先目录的 Junction、符号链接与 8.3 短名，将目标路径直接传给 `RealDesktopPsecBackend.ApplyProjectMount`，绕过 `WindowsProjectAclTree` 对根/祖先重解析点的拦截并改写目标目录 ACL；二是在 `CreateFileW` 或 `GetFinalPathNameByHandleW` 失败/截断时回退到词法 `full.ToLowerInvariant()`，导致悬空 Junction、自定义重解析点（`0x0000000A`）、回环 UNC 与盘符根目录（`C:\` 误截为 `c:`）默认放行。另确认 `SyncReadOnlyStaticTemplate` 未拦硬链接/符号链接源文件及重解析点目标目录，遗留接口 `NtfsSingleWriterEnforcer.ApplySingleWriterAcl` 使用 `SearchOption.AllDirectories` 会跟随重解析点遍历目录外目标，`RealDesktopPsecBackend.StartColdBlocked` 未对写入 PSEC 的额外目录做内核路径身份复核。
+- **控制平面默认拒绝加固。** 在不引入新系统 ACL、WFP 规则或隔离机制的前提下，收紧工程自身路径契约：[ProjectLeaseManager](studio-control-plane/src/ProjectLeaseManager.cs) 在词法阶段拒绝相对路径、`..`、`.`、`/`、重复分隔符、尾随点/空格、ADS `:`、UNC、`\\?\`、`\\.\` 与盘符根，在内核阶段强制 `FILE_FLAG_OPEN_REPARSE_POINT` 并拒绝任何 `ReparsePoint` 及 `GetFinalPathNameByHandleW` 与输入不一致的别名（覆盖 Junction、符号链接、祖先重解析点、8.3 短名及无法确认身份的悬空/自定义重解析点），打开或查询失败一律抛错默认拒绝。`SyncReadOnlyStaticTemplate` 同步校验源文件与目标目录/文件非重解析点且无硬链接；[NtfsSingleWriterEnforcer](studio-control-plane/src/NtfsSingleWriterEnforcer.cs) 改用先全树校验再写 ACL；[ProjectAclRecovery](studio-control-plane/src/ProjectAclRecovery.cs)、[RealDesktopPsecBackend](studio-control-plane/src/RealDesktopPsecBackend.cs) 与 [StudioEngine](studio-control-plane/src/StudioEngine.cs) 在挂载重叠判断、PSEC 策略构建和重启恢复配置时均执行同一默认拒绝校验。
+- **非提权模拟与契约回归。** 扩展 [ProjectAclTests](studio-control-plane/tests/ProjectAclTests.cs)（[运行脚本](studio-control-plane/test-project-acl.ps1)）覆盖 17 类别名/Junction/悬空链接/自定义 GUID 重解析点（`0x0000000A`）/8.3 短名/祖先重解析点/内部重解析点与硬链接/模板同步防绕过，全部拒绝且目标 DACL 未变，删除测试链接后目标标记完整留存；符号链接因非提权缺少 `SeCreateSymbolicLinkPrivilege`（错误 1314）在非提权轮次标为 `symlinksTested=False`，转入下方真实提权联调验证。独立输出目录 `--self-test` **12/12** 通过（Junction 挂载与交接均返回 `INVALID_PATH`，普通大小写/尾斜杠冲突仍返回 `WRITE_CONFLICT`），[test-privacy.ps1](studio-control-plane/test-privacy.ps1) **173/173** 通过，[test-proxy-health.ps1](studio-control-plane/test-proxy-health.ps1) **8/8** 通过。普通构建确认不含 `SetLabDenials`、`VerifyLabProjectAclRejected` 等测试入口。
+- **真实 PSEC 联调条件（`-PathGuardOnly`）。** [联调脚本](studio-control-plane/test-real-proxy-health.ps1)新增互斥入口 `-PathGuardOnly`，沿用两位临时标准用户、闭网按容器静态 WFP 阻断、12 目录父拒绝+子放行树及 10 组前后一致的 DACL 对照。在独立合成目录 `links` 及项目目录内真实创建目录 Junction、目录符号链接、文件符号链接、祖先 Junction/符号链接、悬空 Junction/符号链接、自定义 GUID 重解析点（`0x0000000A`）与 NTFS 硬链接，并实测本机生成的 8.3 短名。
+
+| 验证维度 | 实测结果（Windows x64 10.0.26300，354/354 通过） |
+|---|---|
+| 控制平面路径授权与 ACL 恢复 | 16 类坏路径（含真实目录/文件符号链接、Junction、祖先链接、悬空链接、自定义重解析点、8.3 短名、`..`、`\\?\`、UNC、盘符根）全部被 `ProjectLeaseManager` 拒为 `INVALID_PATH` 并被 `ProjectAclRecovery` 拒绝；5 组含内部 Junction/目录符号链接/文件符号链接/自定义重解析点/硬链接的目录全部在写入前被 `ProjectAclRecovery` 与 `NtfsSingleWriterEnforcer` 拒绝；HKLM `ProjectAcl` 恢复记录为 0，目标目录 DACL 前后完全一致 |
+| 真实 PSEC 正常业务 | `onlyA`/`src` 仅 A 读写新建、`onlyB`/`src` 仅 B 读写新建、`shared`/`src` 保持 A 读写与 B 只读（B 可读 A 的更新，写/新建返回 5），`parent` 枚举返回 5，父目录外正对照 `unmounted`/`unmountedB` 保持基础权限 |
+| 真实 PSEC 路径别名与穿透探测 | 两空间对 `onlyA-backup` 和对方项目的 `..` 穿越、原生 Win32 `\\?\` 打开、8.3 短名、外部 Junction、外部目录/文件符号链接、祖先 Junction/符号链接，以及置于各自授权目录内部指向受拒目录的 `escape-junc-*`/`escape-sym-*`/`escape-fsym-*`，全部返回访问被拒（5）；宿主复核零逃逸文件 |
+| 无法解析的重解析点 | 两空间访问悬空 Junction 与悬空符号链接返回路径未找到（3），访问自定义 GUID 重解析点（`0x0000000A`）返回文件无法访问（1920），全部默认失败 |
+| 安全链接清理 | 先按非递归 `RemoveDirectoryW`、`DeleteFileW` 和 `FSCTL_DELETE_REPARSE_POINT` 清除全部测试链接，独立核对 12 个目标目录及其标记文件完整无损（`targetsIntactAfterLinkRemoval=true`），再清理目标目录 |
+
+- **回滚与宿主复测。** 实测前、运行中、回滚后宿主旧回环 TCP（外层同一连接贯穿建户前到清理后）、新回环 TCP 和绕缓存 `example.com.` 解析（返回 0）全部通过。联调结束独立复查：`tempUsers=0`、`tempProfiles=0`、`tempProgData=0`、`testProcs=0`、容器 WFP 过滤器与子层残余为 0、桌面与窗口站 DACL 摘要未变、`HKLM\SOFTWARE\ClaudeStudioSandbox\ProjectAcl` 键不存在、BFE 与 Dnscache 运行正常、Sandboxie 服务和驱动仍为 `Stopped/Disabled` 且零进程。
+- **仍未覆盖或无法保证的范围。** （1）父目录 `fs_deny` 之外且带 `ALL_APPLICATION_PACKAGES` 权限的目录仍受 Windows 原有 ACL 支配；若运行期在已获 `Modify` 的项目内新建指向**未列入 `fs_deny`** 外部目录的 Junction，PSEC 父拒绝策略不会覆盖该外部目标；（2）未在宿主机创建全局 `SUBST` 盘符或卷挂载点，两者的拒绝依赖已验证的 `ReparsePoint` 与 `GetFinalPathNameByHandleW` 内核路径一致校验；（3）未覆盖 NTFS 目录级大小写敏感、远端 SMB、OneDrive/Cloud Filter 重解析点、运行期并发 TOCTOU 竞争与真实官方客户端；（4）只读摘要工具 `HandoffGenerator` 仅做 `.git` 检查，不参与路径授权或 ACL 写入，尚未接入强制规范化校验。当前产品尚未正式启用父目录 `fs_deny` 策略。
+- **本机证据。** 原始报告仅留在本工作树 `.prototype/path-guard-1798534094788/reports/`。测试构建控制台 SHA-256 前缀 `41DC0E28B36F`，模拟器 `63C84E1E863D`，联调程序集 `E3B815DB1A78`。联调报告 SHA-256 为 `5CAA6712536EB73F6F98121807E33EBB6012840BB9BED9C2377776E177A311F2`，宿主报告为 `01E078C31C2BA1DC074D4EE5FCA085DAE8FB5736C6935C11D87CC1366EEBC902`。
+- **接手。** 路径别名、符号链接、Junction 与重解析点防御性回归已完成。下一步在进入产品化目录拒绝或真实客户端验收前，需另行确认默认拒绝的宿主目录清单与授权冲突处理策略。
+
 ## 2026.12.28 · 拒绝父目录后单独授权项目子目录
 
 **通过并已回滚。** 在本机 Windows x64（10.0.26300）真实 PSEC 下，170 项联调断言全部通过。在两个容器均显式拒绝父目录后，可以按空间单独放行项目子目录。两个模拟器都不能直接列出父目录，仍能用已知路径打开授权项目。未授权的同级目录及受测下层仍拒绝。

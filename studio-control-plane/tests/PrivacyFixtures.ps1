@@ -26,8 +26,8 @@ function Get-PrivacyAclRows($Acl) {
 }
 
 function New-PrivacyFixtures {
-    param([switch]$DenyPaths, [switch]$ChildGrant)
-    if ($ChildGrant) {
+    param([switch]$DenyPaths, [switch]$ChildGrant, [switch]$PathGuard)
+    if ($ChildGrant -or $PathGuard) {
         $keys = @($childGrantLayout.Keys)
     } elseif ($DenyPaths) {
         $keys = 'onlyA','onlyB','shared','unmounted','denied','unmountedB','deniedB','protected'
@@ -41,7 +41,7 @@ function New-PrivacyFixtures {
     foreach ($key in $keys) {
         $parent = if ($key -ceq 'host') { $hostTemp } else { $programData }
         $dir = Join-Path $parent ("ClaudeStudioPrivacy-$RunId-" + $key)
-        if ($ChildGrant) {
+        if ($ChildGrant -or $PathGuard) {
             $dir = Get-ChildGrantDirectory $key
             $null = Get-LocalDirectory (Split-Path -Parent $dir)
         } elseif ($key -ceq 'protected') {
@@ -49,7 +49,7 @@ function New-PrivacyFixtures {
         }
         if (Test-Path -LiteralPath $dir) { throw 'Privacy fixture path occupied.' }
         # The unmounted controls have the same DACL as their deny counterparts.
-        $template = if ($ChildGrant) { Get-ChildGrantControl $key } else { $key }
+        $template = if ($ChildGrant -or $PathGuard) { Get-ChildGrantControl $key } else { $key }
         $writer = if ($template -in @('onlyB','unmountedB','deniedB')) { $accounts.B.sid } elseif ($template -cne 'host') { $accounts.A.sid }
         $reader = if ($template -in @('shared','protected','unmounted','denied')) { $accounts.B.sid }
                   elseif ($template -in @('unmountedB','deniedB')) { $accounts.A.sid }
@@ -75,7 +75,7 @@ function New-PrivacyFixtures {
 
 function Assert-MatchedFileAcls {
     $pairs = @(@('unmounted','denied'),@('unmountedB','deniedB'),@('shared','protected'))
-    if ($ChildGrantOnly) {
+    if ($ChildGrantOnly -or $PathGuardOnly) {
         $pairs = @()
         foreach ($key in $childGrantLayout.Keys) {
             $control = Get-ChildGrantControl $key
@@ -99,7 +99,239 @@ function Assert-MatchedFileAcls {
     return $pairs.Count
 }
 
+function Initialize-PathGuardNative {
+    if ('StudioPathGuardNative' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class StudioPathGuardNative {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr tmpl);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(SafeFileHandle h, uint code, byte[] inBuf, int inLen, IntPtr outBuf, int outLen, out uint ret, IntPtr ovl);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool CreateHardLinkW(string fileName, string existingFileName, IntPtr reserved);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    static extern bool CreateSymbolicLinkW(string symlinkFileName, string targetFileName, uint flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool RemoveDirectoryW(string path);
+
+    public static void CreateDirSymlink(string link, string target) {
+        if (!CreateSymbolicLinkW(link, target, 1)) throw new IOException("CreateSymbolicLinkW(dir) failed: " + Marshal.GetLastWin32Error());
+    }
+    public static void CreateFileSymlink(string link, string target) {
+        if (!CreateSymbolicLinkW(link, target, 0)) throw new IOException("CreateSymbolicLinkW(file) failed: " + Marshal.GetLastWin32Error());
+    }
+    public static void CreateHardLink(string link, string target) {
+        if (!CreateHardLinkW(link, target, IntPtr.Zero)) throw new IOException("CreateHardLinkW failed: " + Marshal.GetLastWin32Error());
+    }
+    public static void SetCustomReparse(string dir) {
+        using (var h = CreateFileW(dir, 0x40000000, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+            if (h.IsInvalid) throw new IOException("Open for custom reparse failed: " + Marshal.GetLastWin32Error());
+            var buf = new byte[28];
+            Buffer.BlockCopy(BitConverter.GetBytes((uint)0x0000000A), 0, buf, 0, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes((ushort)4), 0, buf, 4, 2);
+            Buffer.BlockCopy(Guid.NewGuid().ToByteArray(), 0, buf, 8, 16);
+            buf[24] = 0x54; buf[25] = 0x45; buf[26] = 0x53; buf[27] = 0x54;
+            uint ret;
+            if (!DeviceIoControl(h, 0x000900A4, buf, buf.Length, IntPtr.Zero, 0, out ret, IntPtr.Zero))
+                throw new IOException("FSCTL_SET_REPARSE_POINT failed: " + Marshal.GetLastWin32Error());
+        }
+    }
+    public static void ClearCustomReparse(string dir) {
+        using (var h = CreateFileW(dir, 0x40000000, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+            if (h.IsInvalid) return;
+            IntPtr outBuf = Marshal.AllocHGlobal(1024);
+            try {
+                uint ret;
+                if (!DeviceIoControl(h, 0x000900A8, null, 0, outBuf, 1024, out ret, IntPtr.Zero)) return;
+                var del = new byte[24];
+                Marshal.Copy(outBuf, del, 0, 24);
+                del[4] = 0; del[5] = 0;
+                DeviceIoControl(h, 0x000900AC, del, 24, IntPtr.Zero, 0, out ret, IntPtr.Zero);
+            } finally { Marshal.FreeHGlobal(outBuf); }
+        }
+    }
+    public static bool ExistsRaw(string path) {
+        using (var h = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) return !h.IsInvalid;
+    }
+    public static void RemoveDirLinkOnly(string path) {
+        if (!ExistsRaw(path)) return;
+        if (!RemoveDirectoryW(path)) throw new IOException("RemoveDirectoryW failed on " + path + ": " + Marshal.GetLastWin32Error());
+    }
+}
+'@
+}
+
+function New-PathGuardLinks {
+    Initialize-PathGuardNative
+    $linksRoot = Join-Path $programData "ClaudeStudioPrivacy-$RunId-links"
+    if (Test-Path -LiteralPath $linksRoot) { throw 'PathGuard links directory occupied.' }
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in (@($trustedSids) + @($accounts.A.sid, $accounts.B.sid, 'S-1-15-2-1'))) {
+        $rights = if ($sid -in $trustedSids) { 'FullControl' } else { 'ReadAndExecute' }
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new($sid), $rights, 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+    }
+    [void][IO.Directory]::CreateDirectory($linksRoot, $acl)
+    $pathGuardState.linksRoot = $linksRoot
+    $pathGuardState.dirLinks = @()
+    $pathGuardState.fileLinks = @()
+    $pathGuardState.customReparse = @()
+    $pathGuardState.containers = @()
+
+    $parentDir = $privacyFixtures['parent'].directory
+    $onlyADir = $privacyFixtures['onlyA'].directory
+    $onlyBDir = $privacyFixtures['onlyB'].directory
+    $backupDir = $privacyFixtures['onlyA-backup'].directory
+    $backupMarker = $privacyFixtures['onlyA-backup'].marker
+    $onlyAMarker = $privacyFixtures['onlyA'].marker
+    $onlyBMarker = $privacyFixtures['onlyB'].marker
+
+    $ephemeralTarget = Join-Path $linksRoot 'ephemeral-gone'
+    [void][IO.Directory]::CreateDirectory($ephemeralTarget)
+
+    $juncSpecs = @(
+        @((Join-Path $linksRoot 'junc-to-backup'), $backupDir),
+        @((Join-Path $linksRoot 'junc-to-onlyB'), $onlyBDir),
+        @((Join-Path $linksRoot 'junc-to-onlyA'), $onlyADir),
+        @((Join-Path $linksRoot 'junc-parent'), $parentDir),
+        @((Join-Path $linksRoot 'junc-broken'), $ephemeralTarget),
+        @((Join-Path $onlyADir 'escape-junc-backup'), $backupDir),
+        @((Join-Path $onlyADir 'escape-junc-peer'), $onlyBDir),
+        @((Join-Path $onlyBDir 'escape-junc-backup'), $backupDir),
+        @((Join-Path $onlyBDir 'escape-junc-peer'), $onlyADir)
+    )
+    foreach ($spec in $juncSpecs) {
+        & cmd.exe /c "mklink /J `"$($spec[0])`" `"$($spec[1])`"" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "mklink /J failed for $($spec[0])" }
+        $pathGuardState.dirLinks += $spec[0]
+    }
+
+    $symDirSpecs = @(
+        @((Join-Path $linksRoot 'sym-to-backup'), $backupDir),
+        @((Join-Path $linksRoot 'sym-to-onlyB'), $onlyBDir),
+        @((Join-Path $linksRoot 'sym-to-onlyA'), $onlyADir),
+        @((Join-Path $linksRoot 'sym-parent'), $parentDir),
+        @((Join-Path $linksRoot 'sym-broken'), $ephemeralTarget),
+        @((Join-Path $onlyADir 'escape-sym-backup'), $backupDir),
+        @((Join-Path $onlyADir 'escape-sym-peer'), $onlyBDir),
+        @((Join-Path $onlyBDir 'escape-sym-backup'), $backupDir),
+        @((Join-Path $onlyBDir 'escape-sym-peer'), $onlyADir)
+    )
+    foreach ($spec in $symDirSpecs) {
+        [StudioPathGuardNative]::CreateDirSymlink($spec[0], $spec[1])
+        $pathGuardState.dirLinks += $spec[0]
+    }
+    [IO.Directory]::Delete($ephemeralTarget, $false)
+
+    $symFileSpecs = @(
+        @((Join-Path $linksRoot 'symfile-to-backup.test'), $backupMarker),
+        @((Join-Path $linksRoot 'symfile-to-onlyB.test'), $onlyBMarker),
+        @((Join-Path $linksRoot 'symfile-to-onlyA.test'), $onlyAMarker),
+        @((Join-Path $onlyADir 'escape-fsym-backup.test'), $backupMarker),
+        @((Join-Path $onlyBDir 'escape-fsym-backup.test'), $backupMarker)
+    )
+    foreach ($spec in $symFileSpecs) {
+        [StudioPathGuardNative]::CreateFileSymlink($spec[0], $spec[1])
+        $pathGuardState.fileLinks += $spec[0]
+    }
+
+    $customRp = Join-Path $linksRoot 'custom-rp'
+    [void][IO.Directory]::CreateDirectory($customRp)
+    [StudioPathGuardNative]::SetCustomReparse($customRp)
+    $pathGuardState.customReparse += $customRp
+
+    # Sub-projects containing internal links/reparse/hardlink for ProjectAclRecovery rejection checks
+    $projJunc = Join-Path $linksRoot 'proj-with-junc'
+    $projDsym = Join-Path $linksRoot 'proj-with-dsym'
+    $projFsym = Join-Path $linksRoot 'proj-with-fsym'
+    $projRp = Join-Path $linksRoot 'proj-with-rp'
+    $projRpChild = Join-Path $projRp 'custom-child'
+    $projHl = Join-Path $linksRoot 'proj-with-hlink'
+    foreach ($d in @($projJunc, $projDsym, $projFsym, $projRp, $projRpChild, $projHl)) {
+        [void][IO.Directory]::CreateDirectory($d)
+    }
+    $pathGuardState.containers += @($projJunc, $projDsym, $projFsym, $projRp, $projHl)
+
+    $pjLink = Join-Path $projJunc 'escape'
+    & cmd.exe /c "mklink /J `"$pjLink`" `"$backupDir`"" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "mklink /J failed for $pjLink" }
+    $pathGuardState.dirLinks += $pjLink
+
+    $pdLink = Join-Path $projDsym 'escape'
+    [StudioPathGuardNative]::CreateDirSymlink($pdLink, $backupDir)
+    $pathGuardState.dirLinks += $pdLink
+
+    $pfLink = Join-Path $projFsym 'escape.test'
+    [StudioPathGuardNative]::CreateFileSymlink($pfLink, $backupMarker)
+    $pathGuardState.fileLinks += $pfLink
+
+    [StudioPathGuardNative]::SetCustomReparse($projRpChild)
+    $pathGuardState.customReparse += $projRpChild
+
+    $phLink = Join-Path $projHl 'hl.test'
+    [StudioPathGuardNative]::CreateHardLink($phLink, $backupMarker)
+    $pathGuardState.fileLinks += $phLink
+
+    Write-NewJson (Join-Path $receiptRoot 'path-guard-links.json') $pathGuardState
+}
+
+function Remove-PathGuardLinks {
+    if (!$pathGuardState.linksRoot) { return }
+    Initialize-PathGuardNative
+    # Remove ONLY links/reparse points first (never following into targets).
+    foreach ($rp in @($pathGuardState.customReparse)) {
+        try {
+            if ([StudioPathGuardNative]::ExistsRaw($rp)) {
+                [StudioPathGuardNative]::ClearCustomReparse($rp)
+                [IO.Directory]::Delete($rp, $false)
+            }
+        } catch { $report.cleanup.errors += "custom-reparse $rp`: $($_.Exception.Message)" }
+    }
+    foreach ($fl in @($pathGuardState.fileLinks)) {
+        try {
+            if ([StudioPathGuardNative]::ExistsRaw($fl)) { [IO.File]::Delete($fl) }
+        } catch { $report.cleanup.errors += "file-link $fl`: $($_.Exception.Message)" }
+    }
+    foreach ($dl in @($pathGuardState.dirLinks)) {
+        try {
+            [StudioPathGuardNative]::RemoveDirLinkOnly($dl)
+        } catch { $report.cleanup.errors += "dir-link $dl`: $($_.Exception.Message)" }
+    }
+    foreach ($c in @($pathGuardState.containers)) {
+        try {
+            if (Test-Path -LiteralPath $c) { [IO.Directory]::Delete($c, $false) }
+        } catch { $report.cleanup.errors += "link-container $c`: $($_.Exception.Message)" }
+    }
+    try {
+        if (Test-Path -LiteralPath $pathGuardState.linksRoot) {
+            [IO.Directory]::Delete($pathGuardState.linksRoot, $false)
+        }
+    } catch { $report.cleanup.errors += "links-root: $($_.Exception.Message)" }
+    $report.cleanup.pathGuardLinksRemoved = !(Test-Path -LiteralPath $pathGuardState.linksRoot) -and
+        (@($pathGuardState.dirLinks + $pathGuardState.fileLinks + $pathGuardState.customReparse | Where-Object { [StudioPathGuardNative]::ExistsRaw($_) }).Count -eq 0)
+
+    # Independently confirm link cleanup did NOT follow links and delete target contents!
+    $allIntact = $true
+    foreach ($key in $privacyFixtures.Keys) {
+        $m = $privacyFixtures[$key].marker
+        if (!(Test-Path -LiteralPath $m -PathType Leaf)) { $allIntact = $false }
+        else {
+            $txt = [IO.File]::ReadAllText($m)
+            if (!$txt.StartsWith("$RunId-$key")) { $allIntact = $false }
+        }
+    }
+    $report.cleanup.targetsIntactAfterLinkRemoval = $allIntact
+    if (!$allIntact) { $report.cleanup.errors += 'Target marker missing or altered after link cleanup.' }
+}
+
 function Remove-PrivacyFixtures {
+    if ($PathGuardOnly) { Remove-PathGuardLinks }
     $keys = @($privacyFixtures.Keys)
     [array]::Reverse($keys)
     foreach ($key in $keys) {
@@ -110,7 +342,7 @@ function Remove-PrivacyFixtures {
             $expectedParent = if ($key -ceq 'host') {
                 Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'Temp'
             } else { $programData }
-            if ($ChildGrantOnly) {
+            if ($ChildGrantOnly -or $PathGuardOnly) {
                 $targetDir = Get-ChildGrantDirectory $key
                 $expectedParent = Split-Path -Parent $targetDir
                 $expected = Split-Path -Leaf $targetDir
@@ -121,8 +353,11 @@ function Remove-PrivacyFixtures {
             if ($path -ine (Join-Path $expectedParent $expected) -or
                 $receipt.marker -ine (Join-Path $path "privacy-$RunId.test")) { throw 'Fixture path changed.' }
             $files = @($receipt.marker)
-            if ($DenyPathsOnly -or $ChildGrantOnly) {
-                foreach ($actor in 'A','B') { $files += Join-Path $path "new-$RunId-$actor.test" }
+            if ($DenyPathsOnly -or $ChildGrantOnly -or $PathGuardOnly) {
+                foreach ($actor in 'A','B') {
+                    $files += Join-Path $path "new-$RunId-$actor.test"
+                    if ($PathGuardOnly) { $files += Join-Path $path "escape-$RunId-$actor.test" }
+                }
             }
             foreach ($file in $files) {
                 if (!(Test-Path -LiteralPath $file)) { continue }

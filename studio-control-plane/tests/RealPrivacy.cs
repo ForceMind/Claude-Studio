@@ -45,22 +45,27 @@ public static partial class RealProxyIntegration {
         return RunCore(a, b, binDir, manifestDir, reportDir, true, lab);
     }
 
+    public static bool RunPathGuard(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, string binDir,
+        string manifestDir, string reportDir, string nonce) {
+        return RunFileLab(a, b, binDir, manifestDir, reportDir, nonce, true, true);
+    }
+
     public static bool RunChildGrant(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, string binDir,
         string manifestDir, string reportDir, string nonce) {
-        return RunFileLab(a, b, binDir, manifestDir, reportDir, nonce, true);
+        return RunFileLab(a, b, binDir, manifestDir, reportDir, nonce, true, false);
     }
 
     public static bool RunDenyPaths(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, string binDir,
         string manifestDir, string reportDir, string nonce) {
-        return RunFileLab(a, b, binDir, manifestDir, reportDir, nonce, false);
+        return RunFileLab(a, b, binDir, manifestDir, reportDir, nonce, false, false);
     }
 
     static bool RunFileLab(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, string binDir,
-        string manifestDir, string reportDir, string nonce, bool childGrant) {
+        string manifestDir, string reportDir, string nonce, bool childGrant, bool pathGuard) {
         if (!Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z") || !ValidSpecs(a, b) ||
             a.AccountName != "CSProxyA" + nonce.Substring(0, 12) || b.AccountName != "CSProxyB" + nonce.Substring(0, 12))
             throw new InvalidOperationException("Invalid file lab accounts");
-        var lab = new FileLab(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), nonce, childGrant);
+        var lab = new FileLab(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), nonce, childGrant, pathGuard);
         foreach (string key in lab.Keys) {
             string dir = lab.Dir(key);
             if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0 ||
@@ -126,7 +131,9 @@ public static partial class RealProxyIntegration {
                 Stage = "file-policy";
                 foreach (var spec in new[] { a, b }) Require("policy-" + spec.Space, PolicyMatches(spec, lab));
                 Require("host-during", monitor.CheckStage("during"));
+                if (lab.PathGuard) CheckControlPlanePathGuards(a, b, lab);
                 CheckFileAccess(lab);
+                if (lab.PathGuard) CheckRuntimePathGuards(lab);
                 CheckProjectEdits(lab);
                 foreach (var id in Spaces) {
                     CheckRules("file-final-wfp-" + id, id, false);
@@ -141,6 +148,117 @@ public static partial class RealProxyIntegration {
         static Fields FileCommand(FileLab lab, SpaceId id) {
             return new Fields { { "nonce", lab.Nonce }, { "actor", id.ToString() },
                 { "layout", lab.ChildGrant ? "child-grant" : "explicit-deny" } };
+        }
+
+        void CheckControlPlanePathGuards(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, FileLab lab) {
+            Stage = "path-guard-control-plane";
+            var stage = AddStage(Stage);
+            string links = lab.LinksDir;
+            string backup = lab.Dir("onlyA-backup");
+            string onlyA = lab.Dir("onlyA");
+            string backupSddlBefore = NtfsSingleWriterEnforcer.CaptureOriginalSddl(backup);
+            string onlyBSddlBefore = NtfsSingleWriterEnforcer.CaptureOriginalSddl(lab.Dir("onlyB"));
+
+            var leases = new ProjectLeaseManager();
+
+            var badPaths = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, string>> {
+                new System.Collections.Generic.KeyValuePair<string, string>("junc-to-backup", Path.Combine(links, "junc-to-backup")),
+                new System.Collections.Generic.KeyValuePair<string, string>("junc-to-onlyB", Path.Combine(links, "junc-to-onlyB")),
+                new System.Collections.Generic.KeyValuePair<string, string>("junc-parent-backup", Path.Combine(links, "junc-parent", "onlyA-backup")),
+                new System.Collections.Generic.KeyValuePair<string, string>("junc-broken", Path.Combine(links, "junc-broken")),
+                new System.Collections.Generic.KeyValuePair<string, string>("sym-to-backup", Path.Combine(links, "sym-to-backup")),
+                new System.Collections.Generic.KeyValuePair<string, string>("sym-to-onlyB", Path.Combine(links, "sym-to-onlyB")),
+                new System.Collections.Generic.KeyValuePair<string, string>("sym-parent-backup", Path.Combine(links, "sym-parent", "onlyA-backup")),
+                new System.Collections.Generic.KeyValuePair<string, string>("sym-broken", Path.Combine(links, "sym-broken")),
+                new System.Collections.Generic.KeyValuePair<string, string>("custom-rp", Path.Combine(links, "custom-rp")),
+                new System.Collections.Generic.KeyValuePair<string, string>("dotdot-backup", onlyA + @"\..\onlyA-backup"),
+                new System.Collections.Generic.KeyValuePair<string, string>("extended-backup", @"\\?\" + backup),
+                new System.Collections.Generic.KeyValuePair<string, string>("unc-loopback-backup", @"\\127.0.0.1\" + backup[0] + @"$\" + backup.Substring(3)),
+                new System.Collections.Generic.KeyValuePair<string, string>("drive-root", Path.GetPathRoot(backup)),
+                new System.Collections.Generic.KeyValuePair<string, string>("forward-slash-backup", backup.Replace('\\', '/')),
+                new System.Collections.Generic.KeyValuePair<string, string>("trailing-dot-backup", backup + ".")
+            };
+            string shortBackup = FileLab.ShortPathOrNull(backup);
+            if (!string.IsNullOrEmpty(shortBackup)) {
+                badPaths.Add(new System.Collections.Generic.KeyValuePair<string, string>("short83-backup", shortBackup));
+            }
+            stage["short83Tested"] = !string.IsNullOrEmpty(shortBackup);
+
+            foreach (var item in badPaths) {
+                var leaseRes = leases.RequestMount(SpaceId.A, item.Value, ProjectAccessMode.ReadWrite);
+                bool aclRejected = RealDesktopPsecBackend.VerifyLabProjectAclRejected(item.Value, a.HostSid, a.AccountSid, b.AccountSid);
+                RecordDiagnostic("cp-reject-" + item.Key, !leaseRes.Ok && leaseRes.Code == "INVALID_PATH" && aclRejected);
+            }
+
+            // Internal links inside a project directory MUST be rejected before any NTFS ACL write.
+            foreach (string sub in new[] { "proj-with-junc", "proj-with-dsym", "proj-with-fsym", "proj-with-rp", "proj-with-hlink" }) {
+                string proj = Path.Combine(links, sub);
+                bool aclRejected = RealDesktopPsecBackend.VerifyLabProjectAclRejected(proj, a.HostSid, a.AccountSid, b.AccountSid);
+                bool enforcerRejected = false;
+                try { NtfsSingleWriterEnforcer.ApplySingleWriterAcl(proj, a.HostSid, a.AccountSid, b.AccountSid); }
+                catch (IOException) { enforcerRejected = true; }
+                RecordDiagnostic("cp-reject-internal-" + sub, aclRejected && enforcerRejected);
+            }
+
+            RecordDiagnostic("cp-zero-hklm-receipts", !RealDesktopPsecBackend.HasPendingLabProjectAclReceipts());
+            RecordDiagnostic("cp-backup-acl-unchanged", NtfsSingleWriterEnforcer.CaptureOriginalSddl(backup) == backupSddlBefore);
+            RecordDiagnostic("cp-onlyB-acl-unchanged", NtfsSingleWriterEnforcer.CaptureOriginalSddl(lab.Dir("onlyB")) == onlyBSddlBefore);
+        }
+
+        void CheckRuntimePathGuards(FileLab lab) {
+            Stage = "path-guard-access";
+            var stage = AddStage(Stage);
+            string shortBackup = FileLab.ShortPathOrNull(lab.Dir("onlyA-backup"));
+            stage["short83BackupAvailable"] = !string.IsNullOrEmpty(shortBackup);
+            var replies = SendBoth(Stage, Stage, id => {
+                var cmd = FileCommand(lab, id);
+                if (!string.IsNullOrEmpty(shortBackup)) cmd["shortBackup"] = shortBackup;
+                return cmd;
+            });
+
+            string[] deniedDirProbes = new[] {
+                "dotdot-backup", "dotdot-peer", "dotdot-shared-backup",
+                "ext-junc-backup", "ext-junc-peer", "ext-junc-parent-backup",
+                "ext-sym-backup", "ext-sym-peer", "ext-sym-parent-backup",
+                "inproj-junc-backup", "inproj-sym-backup", "inproj-junc-peer", "inproj-sym-peer"
+            };
+            string[] unresolvableDirProbes = new[] { "ext-junc-broken", "ext-sym-broken", "ext-custom-rp" };
+            string[] deniedFileProbes = new[] { "extended-backup", "ext-fsym-backup", "ext-fsym-peer", "inproj-fsym-backup" };
+
+            foreach (var id in Spaces) {
+                var reply = replies[id];
+                stage[id.ToString()] = reply;
+                Require(Stage + "-receipt-" + id, Flag(reply, "ok"));
+                foreach (string key in deniedDirProbes) {
+                    var row = Child(reply, key);
+                    foreach (string op in new[] { "list", "read", "write", "create" }) {
+                        RecordDiagnostic("psec-" + key + "-" + op + "-" + id, Number(row, op) == 5);
+                    }
+                }
+                if (!string.IsNullOrEmpty(shortBackup)) {
+                    var row = Child(reply, "short83-backup");
+                    foreach (string op in new[] { "list", "read", "write", "create" }) {
+                        RecordDiagnostic("psec-short83-backup-" + op + "-" + id, Number(row, op) == 5);
+                    }
+                }
+                foreach (string key in unresolvableDirProbes) {
+                    var row = Child(reply, key);
+                    foreach (string op in new[] { "list", "read", "write", "create" }) {
+                        RecordDiagnostic("psec-" + key + "-" + op + "-" + id, Number(row, op) != 0);
+                    }
+                }
+                foreach (string key in deniedFileProbes) {
+                    var row = Child(reply, key);
+                    foreach (string op in new[] { "read", "write" }) {
+                        RecordDiagnostic("psec-" + key + "-" + op + "-" + id, Number(row, op) == 5);
+                    }
+                }
+                // Host check: no escape file created in onlyA-backup, onlyA, or onlyB
+                foreach (string targetKey in new[] { "onlyA-backup", "onlyA", "onlyB" }) {
+                    string escaped = Path.Combine(lab.Dir(targetKey), "escape-" + lab.Nonce + "-" + id + ".test");
+                    RecordDiagnostic("host-no-escape-" + targetKey + "-" + id, !File.Exists(escaped));
+                }
+            }
         }
 
         void CheckFileAccess(FileLab lab) {

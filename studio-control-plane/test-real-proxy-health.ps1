@@ -6,13 +6,14 @@ param(
     [switch]$PrivacyOnly,
     [switch]$DenyPathsOnly,
     [switch]$ChildGrantOnly,
+    [switch]$PathGuardOnly,
     [Parameter(DontShow)][ValidatePattern('^[a-f0-9]{32}$')][string]$RunId,
     [Parameter(DontShow)][ValidatePattern('^S-1-[0-9-]+$')][string]$InitiatingSid
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-if (@(@($UpstreamExitOnly,$PrivacyOnly,$DenyPathsOnly,$ChildGrantOnly) | Where-Object { $_.IsPresent }).Count -gt 1) {
+if (@(@($UpstreamExitOnly,$PrivacyOnly,$DenyPathsOnly,$ChildGrantOnly,$PathGuardOnly) | Where-Object { $_.IsPresent }).Count -gt 1) {
     throw 'Select only one scenario.'
 }
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or ![Environment]::Is64BitProcess) {
@@ -50,6 +51,7 @@ if (!$isAdmin) {
     if ($PrivacyOnly) { $elevatedArgs += ' -PrivacyOnly' }
     if ($DenyPathsOnly) { $elevatedArgs += ' -DenyPathsOnly' }
     if ($ChildGrantOnly) { $elevatedArgs += ' -ChildGrantOnly' }
+    if ($PathGuardOnly) { $elevatedArgs += ' -PathGuardOnly' }
     $child = Start-Process -FilePath $psExe -ArgumentList $elevatedArgs -Verb RunAs -WindowStyle Hidden -PassThru
     try {
         $child.WaitForExit()
@@ -77,6 +79,7 @@ $receiptRootCreated = $false
 $stageCreated = $false
 $backendEntered = $false
 $privacyFixtures = [ordered]@{}
+$pathGuardState = [ordered]@{}
 $trace = $null
 $profileRoot = $null
 $runStartedUtc = [datetime]::UtcNow
@@ -234,11 +237,11 @@ try {
     $integration = [Reflection.Assembly]::LoadFrom((Join-Path $BinDir 'RealProxyIntegration.dll'))
     $runMethod = $integration.GetType('RealProxyIntegration', $true).GetMethod('Run')
     if (!$runMethod -or $runMethod.GetParameters().Count -ne 6) { throw 'Rebuild the simulator test runner before running.' }
-    if ($DenyPathsOnly -or $ChildGrantOnly) {
-        $fileEntry = if ($ChildGrantOnly) { 'RunChildGrant' } else { 'RunDenyPaths' }
+    if ($DenyPathsOnly -or $ChildGrantOnly -or $PathGuardOnly) {
+        $fileEntry = if ($PathGuardOnly) { 'RunPathGuard' } elseif ($ChildGrantOnly) { 'RunChildGrant' } else { 'RunDenyPaths' }
         if (!$integration.GetType('RealProxyIntegration', $true).GetMethod($fileEntry)) { throw 'Rebuild the file deny lab first.' }
         . (Join-Path $PSScriptRoot 'tests\PrivacyFixtures.ps1')
-        $report.scenario = if ($ChildGrantOnly) { 'denied-parent-child-grant' } else { 'explicit-file-deny-cold' }
+        $report.scenario = if ($PathGuardOnly) { 'path-alias-reparse-guard' } elseif ($ChildGrantOnly) { 'denied-parent-child-grant' } else { 'explicit-file-deny-cold' }
     } elseif ($PrivacyOnly) {
         if (!$integration.GetType('RealProxyIntegration', $true).GetMethod('RunPrivacy')) { throw 'Rebuild the privacy lab first.' }
         . (Join-Path $PSScriptRoot 'tests\PrivacyFixtures.ps1')
@@ -391,14 +394,18 @@ public static class StudioProxyLabHostIo {
     if (Test-Path -LiteralPath (Join-Path ([IO.Path]::GetTempPath()) "ClaudeStudioTwinPreview-$PID")) {
         throw 'An existing preview directory uses this controller PID.'
     }
-    if ($DenyPathsOnly -or $ChildGrantOnly) {
-        New-PrivacyFixtures -DenyPaths:$DenyPathsOnly -ChildGrant:$ChildGrantOnly
+    if ($DenyPathsOnly -or $ChildGrantOnly -or $PathGuardOnly) {
+        New-PrivacyFixtures -DenyPaths:$DenyPathsOnly -ChildGrant:$ChildGrantOnly -PathGuard:$PathGuardOnly
+        if ($PathGuardOnly) { New-PathGuardLinks }
         $report.preflight.privacyAclReadbacks = $privacyFixtures.Count
         $report.preflight.matchedAclPairs = Assert-MatchedFileAcls
-        $pairCount = if ($ChildGrantOnly) { 10 } else { 3 }
+        $pairCount = if ($ChildGrantOnly -or $PathGuardOnly) { 10 } else { 3 }
         if ($report.preflight.matchedAclPairs -ne $pairCount) { throw 'Missing ACL comparison before test.' }
         $backendEntered = $true
-        if ($ChildGrantOnly) {
+        if ($PathGuardOnly) {
+            $report.integrationPassed = [RealProxyIntegration]::RunPathGuard($specs['A'], $specs['B'], $BinDir,
+                $manifestDir, $ReportDir, $RunId)
+        } elseif ($ChildGrantOnly) {
             $report.integrationPassed = [RealProxyIntegration]::RunChildGrant($specs['A'], $specs['B'], $BinDir,
                 $manifestDir, $ReportDir, $RunId)
         } else {

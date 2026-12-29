@@ -1,12 +1,238 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using System.Text;
 using System.Web.Script.Serialization;
+using Microsoft.Win32.SafeHandles;
 using ClaudeStudio.ControlPlane;
 
 class ProjectAclTests {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr tmpl);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(SafeFileHandle h, uint code, byte[] inBuf, int inLen, IntPtr outBuf, int outLen, out uint ret, IntPtr ovl);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetShortPathNameW(string longPath, StringBuilder shortPath, uint cchBuffer);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool CreateHardLinkW(string fileName, string existingFileName, IntPtr reserved);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    static extern bool CreateSymbolicLinkW(string symlinkFileName, string targetFileName, uint flags);
+
+    static void RunCmd(string exe, string args) {
+        var psi = new ProcessStartInfo {
+            FileName = exe, Arguments = args, UseShellExecute = false,
+            RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
+        };
+        using (var p = Process.Start(psi)) {
+            p.WaitForExit(10000);
+            if (p.ExitCode != 0) throw new InvalidOperationException(exe + " " + args + " exited " + p.ExitCode);
+        }
+    }
+
+    static bool SetCustomReparsePoint(string dir) {
+        using (var h = CreateFileW(dir, 0x40000000 /* GENERIC_WRITE */, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+            if (h.IsInvalid) return false;
+            var buf = new byte[28];
+            Buffer.BlockCopy(BitConverter.GetBytes((uint)0x0000000A), 0, buf, 0, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes((ushort)4), 0, buf, 4, 2);
+            Buffer.BlockCopy(Guid.NewGuid().ToByteArray(), 0, buf, 8, 16);
+            buf[24] = 0x54; buf[25] = 0x45; buf[26] = 0x53; buf[27] = 0x54;
+            uint ret;
+            return DeviceIoControl(h, 0x000900A4 /* FSCTL_SET_REPARSE_POINT */, buf, buf.Length, IntPtr.Zero, 0, out ret, IntPtr.Zero);
+        }
+    }
+
+    static void ClearCustomReparsePoint(string dir) {
+        using (var h = CreateFileW(dir, 0x40000000, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+            if (h.IsInvalid) return;
+            IntPtr outBuf = Marshal.AllocHGlobal(1024);
+            try {
+                uint ret;
+                if (!DeviceIoControl(h, 0x000900A8 /* FSCTL_GET_REPARSE_POINT */, null, 0, outBuf, 1024, out ret, IntPtr.Zero)) return;
+                var del = new byte[24];
+                Marshal.Copy(outBuf, del, 0, 24);
+                del[4] = 0; del[5] = 0;
+                DeviceIoControl(h, 0x000900AC /* FSCTL_DELETE_REPARSE_POINT */, del, 24, IntPtr.Zero, 0, out ret, IntPtr.Zero);
+            } finally { Marshal.FreeHGlobal(outBuf); }
+        }
+    }
+
+    static void SafeRemoveDirLink(string linkPath) {
+        if (!Directory.Exists(linkPath)) {
+            IntPtr probe = IntPtr.Zero;
+            using (var h = CreateFileW(linkPath, 0, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+                if (h.IsInvalid) return;
+                probe = h.DangerousGetHandle();
+            }
+            if (probe == IntPtr.Zero) return;
+        }
+        // Directory.Delete(path, false) calls Win32 RemoveDirectoryW, which deletes ONLY the junction/symlink itself.
+        Directory.Delete(linkPath, false);
+    }
+
+    static void RunPathGuardRegression(string baseDir) {
+        string lab = Path.Combine(baseDir, "path-guard-lab");
+        string realParent = Path.Combine(lab, "real-parent");
+        string onlyA = Path.Combine(realParent, "onlyA");
+        string onlyB = Path.Combine(realParent, "onlyB");
+        string shared = Path.Combine(realParent, "shared");
+        string secret = Path.Combine(realParent, "secret-target");
+        string longDir = Path.Combine(lab, "very-long-directory-name-for-83-check");
+        string deletedTarget = Path.Combine(lab, "deleted-target");
+        string juncToSecret = Path.Combine(lab, "junc-to-secret");
+        string juncParent = Path.Combine(lab, "junc-parent");
+        string brokenJunc = Path.Combine(lab, "broken-junc");
+        string customRp = Path.Combine(lab, "custom-rp");
+        string projWithJunc = Path.Combine(lab, "proj-with-junc");
+        string projWithJuncLink = Path.Combine(projWithJunc, "link-to-secret");
+        string projWithCustomRp = Path.Combine(lab, "proj-with-custom-rp");
+        string projWithCustomRpChild = Path.Combine(projWithCustomRp, "custom-child");
+        string projWithHardLink = Path.Combine(lab, "proj-with-hardlink");
+        string hardLinkFile = Path.Combine(projWithHardLink, "hl-secret.txt");
+        string tplSrc = Path.Combine(lab, "tpl-src");
+        string tplDst = Path.Combine(lab, "tpl-dst");
+        string symDirToSecret = Path.Combine(lab, "sym-to-secret");
+        string symFileToCred = Path.Combine(tplSrc, "CLAUDE-sym.md");
+        bool hasDirSymlink = false, hasFileSymlink = false;
+        bool customRpSet = false, customChildRpSet = false;
+
+        foreach (string d in new[] { onlyA, onlyB, shared, secret, longDir, deletedTarget, customRp, projWithJunc, projWithCustomRpChild, projWithHardLink, tplSrc })
+            Directory.CreateDirectory(d);
+
+        string secretMarker = Path.Combine(secret, "marker.txt");
+        string onlyAMarker = Path.Combine(onlyA, "marker.txt");
+        string credFile = Path.Combine(tplSrc, ".credentials.json");
+        string safeFile = Path.Combine(tplSrc, "CLAUDE.md");
+        string hlCredTemplate = Path.Combine(tplSrc, "CLAUDE-hl.md");
+        File.WriteAllText(secretMarker, "secret-v0", new UTF8Encoding(false));
+        File.WriteAllText(onlyAMarker, "onlyA-v0", new UTF8Encoding(false));
+        File.WriteAllText(credFile, "{\"secret\":\"synthetic\"}", new UTF8Encoding(false));
+        File.WriteAllText(safeFile, "# safe template\n", new UTF8Encoding(false));
+
+        try {
+            RunCmd("cmd.exe", "/c mklink /J \"" + juncToSecret + "\" \"" + secret + "\"");
+            RunCmd("cmd.exe", "/c mklink /J \"" + juncParent + "\" \"" + realParent + "\"");
+            RunCmd("cmd.exe", "/c mklink /J \"" + brokenJunc + "\" \"" + deletedTarget + "\"");
+            Directory.Delete(deletedTarget, false);
+            RunCmd("cmd.exe", "/c mklink /J \"" + projWithJuncLink + "\" \"" + secret + "\"");
+            Check(CreateHardLinkW(hardLinkFile, secretMarker, IntPtr.Zero), "failed to create synthetic hardlink fixture");
+            Check(CreateHardLinkW(hlCredTemplate, credFile, IntPtr.Zero), "failed to create template hardlink fixture");
+            customRpSet = SetCustomReparsePoint(customRp);
+            customChildRpSet = SetCustomReparsePoint(projWithCustomRpChild);
+            Check(customRpSet && customChildRpSet, "failed to create custom GUID reparse point fixture");
+
+            // Symlinks succeed when elevated or Developer Mode is enabled; record truthfully if OS denies privilege 1314.
+            hasDirSymlink = CreateSymbolicLinkW(symDirToSecret, secret, 1 /* SYMBOLIC_LINK_FLAG_DIRECTORY */);
+            hasFileSymlink = CreateSymbolicLinkW(symFileToCred, credFile, 0);
+
+            string secretSddlBefore = NtfsSingleWriterEnforcer.CaptureOriginalSddl(secret);
+            var leases = new ProjectLeaseManager();
+            var receipts = new Receipts();
+            var acl = new ProjectAclRecovery(receipts, p => new WindowsProjectAclTree(p));
+            Action<ProjectMountRecord, ProjectMountRecord> dryApply = (_, next) => {
+                using (var tree = new WindowsProjectAclTree(next.CanonicalPath)) { tree.VerifyTopology(); }
+            };
+
+            // 1. Legitimate canonical paths work and enforce single-writer / shared R/O.
+            Check(leases.RequestMount(SpaceId.A, onlyA, ProjectAccessMode.ReadWrite, dryApply).Ok, "onlyA mount failed");
+            Check(leases.RequestMount(SpaceId.B, onlyB, ProjectAccessMode.ReadWrite, dryApply).Ok, "onlyB mount failed");
+            Check(leases.RequestMount(SpaceId.A, shared, ProjectAccessMode.ReadWrite, dryApply).Ok, "shared A R/W failed");
+            Check(leases.RequestMount(SpaceId.B, shared, ProjectAccessMode.ReadOnly, dryApply).Ok, "shared B R/O failed");
+            var caseSlashConflict = leases.RequestMount(SpaceId.B, shared.ToUpperInvariant() + @"\", ProjectAccessMode.ReadWrite, dryApply);
+            Check(!caseSlashConflict.Ok && caseSlashConflict.Code == "WRITE_CONFLICT", "case/trailing-slash alias bypassed write conflict");
+
+            // 2. All unauthorized aliases, junctions, symlinks, custom reparse points, and unconfirmable targets MUST fail closed.
+            var rejectedPaths = new List<KeyValuePair<string, string>> {
+                new KeyValuePair<string, string>("junction-root", juncToSecret),
+                new KeyValuePair<string, string>("junction-ancestor", Path.Combine(juncParent, "secret-target")),
+                new KeyValuePair<string, string>("broken-junction", brokenJunc),
+                new KeyValuePair<string, string>("custom-reparse", customRp),
+                new KeyValuePair<string, string>("dotdot-traversal", onlyA + @"\..\secret-target"),
+                new KeyValuePair<string, string>("dot-segment", secret + @"\."),
+                new KeyValuePair<string, string>("double-backslash", secret.Replace(@"\secret-target", @"\\secret-target")),
+                new KeyValuePair<string, string>("forward-slash", secret.Replace('\\', '/')),
+                new KeyValuePair<string, string>("trailing-dot", secret + "."),
+                new KeyValuePair<string, string>("trailing-space", secret + " "),
+                new KeyValuePair<string, string>("ads-colon", secret + ":stream"),
+                new KeyValuePair<string, string>("extended-prefix", @"\\?\" + secret),
+                new KeyValuePair<string, string>("device-prefix", @"\\.\" + secret),
+                new KeyValuePair<string, string>("unc-loopback", @"\\127.0.0.1\" + secret[0] + @"$\" + secret.Substring(3)),
+                new KeyValuePair<string, string>("drive-root", Path.GetPathRoot(secret)),
+                new KeyValuePair<string, string>("drive-relative", secret[0] + ":secret-target")
+            };
+            var shortBuf = new StringBuilder(1024);
+            uint shortLen = GetShortPathNameW(longDir, shortBuf, (uint)shortBuf.Capacity);
+            bool testedShort83 = shortLen > 0 && !string.Equals(shortBuf.ToString(), longDir, StringComparison.OrdinalIgnoreCase);
+            if (testedShort83) rejectedPaths.Add(new KeyValuePair<string, string>("short-83", shortBuf.ToString()));
+            if (hasDirSymlink) rejectedPaths.Add(new KeyValuePair<string, string>("dir-symlink", symDirToSecret));
+
+            foreach (var item in rejectedPaths) {
+                var r = leases.RequestMount(SpaceId.A, item.Value, ProjectAccessMode.ReadWrite, dryApply);
+                Check(!r.Ok && r.Code == "INVALID_PATH", "expected fail-closed INVALID_PATH for " + item.Key + " got " + r.Code);
+                Fails(() => acl.Apply(item.Value, "D:P(A;OICI;FA;;;SY)"));
+                bool treeRejected = false;
+                try { using (var t = new WindowsProjectAclTree(item.Value)) { } }
+                catch (IOException) { treeRejected = true; }
+                catch (System.ComponentModel.Win32Exception) { treeRejected = true; }
+                Check(treeRejected, "WindowsProjectAclTree did not reject " + item.Key);
+            }
+            Check(!leases.ListProjects().Any(p => string.Equals(p.CanonicalPath, secret, StringComparison.OrdinalIgnoreCase)),
+                "secret-target was erroneously registered via alias/reparse path");
+
+            // 3. Internal junction / custom reparse / hardlink inside a project MUST be rejected before any ACL change.
+            foreach (string badProj in new[] { projWithJunc, projWithCustomRp, projWithHardLink }) {
+                Fails(() => acl.Apply(badProj, "D:P(A;OICI;FA;;;SY)"));
+                bool enforcerRejected = false;
+                try { NtfsSingleWriterEnforcer.ApplySingleWriterAcl(badProj, SpaceAccountProvisioner.CurrentUserSid(), null, null); }
+                catch (IOException) { enforcerRejected = true; }
+                Check(enforcerRejected, "NtfsSingleWriterEnforcer did not reject " + Path.GetFileName(badProj));
+            }
+            Check(!acl.HasPending, "rejected reparse/hardlink project left recovery receipt");
+            Check(NtfsSingleWriterEnforcer.CaptureOriginalSddl(secret) == secretSddlBefore, "secret-target ACL changed by rejected operations");
+
+            // 4. Template sync rejects hardlinks/symlinks/junction destinations and allows canonical safe file.
+            var hlRes = ProjectLeaseManager.SyncReadOnlyStaticTemplate(hlCredTemplate, tplDst, true);
+            Check(!hlRes.Ok && hlRes.Code == "INVALID_PATH", "template sync accepted hard-linked credential file");
+            if (hasFileSymlink) {
+                var symRes = ProjectLeaseManager.SyncReadOnlyStaticTemplate(symFileToCred, tplDst, true);
+                Check(!symRes.Ok && symRes.Code == "INVALID_PATH", "template sync accepted symlinked credential file");
+            }
+            var juncDstRes = ProjectLeaseManager.SyncReadOnlyStaticTemplate(safeFile, juncToSecret, true);
+            Check(!juncDstRes.Ok && juncDstRes.Code == "INVALID_PATH" && !File.Exists(Path.Combine(secret, "CLAUDE.md")),
+                "template sync wrote into junction destination");
+            var juncAncDstRes = ProjectLeaseManager.SyncReadOnlyStaticTemplate(safeFile, Path.Combine(juncParent, "new-tpl"), true);
+            Check(!juncAncDstRes.Ok && juncAncDstRes.Code == "INVALID_PATH" && !Directory.Exists(Path.Combine(realParent, "new-tpl")),
+                "template sync created directory through ancestor junction");
+            var okTpl = ProjectLeaseManager.SyncReadOnlyStaticTemplate(safeFile, tplDst, true);
+            Check(okTpl.Ok && File.Exists(Path.Combine(tplDst, "CLAUDE.md")), "canonical safe template sync failed");
+
+            Console.WriteLine(string.Format("PASS path-guard-regression rejected={0} short83={1} customReparse=True symlinksTested={2}",
+                rejectedPaths.Count, testedShort83, hasDirSymlink && hasFileSymlink));
+        } finally {
+            // Safe cleanup: remove reparse points & hardlinks FIRST without following into targets!
+            if (customRpSet) ClearCustomReparsePoint(customRp);
+            if (customChildRpSet) ClearCustomReparsePoint(projWithCustomRpChild);
+            if (hasDirSymlink) SafeRemoveDirLink(symDirToSecret);
+            if (hasFileSymlink && File.Exists(symFileToCred)) File.Delete(symFileToCred);
+            foreach (string lnk in new[] { juncToSecret, juncParent, brokenJunc, projWithJuncLink }) SafeRemoveDirLink(lnk);
+            if (File.Exists(hardLinkFile)) File.Delete(hardLinkFile);
+            if (File.Exists(hlCredTemplate)) File.Delete(hlCredTemplate);
+            // Verify link cleanup did NOT follow links and delete target contents!
+            Check(File.Exists(secretMarker) && File.ReadAllText(secretMarker, Encoding.UTF8) == "secret-v0",
+                "link cleanup damaged secret-target marker!");
+            Check(File.Exists(onlyAMarker) && File.ReadAllText(onlyAMarker, Encoding.UTF8) == "onlyA-v0",
+                "link cleanup damaged onlyA marker!");
+            string copiedTpl = Path.Combine(tplDst, "CLAUDE.md");
+            if (File.Exists(copiedTpl)) File.SetAttributes(copiedTpl, FileAttributes.Normal);
+            if (Directory.Exists(lab)) Directory.Delete(lab, true);
+            Check(!Directory.Exists(lab), "path-guard-lab directory not cleaned");
+        }
+    }
     sealed class Receipts : IAclReceipts {
         readonly Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         readonly JavaScriptSerializer json = new JavaScriptSerializer();
@@ -50,7 +276,18 @@ class ProjectAclTests {
         throw new Exception("expected IOException");
     }
 
-    public static void Main(string[] args) {
+    public static int Main(string[] args) {
+        try {
+            RunMain(args);
+            return 0;
+        } catch (Exception ex) {
+            Console.Error.WriteLine(ex.GetType().FullName + ": " + ex.Message);
+            Console.Error.WriteLine(ex.StackTrace);
+            return 1;
+        }
+    }
+
+    static void RunMain(string[] args) {
         string path = args[0];
         var receipts = new Receipts { DenySave = true };
         var tree = new Tree { RootId = "root" };
@@ -132,6 +369,7 @@ class ProjectAclTests {
             File.Delete(originalFixture);
             Directory.Delete(liveFixture);
         }
+        RunPathGuardRegression(path);
         Console.WriteLine("PASS backup-before-write, failed handoff, crash retry, replacement check, ACL conflict, inheritance, overlap, move/delete, last unmount and concurrent topology check, and NTFS handle readback.");
     }
 }

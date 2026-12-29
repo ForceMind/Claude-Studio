@@ -7,12 +7,22 @@ using System.Text;
 
 namespace ClaudeStudio.ControlPlane {
     // Enforces Layer-0 architectural invariants:
-    //  1. Single-Writer lease per canonicalized project path (resolving Junctions & symlinks via Win32 kernel).
+    //  1. Single-Writer lease per verified canonical local directory (fail-closed on reparse points, symlinks, junctions, and path aliases).
     //  2. Controlled writer handoff requires the previous writer space to be stopped/released first.
-    //  3. Static template sync is opt-in (default OFF) and hard-blocks all identity/session artifacts.
+    //  3. Static template sync is opt-in (default OFF) and hard-blocks all identity/session artifacts and reparse/hardlink bypasses.
     public sealed class ProjectLeaseManager {
+        [StructLayout(LayoutKind.Sequential)]
+        struct ByHandleFileInfo {
+            public uint Attributes;
+            public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written;
+            public uint Volume, SizeHigh, SizeLow, Links, IdHigh, IdLow;
+        }
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandle(IntPtr hFile, out ByHandleFileInfo info);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern uint GetFinalPathNameByHandleW(IntPtr hFile, StringBuilder path, uint cch, uint flags);
@@ -22,6 +32,9 @@ namespace ClaudeStudio.ControlPlane {
 
         static readonly IntPtr InvalidHandle = new IntPtr(-1);
         const uint FileFlagBackupSemantics = 0x02000000;
+        const uint FileFlagOpenReparsePoint = 0x00200000;
+        const uint ReparsePointAttr = (uint)FileAttributes.ReparsePoint;
+        const uint DirectoryAttr = (uint)FileAttributes.Directory;
 
         // Hard denylist preventing ClaudeDock-style cross-account session / credential contamination.
         static readonly string[] ForbiddenIdentitySegments = {
@@ -48,27 +61,133 @@ namespace ClaudeStudio.ControlPlane {
         readonly object gate = new object();
         readonly Dictionary<string, ProjectMountRecord> projects = new Dictionary<string, ProjectMountRecord>(StringComparer.OrdinalIgnoreCase);
 
-        public static string CanonicalizeDirectoryPath(string rawPath) {
+        static string ValidateLocalPathSyntax(string rawPath, bool allowTrailingSlash) {
             if (string.IsNullOrWhiteSpace(rawPath)) throw new ArgumentException("Project path cannot be empty");
-            string full = Path.GetFullPath(rawPath).TrimEnd('\\');
-            if (!Directory.Exists(full)) throw new DirectoryNotFoundException("Directory does not exist: " + full);
-
-            IntPtr h = CreateFileW(full, 0, 7 /* R|W|D */, IntPtr.Zero, 3 /* OPEN_EXISTING */, FileFlagBackupSemantics, IntPtr.Zero);
-            if (h == InvalidHandle) return full.ToLowerInvariant();
-            try {
-                var sb = new StringBuilder(1024);
-                uint len = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0 /* FILE_NAME_NORMALIZED */);
-                if (len == 0 || len >= sb.Capacity) return full.ToLowerInvariant();
-                string resolved = sb.ToString();
-                if (resolved.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) {
-                    resolved = @"\\" + resolved.Substring(8);
-                } else if (resolved.StartsWith(@"\\?\", StringComparison.Ordinal)) {
-                    resolved = resolved.Substring(4);
+            if (rawPath.Length > 32000) throw new IOException("Path exceeds supported length.");
+            foreach (char ch in rawPath) {
+                if (ch < 0x20 || ch == '*' || ch == '?' || ch == '"' || ch == '/' || ch == '<' || ch == '>' || ch == '|') {
+                    throw new IOException("Rejected non-canonical or unsafe path syntax: " + rawPath);
                 }
-                return resolved.TrimEnd('\\').ToLowerInvariant();
+            }
+            if (rawPath.StartsWith(@"\\", StringComparison.Ordinal)) {
+                throw new IOException("UNC, device, and extended-prefix paths are rejected: " + rawPath);
+            }
+            if (rawPath.Length < 3 || !char.IsLetter(rawPath[0]) || rawPath[1] != ':' || rawPath[2] != '\\') {
+                throw new IOException("Expected an absolute local drive path: " + rawPath);
+            }
+            string candidate = rawPath;
+            if (allowTrailingSlash && candidate.Length > 3 && candidate.EndsWith(@"\", StringComparison.Ordinal)) {
+                candidate = candidate.Substring(0, candidate.Length - 1);
+            }
+            if (candidate.EndsWith(@"\", StringComparison.Ordinal)) {
+                throw new IOException("Drive root or trailing separator path rejected: " + rawPath);
+            }
+            if (candidate.IndexOf(@"\\", StringComparison.Ordinal) >= 0) {
+                throw new IOException("Redundant path separator rejected: " + rawPath);
+            }
+            string remainder = candidate.Substring(3);
+            if (remainder.Length == 0) {
+                throw new IOException("Drive root cannot be authorized: " + rawPath);
+            }
+            string[] segments = remainder.Split('\\');
+            foreach (string seg in segments) {
+                if (seg.Length == 0 || seg == "." || seg == ".." ||
+                    seg.EndsWith(" ", StringComparison.Ordinal) || seg.EndsWith(".", StringComparison.Ordinal) ||
+                    seg.IndexOf(':') >= 0) {
+                    throw new IOException("Path traversal, stream, or alias segment rejected: " + rawPath);
+                }
+            }
+            string full = Path.GetFullPath(candidate);
+            if (!string.Equals(full, candidate, StringComparison.OrdinalIgnoreCase)) {
+                throw new IOException("Path did not match normalized local form: " + rawPath);
+            }
+            return candidate;
+        }
+
+        static string VerifyKernelFinalPath(IntPtr handle, string expectedLocalPath) {
+            var sb = new StringBuilder(32768);
+            uint len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0 /* FILE_NAME_NORMALIZED */);
+            if (len == 0 || len >= sb.Capacity) {
+                throw new IOException("Unable to confirm kernel target identity (fail-closed): " + expectedLocalPath);
+            }
+            string resolved = sb.ToString();
+            if (resolved.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) ||
+                !resolved.StartsWith(@"\\?\", StringComparison.Ordinal)) {
+                throw new IOException("Non-local or unconfirmed kernel target path rejected: " + expectedLocalPath);
+            }
+            string finalPath = resolved.Substring(4).TrimEnd('\\');
+            if (!string.Equals(finalPath, expectedLocalPath, StringComparison.OrdinalIgnoreCase)) {
+                throw new IOException("Path alias or ancestor reparse point rejected (target mismatch): " + expectedLocalPath);
+            }
+            return finalPath;
+        }
+
+        public static string CanonicalizeDirectoryPath(string rawPath) {
+            string candidate = ValidateLocalPathSyntax(rawPath, true);
+            IntPtr h = CreateFileW(candidate, 0, 7 /* R|W|D */, IntPtr.Zero, 3 /* OPEN_EXISTING */,
+                FileFlagBackupSemantics | FileFlagOpenReparsePoint, IntPtr.Zero);
+            if (h == InvalidHandle) {
+                throw new IOException("Directory does not exist or cannot be verified (fail-closed): " + candidate);
+            }
+            try {
+                ByHandleFileInfo info;
+                if (!GetFileInformationByHandle(h, out info)) {
+                    throw new IOException("Unable to read directory identity (fail-closed): " + candidate);
+                }
+                if ((info.Attributes & ReparsePointAttr) != 0) {
+                    throw new IOException("Reparse point, symlink, or junction rejected: " + candidate);
+                }
+                if ((info.Attributes & DirectoryAttr) == 0) {
+                    throw new IOException("Path is not a directory: " + candidate);
+                }
+                return VerifyKernelFinalPath(h, candidate);
             } finally {
                 CloseHandle(h);
             }
+        }
+
+        internal static string VerifyCanonicalLocalFile(string rawPath) {
+            string candidate = ValidateLocalPathSyntax(rawPath, false);
+            IntPtr h = CreateFileW(candidate, 0, 7 /* R|W|D */, IntPtr.Zero, 3 /* OPEN_EXISTING */,
+                FileFlagOpenReparsePoint, IntPtr.Zero);
+            if (h == InvalidHandle) {
+                throw new IOException("File does not exist or cannot be verified (fail-closed): " + candidate);
+            }
+            try {
+                ByHandleFileInfo info;
+                if (!GetFileInformationByHandle(h, out info)) {
+                    throw new IOException("Unable to read file identity (fail-closed): " + candidate);
+                }
+                if ((info.Attributes & ReparsePointAttr) != 0) {
+                    throw new IOException("Reparse point or symlink file rejected: " + candidate);
+                }
+                if ((info.Attributes & DirectoryAttr) != 0) {
+                    throw new IOException("Expected a regular file, not a directory: " + candidate);
+                }
+                if (info.Links != 1) {
+                    throw new IOException("Hard-linked file rejected: " + candidate);
+                }
+                return VerifyKernelFinalPath(h, candidate);
+            } finally {
+                CloseHandle(h);
+            }
+        }
+
+        static string EnsureVerifiedTargetDirectory(string rawTargetDir) {
+            string candidate = ValidateLocalPathSyntax(rawTargetDir, true);
+            // Verify every already-existing ancestor (including broken reparse points) before creating missing subdirectories.
+            string probe = candidate;
+            while (!string.IsNullOrEmpty(probe) && probe.Length > 3) {
+                IntPtr h = CreateFileW(probe, 0, 7, IntPtr.Zero, 3, FileFlagBackupSemantics | FileFlagOpenReparsePoint, IntPtr.Zero);
+                if (h != InvalidHandle) {
+                    CloseHandle(h);
+                    CanonicalizeDirectoryPath(probe);
+                    break;
+                }
+                probe = Path.GetDirectoryName(probe);
+            }
+            Directory.CreateDirectory(candidate);
+            return CanonicalizeDirectoryPath(candidate);
         }
 
         public ProjectMountRecord RegisterProject(string rawPath, string displayName = null) {
@@ -257,7 +376,7 @@ namespace ClaudeStudio.ControlPlane {
                     Message = "Static template sync is disabled by default; explicit opt-in is required."
                 };
             }
-            if (string.IsNullOrWhiteSpace(sourceFile) || !File.Exists(sourceFile)) {
+            if (string.IsNullOrWhiteSpace(sourceFile)) {
                 return new TemplateSyncResult { Ok = false, Code = "SOURCE_MISSING", Message = "Template source file does not exist." };
             }
             if (IsForbiddenIdentityPath(sourceFile)) {
@@ -267,20 +386,39 @@ namespace ClaudeStudio.ControlPlane {
                     Message = "Blocked: identity/session/credential files can NEVER be synced across spaces."
                 };
             }
-            string fileName = Path.GetFileName(sourceFile);
-            if (IsForbiddenIdentityPath(fileName)) {
+            string verifiedSource;
+            try {
+                verifiedSource = VerifyCanonicalLocalFile(sourceFile);
+            } catch (Exception ex) {
+                string code = !File.Exists(sourceFile) && !Directory.Exists(sourceFile) ? "SOURCE_MISSING" : "INVALID_PATH";
+                return new TemplateSyncResult { Ok = false, Code = code, Message = ex.Message };
+            }
+            string fileName = Path.GetFileName(verifiedSource);
+            if (IsForbiddenIdentityPath(verifiedSource) || IsForbiddenIdentityPath(fileName)) {
                 return new TemplateSyncResult {
                     Ok = false,
                     Code = "FORBIDDEN_IDENTITY_ARTIFACT",
-                    Message = "Blocked: forbidden filename."
+                    Message = "Blocked: forbidden filename or resolved identity artifact."
                 };
             }
-            Directory.CreateDirectory(targetDirectory);
-            string dest = Path.Combine(targetDirectory, fileName);
-            if (File.Exists(dest)) {
+            string verifiedTargetDir;
+            try {
+                verifiedTargetDir = EnsureVerifiedTargetDirectory(targetDirectory);
+            } catch (Exception ex) {
+                return new TemplateSyncResult { Ok = false, Code = "INVALID_PATH", Message = ex.Message };
+            }
+            string dest = Path.Combine(verifiedTargetDir, fileName);
+            IntPtr existingDest = CreateFileW(dest, 0, 7, IntPtr.Zero, 3, FileFlagBackupSemantics | FileFlagOpenReparsePoint, IntPtr.Zero);
+            if (existingDest != InvalidHandle) {
+                CloseHandle(existingDest);
+                try {
+                    VerifyCanonicalLocalFile(dest);
+                } catch (Exception ex) {
+                    return new TemplateSyncResult { Ok = false, Code = "INVALID_PATH", Message = "Refused unsafe template destination: " + ex.Message };
+                }
                 File.SetAttributes(dest, FileAttributes.Normal);
             }
-            byte[] data = File.ReadAllBytes(sourceFile);
+            byte[] data = File.ReadAllBytes(verifiedSource);
             File.WriteAllBytes(dest, data);
             File.SetAttributes(dest, FileAttributes.ReadOnly);
             string hash12;

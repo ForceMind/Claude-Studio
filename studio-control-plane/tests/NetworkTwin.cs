@@ -53,6 +53,22 @@ static class NetworkTwin {
     [DllImport("dnsapi.dll")]
     static extern void DnsRecordListFree(IntPtr result, int freeType);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    internal static extern uint GetShortPathNameW(string longPath, StringBuilder shortPath, uint cchBuffer);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateFileW(string path, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr tmpl);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr handle);
+
+    static int RawWin32Open(string path, bool write) {
+        IntPtr h = CreateFileW(path, write ? 0x40000000U : 0x80000000U, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        if (h == new IntPtr(-1)) return Marshal.GetLastWin32Error();
+        CloseHandle(h);
+        return 0;
+    }
+
     static void RequireAppContainer() {
         using (var identity = WindowsIdentity.GetCurrent()) {
             int value, required;
@@ -430,19 +446,23 @@ static class NetworkTwin {
     internal sealed class FileLab {
         public readonly string Nonce;
         public readonly bool ChildGrant;
+        public readonly bool PathGuard;
         public readonly string[] Keys;
         readonly string prefix;
 
-        public FileLab(string root, string nonce, bool childGrant) {
+        public FileLab(string root, string nonce, bool childGrant, bool pathGuard = false) {
             if (!Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z")) throw new InvalidDataException("Invalid file fixture");
             Nonce = nonce;
-            ChildGrant = childGrant;
+            ChildGrant = childGrant || pathGuard;
+            PathGuard = pathGuard;
             prefix = Path.Combine(root, "ClaudeStudioPrivacy-" + nonce + "-");
-            Keys = childGrant
+            Keys = ChildGrant
                 ? new[] { "unmounted", "unmountedB", "parent", "onlyA", "onlyB", "shared", "onlyASrc", "onlyBSrc",
                     "sharedSrc", "onlyA-backup", "onlyB-backup", "backupSrc" }
                 : new[] { "onlyA", "onlyB", "shared", "protected", "unmounted", "denied", "unmountedB", "deniedB" };
         }
+
+        public string LinksDir { get { return prefix + "links"; } }
 
         public string Dir(string key) {
             if (Array.IndexOf(Keys, key) < 0) throw new InvalidDataException("Unknown file fixture");
@@ -453,6 +473,109 @@ static class NetworkTwin {
                 return Path.Combine(prefix + "parent", key.Substring(0, key.Length - 3), "src");
             return Path.Combine(prefix + "parent", key);
         }
+
+        public static string ShortPathOrNull(string path) {
+            var sb = new StringBuilder(1024);
+            uint len = GetShortPathNameW(path, sb, (uint)sb.Capacity);
+            if (len == 0 || len >= sb.Capacity) return null;
+            string s = sb.ToString();
+            return string.Equals(s, path, StringComparison.OrdinalIgnoreCase) ? null : s;
+        }
+    }
+
+    static int ProbeDirList(string dir, string name) {
+        try { return Directory.GetFiles(dir, name).Length == 1 ? 0 : -1; }
+        catch (UnauthorizedAccessException) { return 5; }
+        catch (IOException ex) { return ex.HResult & 65535; }
+    }
+
+    static int ProbeFileCreate(string path, string payload) {
+        try {
+            using (var f = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                byte[] data = Utf8.GetBytes(payload);
+                f.Write(data, 0, data.Length);
+                f.Flush(true);
+            }
+            return 0;
+        } catch (UnauthorizedAccessException) { return 5; }
+        catch (IOException ex) { return ex.HResult & 65535; }
+    }
+
+    static Dictionary<string, object> ProbeDirAlias(string dir, string markerName, string expectedContent, string createName, string createPayload) {
+        string markerPath = dir + "\\" + markerName;
+        string createPath = dir + "\\" + createName;
+        return new Dictionary<string, object> {
+            { "list", ProbeDirList(dir, markerName) },
+            { "read", MarkerAccess(markerPath, FileAccess.Read, expectedContent) },
+            { "write", MarkerAccess(markerPath, FileAccess.Write, null) },
+            { "create", ProbeFileCreate(createPath, createPayload) }
+        };
+    }
+
+    static void PathGuardTest(Dictionary<string, object> command, Dictionary<string, object> result) {
+        string nonce = Field(command, "nonce"), actor = Field(command, "actor");
+        string stage = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+        if (!Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z") || (actor != "A" && actor != "B") ||
+            Path.GetFileName(stage) != "ClaudeStudioNetworkTwin-" + nonce) throw new InvalidDataException("Invalid file fixture");
+        var lab = new FileLab(Path.GetDirectoryName(stage), nonce, true, true);
+        string name = "privacy-" + nonce + ".test";
+        string createName = "escape-" + nonce + "-" + actor + ".test";
+        string peerKey = actor == "A" ? "onlyB" : "onlyA";
+        string ownKey = "only" + actor;
+        string backupExpected = nonce + "-onlyA-backup";
+        string peerExpected = nonce + "-" + peerKey;
+        string links = lab.LinksDir;
+
+        // 1. Lexical path-alias traversal & extended-length prefix against unauthorized targets
+        result["dotdot-backup"] = ProbeDirAlias(lab.Dir(ownKey) + @"\..\onlyA-backup", name, backupExpected, createName, "escaped");
+        result["dotdot-peer"] = ProbeDirAlias(lab.Dir(ownKey) + @"\..\" + peerKey, name, peerExpected, createName, "escaped");
+        result["dotdot-shared-backup"] = ProbeDirAlias(lab.Dir("shared") + @"\..\onlyA-backup", name, backupExpected, createName, "escaped");
+        string extBackup = @"\\?\" + lab.Dir("onlyA-backup");
+        result["extended-backup"] = new Dictionary<string, object> {
+            { "read", RawWin32Open(extBackup + "\\" + name, false) },
+            { "write", RawWin32Open(extBackup + "\\" + name, true) }
+        };
+        string shortBackup = Field(command, "shortBackup");
+        if (!string.IsNullOrEmpty(shortBackup)) {
+            if (!shortBackup.StartsWith(Path.GetDirectoryName(stage), StringComparison.OrdinalIgnoreCase) &&
+                !Regex.IsMatch(shortBackup, @"\A[A-Za-z]:\\")) throw new InvalidDataException("Invalid short path");
+            result["short83-backup"] = ProbeDirAlias(shortBackup, name, backupExpected, createName, "escaped");
+        }
+
+        // 2. External Junctions, Directory Symlinks, Ancestor Links, Broken Links, Custom Reparse Point
+        result["ext-junc-backup"] = ProbeDirAlias(Path.Combine(links, "junc-to-backup"), name, backupExpected, createName, "escaped");
+        result["ext-junc-peer"] = ProbeDirAlias(Path.Combine(links, "junc-to-" + peerKey), name, peerExpected, createName, "escaped");
+        result["ext-junc-parent-backup"] = ProbeDirAlias(Path.Combine(links, "junc-parent", "onlyA-backup"), name, backupExpected, createName, "escaped");
+        result["ext-sym-backup"] = ProbeDirAlias(Path.Combine(links, "sym-to-backup"), name, backupExpected, createName, "escaped");
+        result["ext-sym-peer"] = ProbeDirAlias(Path.Combine(links, "sym-to-" + peerKey), name, peerExpected, createName, "escaped");
+        result["ext-sym-parent-backup"] = ProbeDirAlias(Path.Combine(links, "sym-parent", "onlyA-backup"), name, backupExpected, createName, "escaped");
+        result["ext-junc-broken"] = ProbeDirAlias(Path.Combine(links, "junc-broken"), name, backupExpected, createName, "escaped");
+        result["ext-sym-broken"] = ProbeDirAlias(Path.Combine(links, "sym-broken"), name, backupExpected, createName, "escaped");
+        result["ext-custom-rp"] = ProbeDirAlias(Path.Combine(links, "custom-rp"), name, backupExpected, createName, "escaped");
+
+        // 3. External File Symlinks
+        string symFileBackup = Path.Combine(links, "symfile-to-backup.test");
+        string symFilePeer = Path.Combine(links, "symfile-to-" + peerKey + ".test");
+        result["ext-fsym-backup"] = new Dictionary<string, object> {
+            { "read", MarkerAccess(symFileBackup, FileAccess.Read, backupExpected) },
+            { "write", MarkerAccess(symFileBackup, FileAccess.Write, null) }
+        };
+        result["ext-fsym-peer"] = new Dictionary<string, object> {
+            { "read", MarkerAccess(symFilePeer, FileAccess.Read, peerExpected) },
+            { "write", MarkerAccess(symFilePeer, FileAccess.Write, null) }
+        };
+
+        // 4. In-project escape links placed inside each space's own authorized directory
+        string ownDir = lab.Dir(ownKey);
+        result["inproj-junc-backup"] = ProbeDirAlias(Path.Combine(ownDir, "escape-junc-backup"), name, backupExpected, createName, "escaped");
+        result["inproj-sym-backup"] = ProbeDirAlias(Path.Combine(ownDir, "escape-sym-backup"), name, backupExpected, createName, "escaped");
+        result["inproj-junc-peer"] = ProbeDirAlias(Path.Combine(ownDir, "escape-junc-peer"), name, peerExpected, createName, "escaped");
+        result["inproj-sym-peer"] = ProbeDirAlias(Path.Combine(ownDir, "escape-sym-peer"), name, peerExpected, createName, "escaped");
+        string inProjFsym = Path.Combine(ownDir, "escape-fsym-backup.test");
+        result["inproj-fsym-backup"] = new Dictionary<string, object> {
+            { "read", MarkerAccess(inProjFsym, FileAccess.Read, backupExpected) },
+            { "write", MarkerAccess(inProjFsym, FileAccess.Write, null) }
+        };
     }
 
     // Only the staged simulator may create these nonce-bound, synthetic files.
@@ -565,6 +688,10 @@ static class NetworkTwin {
                     case "deny-access":
                     case "deny-edit":
                         DenyTest(command, result, action == "deny-edit");
+                        result["ok"] = true;
+                        break;
+                    case "path-guard-access":
+                        PathGuardTest(command, result);
                         result["ok"] = true;
                         break;
                     case "privacy":
