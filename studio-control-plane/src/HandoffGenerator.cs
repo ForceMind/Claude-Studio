@@ -2,11 +2,31 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace ClaudeStudio.ControlPlane {
     // Generates human-reviewable, sanitized plain-text HANDOFF.md briefs.
     // Never touches native chat databases, account UUIDs, or OAuth credentials.
     public static class HandoffGenerator {
+        // Omit whole suspect lines, including lines from git. A human still reviews
+        // the remaining project names, paths, commit subjects and free-form text.
+        static readonly Regex SensitiveLine = new Regex(
+            @"claude://|[a-z][a-z0-9+.-]*://[^\s/]+@|\bBearer\s+\S+|\bsk-ant-[\w-]+|" +
+            @"(?:authorization|api[_-]?key|password|access[_-]?token|refresh[_-]?token|auth[_-]?token|oauth[_-]?token)[""']?\s*[:=]",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+
+        static string FilterBrief(string text) {
+            var filtered = new StringBuilder();
+            using (var reader = new StringReader(text)) {
+                string line;
+                while ((line = reader.ReadLine()) != null) {
+                    try { filtered.AppendLine(SensitiveLine.IsMatch(line) ? "[REDACTED]" : line); }
+                    catch (RegexMatchTimeoutException) { filtered.AppendLine("[REDACTED]"); }
+                }
+            }
+            return filtered.ToString();
+        }
+
         static string RunGitReadOnly(string repoDir, string arguments) {
             try {
                 var psi = new ProcessStartInfo {
@@ -18,6 +38,8 @@ namespace ClaudeStudio.ControlPlane {
                     CreateNoWindow = true,
                     StandardOutputEncoding = Encoding.UTF8
                 };
+                foreach (string name in new[] { "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR" })
+                    psi.EnvironmentVariables.Remove(name);
                 using (var p = Process.Start(psi)) {
                     if (p == null) return "(git unavailable)";
                     string output = p.StandardOutput.ReadToEnd();
@@ -39,7 +61,9 @@ namespace ClaudeStudio.ControlPlane {
             string diffStat = "(n/a)";
             string recent = "(n/a)";
 
-            if (!string.IsNullOrWhiteSpace(projectDir) && Directory.Exists(projectDir)) {
+            // Do not let git discover and report a parent repository outside the selection.
+            if (!string.IsNullOrWhiteSpace(projectDir) &&
+                (Directory.Exists(Path.Combine(projectDir, ".git")) || File.Exists(Path.Combine(projectDir, ".git")))) {
                 branch = RunGitReadOnly(projectDir, "branch --show-current");
                 if (string.IsNullOrWhiteSpace(branch)) branch = "(detached/initial)";
                 status = RunGitReadOnly(projectDir, "status --short");
@@ -80,7 +104,7 @@ namespace ClaudeStudio.ControlPlane {
             sb.AppendLine("```text");
             sb.AppendLine(recent);
             sb.AppendLine("```");
-            return sb.ToString();
+            return FilterBrief(sb.ToString());
         }
     }
 }

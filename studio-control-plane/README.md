@@ -10,6 +10,16 @@
 
 在 Windows 交互桌面从仓库根目录运行 `./studio-control-plane/test-mailbox.ps1 -Capture` 可构建并复测邮箱及窗口聚焦。脚本会短时打开控制台和模拟窗口，在工作树的 `.prototype/mailbox-check/` 保留本地构建和界面截图，不修改在用安装。
 
+## 隐私验证
+
+**安全预览仅限合成数据。** A、B 共用当前 Windows 令牌。各自的资料目录、临时目录和项目参数能减少误传，但无法阻止同一用户直接访问文件或连接其他回环端口。请勿向预览窗口提供真实凭据。原生启动器保留目标账户的 Windows 运行时和工具搜索路径，移除其他继承变量。依赖自定义环境变量的开发工具可能需要重新配置。
+
+启动的子进程收到 `DISABLE_TELEMETRY=1` 和 `DISABLE_ERROR_REPORTING=1`。[Claude Code 官方说明](https://code.claude.com/docs/en/env-vars)指出，前者也会关闭功能标志获取。尚未实测真实客户端和插件的执行情况。代理故障保护针对通过代理的连接，正常转发的加密业务内容由客户端与服务端处理。
+
+预览登录文件只保存合成身份、会话位置和登录标记。原生回调交接期间会短暂产生明文文件，辅助进程参数中仍有链接。上游配置只接受主机名或 IP，端口独立填写。配置和空间资料留在本机，诊断导出省略项目名、上游地址、端口、容器 SID 和宿主时区详情。交接文本会遮蔽部分敏感行，仅在所选目录是仓库根目录时收集 Git 摘要，发送前仍需核对文件名、提交标题和正文。
+
+在装有 Visual Studio 2022 Build Tools 和 .NET Framework 的 Windows 交互桌面，从工作树根目录运行 `./studio-control-plane/test-privacy.ps1`。它在 `.prototype/privacy-check/` 单独编译带测试入口的模拟器，短暂运行桌面、CLI、MCP 和原生回调辅助进程。测试只使用临时回环监听和合成标记，结束后清理标记与资料。输出中 `FAIL` 是断言失败，`OBS` 是进程实际可见的信息或可取得的权限，不纳入通过计数。不要将该目录中的测试版模拟器用于打包。真实隔离复测范围见[路线图](../ROADMAP.md)。
+
 ## 日常使用（全部在软件界面内完成）
 
 1. 双击运行 `studio-control-plane\bin\ClaudeStudioControlPlane.exe`（首次构建运行一次 `build.ps1` 即可生成 `bin\` 下全部 4 个独立 `.exe`）。

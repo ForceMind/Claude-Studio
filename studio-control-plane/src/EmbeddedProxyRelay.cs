@@ -357,7 +357,6 @@ namespace ClaudeStudio.ControlPlane {
                     if (string.IsNullOrEmpty(head)) { client.Dispose(); return; }
                     string firstLine = head.Split(new[] { "\r\n" }, StringSplitOptions.None)[0];
                     string[] parts = firstLine.Split(' ');
-                    string target = parts.Length >= 2 ? parts[1] : "";
 
                     lock (e.Gate) {
                         if (!e.Admitting || e.Generation != gen) {
@@ -366,7 +365,8 @@ namespace ClaudeStudio.ControlPlane {
                             return;
                         }
                         e.TotalConnections++;
-                        if (!string.IsNullOrEmpty(target)) e.LastTarget = target;
+                        // A request target can contain credentials, paths and query strings.
+                        e.LastTarget = string.Equals(parts[0], "CONNECT", StringComparison.OrdinalIgnoreCase) ? "CONNECT" : "HTTP";
                     }
 
                     string uHost; int uPort; bool zeroEgress;

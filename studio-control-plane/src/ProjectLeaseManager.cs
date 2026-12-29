@@ -26,6 +26,10 @@ namespace ClaudeStudio.ControlPlane {
         // Hard denylist preventing ClaudeDock-style cross-account session / credential contamination.
         static readonly string[] ForbiddenIdentitySegments = {
             ".credentials.json",
+            "account-session.json",
+            ".pending-oauth.json",
+            "oauth-callback.cmd",
+            "vault.dat",
             ".claude.json",
             "claude-code-sessions",
             "local-agent-mode-sessions",
@@ -237,6 +241,7 @@ namespace ClaudeStudio.ControlPlane {
             string norm = path.Replace('/', '\\').ToLowerInvariant();
             string[] parts = norm.Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
             foreach (string part in parts) {
+                if (part == ".env" || part.StartsWith(".env.", StringComparison.Ordinal)) return true;
                 foreach (string bad in ForbiddenIdentitySegments) {
                     if (part == bad || part.Contains(bad)) return true;
                 }

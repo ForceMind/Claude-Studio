@@ -47,7 +47,18 @@ namespace ClaudeStudio.ControlPlane {
         public bool LaunchTwinPreviewForSpace(SpaceId id, string projectDir, out string message) {
             if (IsLiveBackend) { message = "仅可在安全预览模式打开模拟窗口。"; return false; }
             var cfg = GetConfig(id);
-            bool ok = twinLauncher.LaunchPreviewWindow(clientAdapter, cfg, projectDir, out message);
+            string mounted = null;
+            if (!string.IsNullOrWhiteSpace(projectDir)) {
+                // Never send free-form project textbox contents or another space's lease to the twin.
+                foreach (var p in leaseManager.ListProjects()) {
+                    if (p.WriterSpace != id && !(id == SpaceId.A ? p.SpaceAReadOnly : p.SpaceBReadOnly)) continue;
+                    if (string.Equals(p.CanonicalPath, projectDir.Trim().TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) {
+                        mounted = p.CanonicalPath;
+                        break;
+                    }
+                }
+            }
+            bool ok = twinLauncher.LaunchPreviewWindow(clientAdapter, cfg, mounted, out message);
             AddAudit("TWIN_LAUNCH", id.ToString(), message);
             Notify();
             return ok;
@@ -367,8 +378,8 @@ namespace ClaudeStudio.ControlPlane {
                     if (p.SpaceBReadOnly) leaseManager.RequestMount(SpaceId.B, p.CanonicalPath, ProjectAccessMode.ReadOnly);
                 }
             }
-            summary = string.Format("Loaded sanitized config (upstream={0}:{1}, liveForward={2}, projects={3}).",
-                upstreamHost, upstreamPort, liveForwardUpstream, restoredProjects);
+            summary = string.Format("Loaded config (upstreamConfigured={0}, liveForward={1}, projects={2}).",
+                upstreamPort > 0, liveForwardUpstream, restoredProjects);
             AddAudit("CONFIG", "GLOBAL", summary);
             Notify();
         }
@@ -381,7 +392,10 @@ namespace ClaudeStudio.ControlPlane {
 
         public bool ConfigureUpstreamMode(string host, int port, bool liveForwardToUpstream, bool allowReserved10810, out string error) {
             error = null;
-            if (string.IsNullOrWhiteSpace(host)) { error = "Upstream host cannot be empty."; return false; }
+            if (!StudioConfigStore.IsPlainProxyHost(host)) {
+                error = "请输入单独的代理主机名或 IP，不能包含网址、端口或凭据。";
+                return false;
+            }
             if (port < 1 || port > 65535) { error = "Upstream port must be 1..65535."; return false; }
             if (port == ReservedHostProxyPort && !allowReserved10810) {
                 error = "Port 10810 is a reserved host proxy resource. Use an independent port in development/verification mode.";
@@ -397,8 +411,8 @@ namespace ClaudeStudio.ControlPlane {
             if (relayBk != null) {
                 relayBk.Relay.ConfigureUpstream(upstreamHost, upstreamPort, !liveForwardToUpstream);
             }
-            AddAudit("UPSTREAM", "GLOBAL", string.Format("Configured upstream endpoint {0}:{1} (mode={2})",
-                upstreamHost, upstreamPort, liveForwardToUpstream ? "LIVE_FORWARD" : "ZERO_EGRESS_TEST"));
+            AddAudit("UPSTREAM", "GLOBAL", "Configured upstream mode=" +
+                (liveForwardToUpstream ? "LIVE_FORWARD" : "ZERO_EGRESS_TEST"));
             ProbeUpstreamHealth();
             Notify();
             return true;
@@ -758,12 +772,9 @@ namespace ClaudeStudio.ControlPlane {
         public string BuildSanitizedDiagnosticJson() {
             var snapA = GetSnapshot(SpaceId.A);
             var snapB = GetSnapshot(SpaceId.B);
-            var nativeTz = NativeTimezoneHelper.ReadWin32NativeTimezone();
             var sanitizedProjects = new List<object>();
             foreach (var p in leaseManager.ListProjects()) {
                 sanitizedProjects.Add(new Dictionary<string, object> {
-                    { "displayName", p.DisplayName },
-                    { "canonicalPathSha256Prefix12", ComputeHash12(p.CanonicalPath) },
                     { "writerSpace", p.WriterSpace.ToString() },
                     { "spaceAReadOnly", p.SpaceAReadOnly },
                     { "spaceBReadOnly", p.SpaceBReadOnly },
@@ -789,9 +800,9 @@ namespace ClaudeStudio.ControlPlane {
                     { "originStatusCode", lastUpstreamProbe != null ? lastUpstreamProbe.OriginStatusCode : 0 },
                     { "utcChecked", lastUpstreamProbe != null ? lastUpstreamProbe.UtcChecked : "" }
                 }},
-                { "upstreamEndpointSanitized", upstreamPort > 0 ? ("127.0.0.1:" + upstreamPort) : "(unconfigured)" },
+                { "upstreamEndpointSanitized", upstreamPort > 0 ? "(configured)" : "(unconfigured)" },
                 { "hostContinuous", hostContinuous },
-                { "hostWindowsNativeTimezone", nativeTz },
+                { "hostWindowsNativeTimezone", "shared" },
                 { "spaces", new Dictionary<string, object> {
                     { "A", SanitizeSpaceSnapshot(snapA) },
                     { "B", SanitizeSpaceSnapshot(snapB) }
@@ -818,14 +829,18 @@ namespace ClaudeStudio.ControlPlane {
             return new Dictionary<string, object> {
                 { "space", s.Id.ToString() },
                 { "state", s.State.ToString() },
-                { "containerSid", s.ContainerSid },
+                { "containerAssigned", !string.IsNullOrEmpty(s.ContainerSid) },
                 { "wfpSublayerWeight", s.WfpSublayerWeight },
                 { "wfpManifestSha256Prefix12", s.WfpManifestSha256Prefix12 },
                 { "staticBlockActive", s.StaticBlockActive },
                 { "dynamicExceptionOpen", s.DynamicExceptionOpen },
-                { "proxyPort", s.ProxyPort },
+                { "proxyConfigured", s.ProxyPort > 0 },
                 { "dnsSendCount", s.DnsSendCount },
-                { "localeTimezoneReadings", s.LocaleReadings },
+                { "localeTimezoneReadings", new {
+                    s.LocaleReadings.WindowLanguage, s.LocaleReadings.RendererTimezone,
+                    s.LocaleReadings.RequestAcceptLanguage, s.LocaleReadings.ChildLangEnv,
+                    s.LocaleReadings.ChildTzEnv, WindowsNativeTimezone = "shared"
+                } },
                 { "lastTransitionUtc", s.LastTransitionUtc }
             };
         }

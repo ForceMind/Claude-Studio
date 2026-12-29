@@ -56,6 +56,11 @@ namespace ClaudeStudio.ControlPlane {
     }
 
     public static class StudioConfigStore {
+        internal static bool IsPlainProxyHost(string host) {
+            if (string.IsNullOrWhiteSpace(host) || host.IndexOfAny(new[] { '@', '/', '\\', '?', '#', '%' }) >= 0) return false;
+            return Uri.CheckHostName(host.Trim()) != UriHostNameType.Unknown;
+        }
+
         public static string DefaultConfigPath {
             get {
                 string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -80,6 +85,11 @@ namespace ClaudeStudio.ControlPlane {
                 if (string.IsNullOrWhiteSpace(cfg.SpaceBLanguage)) cfg.SpaceBLanguage = "en-US";
                 if (string.IsNullOrWhiteSpace(cfg.SpaceBTimezone)) cfg.SpaceBTimezone = "America/Los_Angeles";
                 if (string.IsNullOrWhiteSpace(cfg.SpaceBChildLang)) cfg.SpaceBChildLang = "en_US.UTF-8";
+                if (!IsPlainProxyHost(cfg.UpstreamHost)) {
+                    cfg.UpstreamHost = "127.0.0.1";
+                    cfg.UpstreamPort = 0;
+                    cfg.LiveForwardUpstream = false;
+                }
                 // Hard safety boundary: never auto-restore reserved host proxy port 10810 on startup.
                 if (cfg.UpstreamPort == StudioEngine.ReservedHostProxyPort) cfg.UpstreamPort = 0;
                 return cfg;
@@ -91,6 +101,10 @@ namespace ClaudeStudio.ControlPlane {
         public static bool Save(StudioUserConfig cfg, out string error, string customPath = null) {
             error = null;
             if (cfg == null) { error = "Config object is null."; return false; }
+            if (!IsPlainProxyHost(cfg.UpstreamHost)) {
+                error = "请输入单独的代理主机名或 IP，不能包含网址、端口或凭据。";
+                return false;
+            }
             if (cfg.UpstreamPort == StudioEngine.ReservedHostProxyPort) {
                 error = "Refused to persist reserved host proxy port 10810.";
                 return false;

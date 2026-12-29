@@ -300,7 +300,7 @@ namespace ClaudeStudio.ControlPlane {
                 MessageBox.Show("尚未检测到官方 Claude Desktop，请先在「空间与代理设置」中指定 claude.exe。", "未检测到客户端", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
-            SaveCurrentConfigSilent();
+            if (!SaveCurrentConfigSilent()) return;
             try {
                 string selfExe = Process.GetCurrentProcess().MainModule.FileName;
                 Process.Start(new ProcessStartInfo {
@@ -322,7 +322,7 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         void StartPersistentModeWithConfirm() {
-            ApplySettingsFormToEngine();
+            if (!ApplySettingsFormToEngine()) return;
             var cfg = engine.ExportUserConfig(templateOptInCheck != null && templateOptInCheck.IsChecked == true);
             string errA, errB;
             if (!SpaceAccountProvisioner.ValidateSafeAccountName(cfg.SpaceAAccountName, out errA)) {
@@ -353,10 +353,12 @@ namespace ClaudeStudio.ControlPlane {
             ElevateIntoMode("--live-persistent", true);
         }
 
-        void SaveCurrentConfigSilent() {
-            ApplySettingsFormToEngine();
-            string ignored;
-            StudioConfigStore.Save(engine.ExportUserConfig(templateOptInCheck != null && templateOptInCheck.IsChecked == true), out ignored);
+        bool SaveCurrentConfigSilent() {
+            if (!ApplySettingsFormToEngine()) return false;
+            string error;
+            if (StudioConfigStore.Save(engine.ExportUserConfig(templateOptInCheck != null && templateOptInCheck.IsChecked == true), out error)) return true;
+            MessageBox.Show(error, "保存失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
         }
 
         Border BuildGlobalBar() {
@@ -419,7 +421,7 @@ namespace ClaudeStudio.ControlPlane {
 
             var saveCfgBtn = MakeButton("保存配置", "#1E40AF", "#FFFFFF");
             saveCfgBtn.Click += (s, e) => {
-                ApplySettingsFormToEngine();
+                if (!ApplySettingsFormToEngine()) return;
                 string err;
                 var cfg = engine.ExportUserConfig(templateOptInCheck != null && templateOptInCheck.IsChecked == true);
                 if (StudioConfigStore.Save(cfg, out err)) {
@@ -641,7 +643,7 @@ namespace ClaudeStudio.ControlPlane {
             var ops = new WrapPanel { Margin = new Thickness(0, 2, 0, 6) };
             var saveAllBtn = MakeButton("保存全部设置", "#1E40AF", "#FFFFFF");
             saveAllBtn.Click += (s, e) => {
-                ApplySettingsFormToEngine();
+                if (!ApplySettingsFormToEngine()) return;
                 string err;
                 if (StudioConfigStore.Save(engine.ExportUserConfig(templateOptInCheck != null && templateOptInCheck.IsChecked == true), out err)) {
                     settingsStatusText.Foreground = HexBrush("#34D399");
@@ -715,7 +717,11 @@ namespace ClaudeStudio.ControlPlane {
             return b;
         }
 
-        void ApplySettingsFormToEngine() {
+        bool ApplySettingsFormToEngine() {
+            if (upstreamHostBox != null && !StudioConfigStore.IsPlainProxyHost(upstreamHostBox.Text)) {
+                MessageBox.Show("请输入单独的代理主机名或 IP，不能包含网址、端口或凭据。", "设置检查", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return false;
+            }
             if (claudeExeBox != null) engine.CustomClaudeExePath = claudeExeBox.Text.Trim();
             if (acctABox != null && langACombo != null && tzACombo != null) {
                 engine.UpdateSpacePreferences(SpaceId.A, acctABox.Text, langACombo.Text, tzACombo.Text);
@@ -728,6 +734,7 @@ namespace ClaudeStudio.ControlPlane {
                 string ignored;
                 engine.ConfigureUpstreamMode(upstreamHostBox.Text, port, liveForwardCheck != null && liveForwardCheck.IsChecked == true, false, out ignored);
             }
+            return true;
         }
 
         UIElement BuildOAuthCallbackTab() {
@@ -741,6 +748,7 @@ namespace ClaudeStudio.ControlPlane {
 
             stack.Children.Add(new TextBlock { Text = "粘贴 claude:// 回调 URL：", Foreground = HexBrush("#CBD5E1"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
             oauthUrlBox = new TextBox {
+                IsUndoEnabled = false,
                 Text = "", Padding = new Thickness(8, 6, 8, 6), Margin = new Thickness(0, 0, 0, 10),
                 Background = HexBrush("#0F172A"), Foreground = MediaBrushes.White, BorderBrush = HexBrush("#475569"),
                 FontFamily = new System.Windows.Media.FontFamily("Consolas"), FontSize = 12
@@ -766,10 +774,11 @@ namespace ClaudeStudio.ControlPlane {
 
         void DispatchOAuthTo(SpaceId id) {
             int pid; string msg;
-            bool ok = engine.DeliverOAuthCallback(id, oauthUrlBox.Text, out pid, out msg);
+            string url = oauthUrlBox.Text;
+            oauthUrlBox.Clear();
+            bool ok = engine.DeliverOAuthCallback(id, url, out pid, out msg);
             oauthStatusText.Foreground = HexBrush(ok ? "#34D399" : "#F87171");
             oauthStatusText.Text = string.Format("[{0}] {1}", ok ? "OK" : "BLOCKED", msg);
-            if (ok) oauthUrlBox.Text = "";
         }
 
         UIElement BuildProjectsTab() {

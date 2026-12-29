@@ -1,11 +1,13 @@
 using System;
+using System.Diagnostics;
+using System.IO;
 using System.Text;
+using System.Threading;
 
 namespace ClaudeStudio.ControlPlane {
     // Validates and redacts `claude://` OAuth / deep-link callbacks before dispatching them
     // into a specific space's isolated PSEC 1.1 container via Layer-2 guardian IPC.
-    // Because Windows registers `claude://` globally, explicit per-space routing prevents
-    // Space A and Space B logins from ever cross-delivering or leaking outside their container.
+    // Syntax validation does not establish ownership of a real sign-in.
     public static class OAuthCallbackRouter {
         public const int MaxUrlLength = 2048;
 
@@ -53,30 +55,45 @@ namespace ClaudeStudio.ControlPlane {
             return true;
         }
 
-        // Redacts sensitive OAuth query parameter values (code, state, token, verifier, etc.) for audit logs.
+        // Even the authority, path, parameter names and fragment may contain sensitive values.
         public static string BuildRedactedPreview(string validClaudeUrl) {
-            if (string.IsNullOrEmpty(validClaudeUrl)) return "(empty)";
-            int q = validClaudeUrl.IndexOf('?');
-            if (q < 0) return validClaudeUrl;
+            return string.IsNullOrEmpty(validClaudeUrl) ? "(empty)" : "claude://[REDACTED]";
+        }
 
-            string basePart = validClaudeUrl.Substring(0, q);
-            string query = validClaudeUrl.Substring(q + 1);
-            string[] pairs = query.Split('&');
-            var sb = new StringBuilder(basePart);
-            sb.Append('?');
-            for (int i = 0; i < pairs.Length; i++) {
-                if (i > 0) sb.Append('&');
-                string kv = pairs[i];
-                int eq = kv.IndexOf('=');
-                if (eq <= 0) {
-                    sb.Append(kv);
-                    continue;
+        // Only called under the backend slot lock, using its fixed scratch paths.
+        internal static void ClearHandoff(string command, string ack) {
+            foreach (string path in new[] { command, command + ".tmp", ack }) {
+                for (int attempt = 0; ; ++attempt) {
+                    try { File.Delete(path); break; }
+                    catch (IOException) {
+                        if (attempt >= 5) throw;
+                        Thread.Sleep(20);
+                    }
                 }
-                string key = kv.Substring(0, eq);
-                sb.Append(key);
-                sb.Append("=[REDACTED]");
             }
-            return sb.ToString();
+        }
+
+        internal static string Exchange(string command, string ack, string line, int timeoutMs) {
+            ClearHandoff(command, ack);
+            byte[] bytes = new UTF8Encoding(false, true).GetBytes(line);
+            if (bytes.Length >= 3072) throw new InvalidDataException("Callback exceeds guardian buffer.");
+            try {
+                using (var f = new FileStream(command + ".tmp", FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    f.Write(bytes, 0, bytes.Length);
+                File.Move(command + ".tmp", command);
+                var sw = Stopwatch.StartNew();
+                while (sw.ElapsedMilliseconds < timeoutMs) {
+                    // The guardian creates the ack with exclusive sharing before writing its JSON.
+                    if (File.Exists(ack)) {
+                        try { return File.ReadAllText(ack, Encoding.UTF8); }
+                        catch (IOException) { /* still being written */ }
+                    }
+                    Thread.Sleep(40);
+                }
+                throw new TimeoutException();
+            } finally {
+                ClearHandoff(command, ack);
+            }
         }
     }
 }

@@ -11,6 +11,53 @@ static void ToWide(const char* s, wchar_t* d, int cap) {
     MultiByteToWideChar(CP_UTF8, 0, s, -1, d, cap);
 }
 
+// Only this guardian and its children are affected. Keep the target account's
+// runtime search path for installed tools, not arbitrary credentials or SDK overrides.
+static BOOL KeepRuntimeVariable(const wchar_t* key) {
+    static const wchar_t* const names[] = {
+        L"SystemRoot", L"SystemDrive", L"windir", L"ComSpec", L"OS", L"Path", L"PATHEXT",
+        L"ProgramData", L"ProgramFiles", L"ProgramFiles(x86)", L"ProgramW6432",
+        L"CommonProgramFiles", L"CommonProgramFiles(x86)", L"CommonProgramW6432",
+        L"ALLUSERSPROFILE", L"PUBLIC", L"PROCESSOR_ARCHITECTURE", L"NUMBER_OF_PROCESSORS"
+    };
+    for (unsigned i = 0; i < ARRAYSIZE(names); ++i) {
+        if (CompareStringOrdinal(names[i], -1, key, -1, TRUE) == CSTR_EQUAL) return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOL PrepareEnvironment(const wchar_t* config) {
+    // The absolute config lives in the space's sealed, read-only launcher directory.
+    wchar_t cwd[512];
+    int slash = -1;
+    for (int i = 0; config[i]; ++i) {
+        cwd[i] = config[i];
+        if (config[i] == L'\\') slash = i;
+    }
+    if (slash < 2) return FALSE;
+    cwd[slash] = 0;
+    if (!SetCurrentDirectoryW(cwd)) return FALSE;
+
+    wchar_t* block = GetEnvironmentStringsW();
+    if (!block) return FALSE;
+    BOOL ok = TRUE;
+    for (const wchar_t* p = block; *p; p += lstrlenW(p) + 1) {
+        if (*p == L'=') continue; // Windows drive state, not an environment key.
+        DWORD n = 0;
+        while (p[n] && p[n] != L'=') ++n;
+        wchar_t* key = (wchar_t*)HeapAlloc(GetProcessHeap(), 0, (n + 1) * sizeof(wchar_t));
+        if (!key) { ok = FALSE; break; }
+        for (DWORD i = 0; i < n; ++i) key[i] = p[i];
+        key[n] = 0;
+        if (!KeepRuntimeVariable(key) && !SetEnvironmentVariableW(key, NULL)) ok = FALSE;
+        HeapFree(GetProcessHeap(), 0, key);
+        if (!ok) break;
+    }
+    FreeEnvironmentStringsW(block);
+    return ok && SetEnvironmentVariableW(L"DISABLE_TELEMETRY", L"1")
+        && SetEnvironmentVariableW(L"DISABLE_ERROR_REPORTING", L"1");
+}
+
 static int IntToAscii(DWORD v, char* out) {
     char tmp[16];
     int n = 0;
@@ -53,13 +100,16 @@ static void WriteCallbackAck(const wchar_t* ackPath, BOOL ok, DWORD pid, DWORD e
 static void TryDispatchCallback(const wchar_t* exePath, const wchar_t* cmdFile, const wchar_t* ackFile) {
     if (!cmdFile[0] || GetFileAttributesW(cmdFile) == INVALID_FILE_ATTRIBUTES) return;
 
-    HANDLE h = CreateFileW(cmdFile, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE h = CreateFileW(cmdFile, GENERIC_READ | DELETE, 0, NULL, OPEN_EXISTING, FILE_FLAG_DELETE_ON_CLOSE, NULL);
     if (h == INVALID_HANDLE_VALUE) return;
     char raw[3072];
     DWORD got = 0;
-    ReadFile(h, raw, sizeof(raw) - 1, &got, NULL);
+    BOOL read = ReadFile(h, raw, sizeof(raw), &got, NULL);
     CloseHandle(h);
-    DeleteFileW(cmdFile);
+    if (!read || got >= sizeof(raw)) {
+        WriteCallbackAck(ackFile, FALSE, 0, ERROR_INVALID_DATA);
+        return;
+    }
     raw[got] = '\0';
     while (got > 0 && (raw[got - 1] == '\r' || raw[got - 1] == '\n')) raw[--got] = '\0';
     if (got == 0) {
@@ -69,7 +119,10 @@ static void TryDispatchCallback(const wchar_t* exePath, const wchar_t* cmdFile, 
 
     wchar_t cbCmd[3072];
     cbCmd[0] = L'\0';
-    ToWide(raw, cbCmd, 3072);
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw, -1, cbCmd, 3072)) {
+        WriteCallbackAck(ackFile, FALSE, 0, ERROR_INVALID_DATA);
+        return;
+    }
 
     STARTUPINFOW csi;
     ZeroMemory(&csi, sizeof(csi));
@@ -146,15 +199,17 @@ int WINAPI wWinMain(HINSTANCE h1, HINSTANCE h2, PWSTR c, int s) {
         else if (line[0] == 'o' && line[1] == '=') ToWide(line + 2, cbAckFile, 512);
     }
 
+    if (!PrepareEnvironment(a[1])) return ERROR_BAD_ENVIRONMENT;
     if (homeDir[0]) { SetEnvironmentVariableW(L"USERPROFILE", homeDir); SetEnvironmentVariableW(L"HOME", homeDir); }
     if (localDir[0]) SetEnvironmentVariableW(L"LOCALAPPDATA", localDir);
     if (roamDir[0]) SetEnvironmentVariableW(L"APPDATA", roamDir);
     if (tmpDir[0]) { SetEnvironmentVariableW(L"TEMP", tmpDir); SetEnvironmentVariableW(L"TMP", tmpDir); }
     if (userName[0]) SetEnvironmentVariableW(L"USERNAME", userName);
     if (proxyUrl[0]) {
-        SetEnvironmentVariableW(L"HTTP_PROXY", proxyUrl);
-        SetEnvironmentVariableW(L"HTTPS_PROXY", proxyUrl);
-        SetEnvironmentVariableW(L"NO_PROXY", L"");
+        if (!SetEnvironmentVariableW(L"HTTP_PROXY", proxyUrl) ||
+            !SetEnvironmentVariableW(L"HTTPS_PROXY", proxyUrl) ||
+            !SetEnvironmentVariableW(L"ALL_PROXY", proxyUrl) ||
+            !SetEnvironmentVariableW(L"NO_PROXY", L"")) return ERROR_BAD_ENVIRONMENT;
     }
     if (langVal[0]) SetEnvironmentVariableW(L"LANG", langVal);
     if (tzVal[0]) SetEnvironmentVariableW(L"TZ", tzVal);

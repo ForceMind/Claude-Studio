@@ -242,7 +242,8 @@ namespace ClaudeStudio.ControlPlane {
                 sl.L2StopFile = Path.Combine(scratchDir, "l2-stop");
                 sl.CallbackCmdFile = Path.Combine(scratchDir, "oauth-callback.cmd");
                 sl.CallbackAckFile = Path.Combine(scratchDir, "oauth-callback.ack");
-                foreach (string f in new[] { readyPath, sl.L1StopFile, sl.L2StopFile, sl.CallbackCmdFile, sl.CallbackAckFile }) { if (File.Exists(f)) File.Delete(f); }
+                foreach (string f in new[] { readyPath, sl.L1StopFile, sl.L2StopFile }) { if (File.Exists(f)) File.Delete(f); }
+                OAuthCallbackRouter.ClearHandoff(sl.CallbackCmdFile, sl.CallbackAckFile);
 
                 string extraFlags = sp.AppendElectronAppContainerFlags ? " --no-sandbox --disable-gpu-sandbox" : "";
                 string targetCmd = string.Format("\"{0}\" --user-data-dir=\"{1}\" --proxy-server=\"http://127.0.0.1:{2}\" --lang={3}{4}",
@@ -412,26 +413,25 @@ namespace ClaudeStudio.ControlPlane {
                     note = "Target space " + id + " is not running inside PSEC 1.1.";
                     return false;
                 }
-                if (File.Exists(sl.CallbackAckFile)) { try { File.Delete(sl.CallbackAckFile); } catch { } }
-                if (File.Exists(sl.CallbackCmdFile)) { try { File.Delete(sl.CallbackCmdFile); } catch { } }
-
                 string extraFlags = sp.AppendElectronAppContainerFlags ? " --no-sandbox --disable-gpu-sandbox" : "";
                 string cbCmd = string.Format("\"{0}\" --user-data-dir=\"{1}\" --proxy-server=\"http://127.0.0.1:{2}\" --lang={3}{4} -- \"{5}\"",
                     sp.TargetDesktopExe, sl.UserDataDir, sl.ProxyPort, sp.UiLanguage, extraFlags, validClaudeUrl);
-                string tmpCmd = sl.CallbackCmdFile + ".tmp";
-                File.WriteAllText(tmpCmd, cbCmd, new UTF8Encoding(false));
-                File.Move(tmpCmd, sl.CallbackCmdFile);
-
-                var sw = Stopwatch.StartNew();
-                while (!File.Exists(sl.CallbackAckFile) && sw.ElapsedMilliseconds < 4500) {
-                    Thread.Sleep(40);
-                }
-                if (!File.Exists(sl.CallbackAckFile)) {
-                    note = "Layer-2 guardian did not acknowledge OAuth callback within 4.5s.";
+                string ackRaw;
+                try {
+                    ackRaw = OAuthCallbackRouter.Exchange(sl.CallbackCmdFile, sl.CallbackAckFile, cbCmd, 4500);
+                } catch (TimeoutException) {
+                    note = "No callback acknowledgement within 4.5s. Check sign-in before retrying.";
+                    return false;
+                } catch (InvalidDataException) {
+                    note = "Callback too large for guardian. Nothing dispatched.";
+                    return false;
+                } catch (IOException) {
+                    note = "Callback handoff or cleanup failed. Check space before retrying.";
+                    return false;
+                } catch (UnauthorizedAccessException) {
+                    note = "Callback handoff or cleanup denied. Check space before retrying.";
                     return false;
                 }
-                string ackRaw = File.ReadAllText(sl.CallbackAckFile, Encoding.UTF8);
-                try { File.Delete(sl.CallbackAckFile); } catch { }
                 var ack = json.Deserialize<Dictionary<string, object>>(ackRaw);
                 bool ok = ack != null && ack.ContainsKey("dispatched") && Convert.ToBoolean(ack["dispatched"]);
                 if (ack != null && ack.ContainsKey("pid")) dispatchedPid = Convert.ToInt32(ack["pid"]);
@@ -440,7 +440,7 @@ namespace ClaudeStudio.ControlPlane {
                     note = string.Format("Layer-2 failed to launch in-container callback helper (Win32 err={0}).", err);
                     return false;
                 }
-                note = string.Format("Dispatched in-container callback into Space {0} (helperPID={1}, containerSid={2}).", id, dispatchedPid, sl.ContainerSid);
+                note = string.Format("Dispatched in-container callback into Space {0} (helperPID={1}).", id, dispatchedPid);
                 return true;
             }
         }

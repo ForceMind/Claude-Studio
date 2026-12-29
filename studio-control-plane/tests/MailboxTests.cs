@@ -88,7 +88,8 @@ static class MailboxTests {
     static void VerifySession(SpaceId id) {
         var who = PreviewLogin.Identity(id.ToString());
         var d = Read(Session(id));
-        Expect(who.Matches(d["email"], d["accountUuid"], d["orgUuid"]) && d["accessToken"].StartsWith("preview-"), "account " + id);
+        Expect(who.Matches(d["email"], d["accountUuid"], d["orgUuid"]) && bool.Parse(d["previewSignedIn"]), "account " + id);
+        Expect(!d.ContainsKey("accessToken"), "no bearer stored for " + id);
         foreach (string key in new[] { "desktopSessionFile", "coworkSessionFile" }) {
             string file = Path.GetFullPath(d[key]);
             var data = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(file));
@@ -161,8 +162,10 @@ static class MailboxTests {
         VerifySession(a);
         Expect(!Submit(Box(a), ca) && File.ReadAllText(Session(b)) == saved, "reopened A reads only own identity and rejects old link");
         string log = string.Join("\n", engine.GetAuditLog().Select(e => e.Message)) + engine.BuildSanitizedDiagnosticJson();
-        Expect(new[] { "claude://preview/", "?state=", "&code=", Read(Session(a))["accessToken"], Read(Session(b))["accessToken"] }
-            .All(v => !log.Contains(v)), "no links, codes or tokens in diagnostics or audit");
+        string files = string.Join("\n", Directory.EnumerateFiles(Root, "*.json", SearchOption.AllDirectories).Select(File.ReadAllText));
+        Expect(!System.Text.RegularExpressions.Regex.IsMatch(files + log, @"preview-[0-9a-fA-F]{48}"), "no synthetic bearer on disk or in log");
+        Expect(new[] { "claude://preview/", "?state=", "&code=", ca, cb }
+            .All(v => !log.Contains(v) && !files.Contains(v)), "no links or codes in diagnostics, audit or profiles");
         Click("StopA"); Click("StopB");
     }
 

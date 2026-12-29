@@ -83,6 +83,8 @@ namespace ClaudeStudio.ControlPlane {
             env["CLAUDE_CONFIG_DIR"] = cliConfigDir;
             env["LANG"] = cfg.ChildLangEnv;
             env["TZ"] = cfg.RendererTimezone;
+            env["DISABLE_TELEMETRY"] = "1";
+            env["DISABLE_ERROR_REPORTING"] = "1";
             env["NO_PROXY"] = "";
             if (cfg.ProxyPort > 0) {
                 string proxyUrl = "http://127.0.0.1:" + cfg.ProxyPort;
@@ -116,6 +118,7 @@ namespace ClaudeStudio.ControlPlane {
             process.Dispose();
         }
         readonly string sandboxTempRoot;
+        bool ownsTempRoot;
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
@@ -172,20 +175,45 @@ namespace ClaudeStudio.ControlPlane {
             }
             bool? focused = FocusExisting(cfg.Id, out message);
             if (focused.HasValue) return focused.Value;
+            if (!ownsTempRoot) {
+                // PID recycling must never re-open or remove another preview's old sessions.
+                if (Directory.Exists(sandboxTempRoot)) {
+                    message = "预览临时目录已存在，已拒绝复用。请重开控制台。";
+                    return false;
+                }
+                Directory.CreateDirectory(sandboxTempRoot);
+                ownsTempRoot = true;
+            }
             string spaceRoot = Path.Combine(sandboxTempRoot, "Space-" + cfg.Id);
             string userDataDir = Path.Combine(spaceRoot, "desktop-profile");
             string cliCfgDir = Path.Combine(spaceRoot, "cli-config");
             Directory.CreateDirectory(userDataDir);
             Directory.CreateDirectory(cliCfgDir);
+            string roaming = Directory.CreateDirectory(Path.Combine(spaceRoot, @"AppData\Roaming")).FullName;
+            string local = Directory.CreateDirectory(Path.Combine(spaceRoot, @"AppData\Local")).FullName;
+            string temp = Directory.CreateDirectory(Path.Combine(local, "Temp")).FullName;
 
             string args = adapter.BuildDesktopLaunchArgs(cfg, userDataDir, cliCfgDir, projectDir, "api.claude-twin.test", "");
             var psi = new ProcessStartInfo {
                 FileName = adapter.DesktopExecutablePath,
+                WorkingDirectory = spaceRoot,
                 Arguments = args + " --preview-mail=1",
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 UseShellExecute = false
             };
+            // Only pass the Windows runtime and this preview's own paths. Never mutate the parent.
+            var env = psi.EnvironmentVariables;
+            env.Clear();
+            string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            env["SystemRoot"] = env["windir"] = windows;
+            env["SystemDrive"] = Path.GetPathRoot(windows).TrimEnd('\\');
+            env["PATH"] = Environment.SystemDirectory + ";" + windows;
+            env["ComSpec"] = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            env["HOME"] = env["USERPROFILE"] = spaceRoot;
+            env["APPDATA"] = roaming;
+            env["LOCALAPPDATA"] = local;
+            env["TEMP"] = env["TMP"] = temp;
             foreach (var kv in adapter.BuildIsolatedCliEnvironment(cfg, cliCfgDir, "api.claude-twin.test", "")) {
                 psi.EnvironmentVariables[kv.Key] = kv.Value;
             }
@@ -197,7 +225,7 @@ namespace ClaudeStudio.ControlPlane {
             });
             mailboxes[id] = mailbox;
             mailbox.Check();
-            message = string.Format("已启动 Space {0} 合成模拟窗口 (PID={1}, user-data-dir={2})", cfg.Id, proc.Id, userDataDir);
+            message = string.Format("已启动 Space {0} 合成模拟窗口 (PID={1}, 独立预览资料)", cfg.Id, proc.Id);
             return true;
         }
 
@@ -220,8 +248,11 @@ namespace ClaudeStudio.ControlPlane {
             foreach (var id in new List<SpaceId>(activeWindows.Keys)) {
                 CloseWindow(id);
             }
-            if (activeWindows.Count != 0) return;
-            try { if (Directory.Exists(sandboxTempRoot)) Directory.Delete(sandboxTempRoot, true); } catch { }
+            if (activeWindows.Count != 0 || !ownsTempRoot) return;
+            try {
+                if (Directory.Exists(sandboxTempRoot)) Directory.Delete(sandboxTempRoot, true);
+                ownsTempRoot = false;
+            } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
 
         public void Dispose() {

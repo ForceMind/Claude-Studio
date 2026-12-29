@@ -137,6 +137,11 @@ namespace ClaudeStudio.Twin {
                 { "peerProxyTcp", TwinUtil.ProbeDirectTcp(opt.PeerProxy) },
                 { "dnsQueryRc", TwinUtil.ProbeDnsQuery(opt.DnsName) }
             };
+            if (opt.PreviewMail) {
+                receipt = new Dictionary<string, object> {
+                    { "ok", true }, { "space", opt.Space }, { "apiViaProxyOk", health.ok }
+                };
+            }
             if (!string.IsNullOrEmpty(opt.ReceiptPath)) TwinUtil.AtomicWriteJson(opt.ReceiptPath, receipt);
             return 0;
         }
@@ -153,7 +158,7 @@ namespace ClaudeStudio.Twin {
             public string PendingChallenge;
         }
 
-        static DesktopSessionState LoadSession(string userDataDir) {
+        static DesktopSessionState LoadSession(string userDataDir, bool previewMail) {
             string p = Path.Combine(userDataDir, "account-session.json");
             var s = new DesktopSessionState();
             if (!File.Exists(p)) return s;
@@ -163,7 +168,13 @@ namespace ClaudeStudio.Twin {
                     s.Email = d.ContainsKey("email") ? d["email"] as string : null;
                     s.AccountUuid = d.ContainsKey("accountUuid") ? d["accountUuid"] as string : null;
                     s.OrgUuid = d.ContainsKey("orgUuid") ? d["orgUuid"] as string : null;
-                    s.AccessToken = d.ContainsKey("accessToken") ? d["accessToken"] as string : null;
+                    if (previewMail) {
+                        // Synthetic sessions only. Never import a token from another mode.
+                        if (d.ContainsKey("previewSignedIn") && object.Equals(d["previewSignedIn"], true))
+                            s.AccessToken = "preview-" + TwinUtil.NewRandomHex(24);
+                    } else {
+                        s.AccessToken = d.ContainsKey("accessToken") ? d["accessToken"] as string : null;
+                    }
                     s.DesktopSessionFile = d.ContainsKey("desktopSessionFile") ? d["desktopSessionFile"] as string : null;
                     s.CoworkSessionFile = d.ContainsKey("coworkSessionFile") ? d["coworkSessionFile"] as string : null;
                 }
@@ -206,16 +217,18 @@ namespace ClaudeStudio.Twin {
                 }},
                 { "isolatedSpace", opt.Space }
             });
-            TwinUtil.AtomicWriteJson(Path.Combine(userDataDir, "account-session.json"), new Dictionary<string, object> {
+            var account = new Dictionary<string, object> {
                 { "email", s.Email },
                 { "accountUuid", s.AccountUuid },
                 { "orgUuid", s.OrgUuid },
-                { "accessToken", s.AccessToken },
                 { "desktopSessionFile", s.DesktopSessionFile },
                 { "coworkSessionFile", s.CoworkSessionFile },
                 { "uiLanguage", opt.Lang },
                 { "rendererTimezone", opt.Tz }
-            });
+            };
+            if (opt.PreviewMail) account["previewSignedIn"] = !string.IsNullOrEmpty(s.AccessToken);
+            else account["accessToken"] = s.AccessToken;
+            TwinUtil.AtomicWriteJson(Path.Combine(userDataDir, "account-session.json"), account);
         }
 
         static Dictionary<string, object> SpawnMcpHelperChild(DesktopOptions opt) {
@@ -225,7 +238,7 @@ namespace ClaudeStudio.Twin {
                 Arguments = string.Format(
                     "--type=mcp-helper --space=\"{0}\" --user-data-dir=\"{1}\" --proxy-server=\"{2}\" --lang=\"{3}\" --tz=\"{4}\" --api-host=\"{5}\" --tls-pin=\"{6}\" --receipt=\"{7}\" --sentinel-tcp={8} --sentinel-udp={9} --peer-proxy={10} --dns-name=\"{11}\"",
                     opt.Space, opt.UserDataDir, opt.ProxyServer, opt.Lang, opt.Tz, opt.ApiHost, opt.TlsPin, receiptPath,
-                    opt.SentinelTcp, opt.SentinelUdp, opt.PeerProxy, opt.DnsName),
+                    opt.SentinelTcp, opt.SentinelUdp, opt.PeerProxy, opt.DnsName) + (opt.PreviewMail ? " --preview-mail=1" : ""),
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
@@ -237,9 +250,13 @@ namespace ClaudeStudio.Twin {
             using (var p = Process.Start(psi)) {
                 if (!p.WaitForExit(12000)) { try { p.Kill(); } catch { } return new Dictionary<string, object> { { "ok", false }, { "error", "mcp-helper-timeout" } }; }
                 if (!File.Exists(receiptPath)) return new Dictionary<string, object> { { "ok", false }, { "error", "missing-receipt" }, { "exitCode", p.ExitCode } };
-                var obj = TwinUtil.Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(receiptPath, Encoding.UTF8));
-                obj["exitCode"] = p.ExitCode;
-                return obj;
+                try {
+                    var obj = TwinUtil.Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(receiptPath, Encoding.UTF8));
+                    obj["exitCode"] = p.ExitCode;
+                    return obj;
+                } finally {
+                    if (opt.PreviewMail) File.Delete(receiptPath);
+                }
             }
         }
 
@@ -305,7 +322,7 @@ namespace ClaudeStudio.Twin {
                 Application.EnableVisualStyles();
                 int proxyPort = TwinUtil.ParseProxyPort(opt.ProxyServer);
                 string acceptLang = AcceptLanguageFor(opt.Lang);
-                var session = LoadSession(opt.UserDataDir);
+                var session = LoadSession(opt.UserDataDir, opt.PreviewMail);
                 if (opt.PreviewMail && !string.IsNullOrEmpty(session.AccessToken) &&
                     !Preview.PreviewLogin.Identity(opt.Space).Matches(session.Email, session.AccountUuid, session.OrgUuid))
                     return 3;
@@ -355,7 +372,7 @@ namespace ClaudeStudio.Twin {
                             "UserData: {8}",
                             opt.Space, opt.Lang, opt.Tz, opt.ProxyServer, identity.containerSid ?? "(non-PSEC demo)",
                             session.Email ?? "(未登录)", session.AccountUuid ?? "-", session.OrgUuid ?? "-",
-                            opt.UserDataDir);
+                            opt.PreviewMail ? "Space " + opt.Space : opt.UserDataDir);
                     };
                     Action<string> appendUi = (msg) => {
                         logBox.AppendText("[" + DateTime.Now.ToString("HH:mm:ss") + "] " + msg + "\r\n");
@@ -394,11 +411,14 @@ namespace ClaudeStudio.Twin {
                     sendBtn.Click += (s, e) => { doChat(promptInput.Text, null, null); };
                     cliBtn.Click += (s, e) => {
                         var r = RunCliTwinChild(opt, "doctor");
-                        appendUi("CLI doctor -> exit=" + r["exitCode"] + " " + r["stdout"]);
+                        if (!r.ContainsKey("exitCode")) { appendUi("CLI doctor unavailable"); return; }
+                        appendUi("CLI doctor -> exit=" + r["exitCode"] + (opt.PreviewMail ? "" : " " + r["stdout"]));
                     };
                     helperBtn.Click += (s, e) => {
                         var r = SpawnMcpHelperChild(opt);
-                        appendUi("MCP Helper -> apiViaProxyOk=" + r["apiViaProxyOk"] + " container=" + ((Dictionary<string, object>)r["identity"])["containerSid"]);
+                        if (!r.ContainsKey("apiViaProxyOk")) { appendUi("MCP Helper unavailable"); return; }
+                        appendUi("MCP Helper -> apiViaProxyOk=" + r["apiViaProxyOk"] +
+                            (opt.PreviewMail ? "" : " container=" + ((Dictionary<string, object>)r["identity"])["containerSid"]));
                     };
                     streamBtn.Click += (s, e) => {
                         try {
