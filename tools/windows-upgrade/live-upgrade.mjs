@@ -20,13 +20,19 @@ assert.match(process.env.ImageOS ?? '',/^win/i);
 assert.ok(process.env.ImageVersion);
 const kind=process.argv[2],setup=kind==='setup';
 assert.ok(setup||kind==='portable');
+const shortTemp = !setup && process.argv[3] === '--short-temp';
 const execute=promisify(execFile);
+async function runIsolated(command, args) {
+  const proc = spawn(command, args, { stdio: 'inherit', windowsHide: true });
+  const [exit] = await once(proc, 'exit');
+  assert.equal(exit, 0, 'short-path fixture failed');
+}
 const loopback='127.0.0.1', origin='http://isolated-upgrade.test';
 const hash=f=>createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 const json=f=>JSON.parse(fs.readFileSync(f,'utf8'));
 // NSIS and the pinned installer require canonical fixed-drive paths.
 const temp=fs.mkdtempSync(path.join(fs.realpathSync.native(path.join(process.env.LOCALAPPDATA,'Temp')),'live-'));
-const unpack=path.join(temp,'unpack');
+const unpack=path.join(temp,shortTemp?'Portable unpack directory':'unpack');
 fs.mkdirSync(unpack);
 process.env.TEMP=process.env.TMP=unpack;
 const name=setup?'ClaudeBrowser-Setup.exe':'ClaudeBrowser.exe', pkg=path.join(temp,name);
@@ -72,7 +78,9 @@ async function shellClient(port, child) {
     return (await response.json()).find(p => p.type === 'page' && p.url.startsWith('file:///') &&
       p.url.endsWith('/resources/app.asar/dist-app/index.html'));
   }, 60000);
-  console.log('Packaged shell path uses short Windows name:', /(?:~|%7e)\d/i.test(page.url));
+  const shortName = /(?:~|%7e)\d/i.test(page.url);
+  console.log('Packaged shell path uses short Windows name:', shortName);
+  if (shortTemp) assert(shortName, 'NSIS must actually unpack under an 8.3 alias');
   const endpoint = new URL(page.webSocketDebuggerUrl);
   assert.equal(endpoint.host, loopback + ':' + port);
   const ws = new WebSocket(endpoint);
@@ -225,8 +233,19 @@ const has=(p,k)=>events.some(e=>e.phase===p&&e.key===k);
 async function run(){
  assert(await noApp());
  assert.equal(await powershell("Test-Path 'HKCU:\\Software\\00fd1675-490e-51ee-9bc3-830a0cb76a96'"),'False');
- await execute('curl.exe',['-q','--proto','=https','-fsSL','--max-redirs','1','--retry','2','--max-time','230','-o',pkg,'https://github.com/ForceMind/Claude-Studio/releases/download/v'+from+'/'+name],{timeout:480000});
- assert.equal(hash(pkg),oldHash);console.log(kind,'official',from,'SHA-256 PASS');
+ if (shortTemp) {
+   console.log('SHORT_TEMP: building disposable starting package with current helper, version label',from);
+   await runIsolated('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File',
+     'tools/windows-upgrade/short-temp-fixture.ps1', '-Root', temp, '-From', from]);
+   const alias = await powershell('(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:TEMP).ShortPath');
+   assert.match(alias, /~\d/);
+   assert.equal(fs.realpathSync.native(alias).toLowerCase(), unpack.toLowerCase());
+   process.env.TEMP=process.env.TMP=alias;
+   assert.notEqual(hash(pkg), oldHash, 'must exercise the patched fixture');
+ } else {
+   await execute('curl.exe',['-q','--proto','=https','-fsSL','--max-redirs','1','--retry','2','--max-time','230','-o',pkg,'https://github.com/ForceMind/Claude-Studio/releases/download/v'+from+'/'+name],{timeout:480000});
+   assert.equal(hash(pkg),oldHash);console.log(kind,'official',from,'SHA-256 PASS');
+ }
  fs.mkdirSync(data);
  if(setup){
   fs.writeFileSync(path.join(data,'data-location.json'),JSON.stringify({version:1,kind:'local'}));
@@ -291,7 +310,7 @@ async function run(){
  const receipt=json(job);console.log('receipt',receipt.code,receipt.currentVersion,receipt.candidateVersion);
  assert.equal(receipt.code,'INSTALLED');assert.equal(receipt.currentVersion,from);assert.equal(receipt.candidateVersion,to);
  assert.notEqual(hash(image),oldImage);
- if(!setup){assert.equal(hash(image),targetHash);assert.equal(hash(path.join(path.dirname(job),'previous.exe')),oldHash)}
+ if(!setup){assert.equal(hash(image),targetHash);assert.equal(hash(path.join(path.dirname(job),'previous.exe')),oldImage)}
  await waitFor('unassisted restart with A login',()=>has('auto','A'),90000);
  const restarted=await waitFor('restarted process',identify);assert.notEqual(restarted.pid,old.pid);checkVersion(restarted,to);
  checkState();assert.deepEqual(await loadSettings(data),original);
@@ -356,6 +375,13 @@ Select-AccountButton '账户 B\\s*$'
  last.shell.close();await waitFor('last exit',()=>last.child.exitCode!==null,40000);
  checkState();assert.deepEqual(await loadSettings(data),original);
  assert.equal(json(checkFile).sequence,sequence);
- console.log(kind,from,'->',to,'PASS: automatic restart, second launch, A/B distinct persistent synthetic logins, settings, 4 tabs, order and selections');
+ console.log(shortTemp?'PORTABLE_SHORT fixture':kind,from,'->',to,'PASS: automatic restart, second launch, A/B distinct persistent synthetic logins, settings, 4 tabs, order and selections');
+ // Keep the released-package control intact. A released updater cannot acquire a
+ // fix from its target before the current installation has completed.
+ if (!setup && !shortTemp) {
+   await waitFor('portable processes closed',noApp,30000);
+   proxy.close();
+   await runIsolated(process.execPath,[process.argv[1],'portable','--short-temp']);
+ }
 }
 run().then(()=>process.exit(0),e=>{console.error((e.stderr||e.message).replaceAll(/<[^>]+>/g,'').slice(0,700),e.stack?.split('\n').find(line=>line.includes('live-upgrade')));process.exit(1)});
