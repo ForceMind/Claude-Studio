@@ -49,6 +49,8 @@ type ManagedEntry = {
   lastExitCode: number | null;
   lastSignal: string | null;
   restarts: number;
+  hibernations: number;
+  lastHiddenAt: number | null;
   stopping: boolean;
   readyPromise: Promise<void> | null;
   resolveReady: (() => void) | null;
@@ -118,6 +120,8 @@ export class InstanceManager {
   private readonly onNavigate?: (event: { spaceKey: Account; tabId: string; url: string; sameDocument: boolean }) => void;
   private readonly onRecoveryWarning?: (id: Account) => void;
   private readonly onShortcut?: (action: ShortcutAction) => void;
+  private readonly idleTimeoutMs: number;
+  private idleTimer: ReturnType<typeof setInterval> | null = null;
   private activeId: Account | null = null;
   private pendingClaudeLink: PendingClaudeLink | null = null;
   private contentBounds: Rect | null = null;
@@ -130,6 +134,7 @@ export class InstanceManager {
     accounts: AccountSpec[];
     spawnWorker: SpawnWorker;
     migrateLegacy?: boolean;
+    idleTimeoutMs?: number;
     onChange?: () => void;
     onClaudeLink?: (link: { spaceKey: Account; tabId: string; url: string }) => void;
     onOpenLink?: (event: { spaceKey: Account; tabId: string; newTabId?: string; url: string; foreground: boolean }) => void;
@@ -143,6 +148,9 @@ export class InstanceManager {
     this.proxyPort = options.proxyPort;
     this.spawnWorker = options.spawnWorker;
     this.migrateLegacy = options.migrateLegacy !== false;
+    this.idleTimeoutMs = typeof options.idleTimeoutMs === 'number' && Number.isFinite(options.idleTimeoutMs)
+      ? Math.max(0, options.idleTimeoutMs)
+      : 30 * 60 * 1000;
     this.onChange = options.onChange ?? (() => {});
     this.onClaudeLink = options.onClaudeLink;
     this.onOpenLink = options.onOpenLink;
@@ -155,6 +163,11 @@ export class InstanceManager {
       this.registerAccount(spec);
     }
     this.activeId = options.accounts[0]?.accountId ?? null;
+    if (this.idleTimeoutMs > 0) {
+      const interval = Math.min(60_000, Math.max(50, Math.floor(this.idleTimeoutMs / 2)));
+      this.idleTimer = setInterval(() => { void this.hibernateIdle(); }, interval);
+      this.idleTimer.unref();
+    }
   }
 
   registerAccount(spec: AccountSpec): void {
@@ -180,6 +193,8 @@ export class InstanceManager {
       lastExitCode: null,
       lastSignal: null,
       restarts: 0,
+      hibernations: 0,
+      lastHiddenAt: null,
       stopping: false,
       readyPromise: null,
       resolveReady: null,
@@ -232,7 +247,8 @@ export class InstanceManager {
       bounds: entry.bounds ? { ...entry.bounds } : null,
       lastExitCode: entry.lastExitCode,
       lastSignal: entry.lastSignal,
-      restarts: entry.restarts
+      restarts: entry.restarts,
+      hibernations: entry.hibernations
     };
   }
 
@@ -451,6 +467,7 @@ export class InstanceManager {
       entry.clientHintsScope = undefined;
       entry.proxyOnline = undefined;
       entry.visible = false;
+      entry.lastHiddenAt = null;
       entry.lastExitCode = code;
       entry.lastSignal = signal;
       entry.status = intentional ? 'stopped' : 'crashed';
@@ -476,12 +493,17 @@ export class InstanceManager {
   async activate(accountId: Account, { focus = true, firstTab }: {
     focus?: boolean; firstTab?: { id: string; url: string };
   } = {}): Promise<InstanceSnapshot> {
-    this.requireEntry(accountId);
+    const target = this.requireEntry(accountId);
     this.activeId = accountId;
+    target.lastHiddenAt = null;
+    const now = Date.now();
     for (const [id, entry] of this.entries) {
-      if (id !== accountId && entry.status === 'running' && entry.visible) {
-        this.send(entry, { type: 'hide' });
-        entry.visible = false;
+      if (id !== accountId && entry.status === 'running') {
+        if (entry.visible) {
+          this.send(entry, { type: 'hide' });
+          entry.visible = false;
+        }
+        entry.lastHiddenAt ??= now;
       }
     }
     this.onChange();
@@ -555,16 +577,21 @@ export class InstanceManager {
 
   syncVisibility(focusActive = false, above?: string): void {
     const overlayActive = Boolean(this.pendingClaudeLink);
+    const now = Date.now();
     for (const [id, entry] of this.entries) {
       if (entry.status !== 'running') continue;
       if (!overlayActive && id === this.activeId && this.hostVisible && this.contentBounds) {
+        entry.lastHiddenAt = null;
         if (entry.visible && !focusActive && !above) continue;
         this.send(entry, { type: 'show', bounds: this.contentBounds, focus: focusActive, ...(above ? { above } : {}) });
         entry.visible = true;
         entry.bounds = { ...this.contentBounds };
-      } else if (entry.visible) {
-        this.send(entry, { type: 'hide' });
-        entry.visible = false;
+      } else {
+        if (entry.visible) {
+          this.send(entry, { type: 'hide' });
+          entry.visible = false;
+        }
+        if (id !== this.activeId) entry.lastHiddenAt ??= now;
       }
     }
   }
@@ -671,12 +698,39 @@ export class InstanceManager {
     return pid;
   }
 
+  async hibernateIdle(now = Date.now()): Promise<Account[]> {
+    if (this.shuttingDown || this.idleTimeoutMs <= 0) return [];
+    const candidates: Account[] = [];
+    for (const [id, entry] of this.entries) {
+      if (id === this.activeId || entry.visible || entry.status !== 'running') continue;
+      if (entry.stopping || this.resetting.has(id) || entry.pendingRequests.size > 0) continue;
+      if (this.pendingClaudeLink?.sourceSpace === id) continue;
+      if (entry.lastHiddenAt === null || now - entry.lastHiddenAt < this.idleTimeoutMs) continue;
+      candidates.push(id);
+    }
+    if (!candidates.length) return [];
+    const hibernated: Account[] = [];
+    await Promise.all(candidates.map(async id => {
+      const entry = this.entries.get(id);
+      if (!entry || id === this.activeId || entry.status !== 'running' || entry.stopping) return;
+      await this.stop(id);
+      entry.hibernations += 1;
+      hibernated.push(id);
+    }));
+    if (hibernated.length) this.onChange();
+    return hibernated;
+  }
+
   async stopAll(): Promise<void> {
     await Promise.all([...this.entries.keys()].map(id => this.stop(id)));
   }
 
   async shutdownAll(): Promise<void> {
     this.shuttingDown = true;
+    if (this.idleTimer) {
+      clearInterval(this.idleTimer);
+      this.idleTimer = null;
+    }
     await this.stopAll();
   }
 }

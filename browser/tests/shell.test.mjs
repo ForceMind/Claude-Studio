@@ -107,3 +107,37 @@ test('短时恢复只认原账号，到期和超容量时释放网页实例', ()
   }
   assert.equal(cacheablePageURL('https://example.test/chat/normal'), true);
 });
+
+test('window-state.json 损坏时优先从备份恢复，均损坏时隔离坏文件并安全回退', async () => {
+  const { existsSync, writeFileSync } = await import('node:fs');
+  const root = mkdtempSync(path.join(tmpdir(), 'claude-browser-state-recover-'));
+  try {
+    const first = loadState(root);
+    const savedTab = makeTab('https://claude.ai/chat/backup-ok');
+    first.workspaces.A.tabs = [savedTab];
+    first.workspaces.A.active = savedTab.id;
+    saveState(root, first);
+
+    const second = loadState(root);
+    const newerTab = makeTab('https://claude.ai/chat/newer');
+    second.workspaces.A.tabs = [newerTab];
+    second.workspaces.A.active = newerTab.id;
+    saveState(root, second);
+    assert.equal(existsSync(path.join(root, 'window-state.json.bak')), true);
+
+    // Corrupt primary state file -> recovers from .bak and quarantines corrupt file.
+    writeFileSync(path.join(root, 'window-state.json'), '{truncated-json', 'utf8');
+    const recovered = loadState(root);
+    assert.equal(recovered.workspaces.A.tabs[0].url, 'https://claude.ai/chat/backup-ok');
+    assert.equal(existsSync(path.join(root, 'window-state.json.corrupt')), true);
+
+    // Corrupt both primary and backup -> falls back cleanly to initial workspaces.
+    writeFileSync(path.join(root, 'window-state.json'), 'not-json', 'utf8');
+    writeFileSync(path.join(root, 'window-state.json.bak'), '{"version":999}', 'utf8');
+    const fresh = loadState(root);
+    assert.equal(fresh.workspaces.A.tabs[0].url, home);
+    assert.equal(fresh.workspaces.B.tabs[0].url, home);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

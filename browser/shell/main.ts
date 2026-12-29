@@ -1864,10 +1864,13 @@ async function start(): Promise<void> {
     } catch { recoveryWarning(id); }
   }
   if (isolatedInstances) {
+    const rawIdleMs = Number(process.env.CLAUDE_BROWSER_IDLE_HIBERNATE_MS);
+    const idleTimeoutMs = Number.isFinite(rawIdleMs) && rawIdleMs >= 0 ? rawIdleMs : undefined;
     instances = new InstanceManager({
       dataRoot: root,
       proxyPort: settings.port ?? 0,
       accounts: [],
+      idleTimeoutMs,
       spawnWorker: createElectronWorkerSpawner({
         electronExecutable: process.execPath,
         workerEntryPath: app.isPackaged ? undefined : __filename,

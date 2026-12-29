@@ -415,3 +415,48 @@ test('InstanceManager 透传代理在线状态、新标签链接、提示消息�
   assert.equal(resumed.status, 'running');
   await manager.shutdownAll();
 });
+
+test('InstanceManager 自动休眠超时后台实例、不误杀当前账号并支持无缝唤醒', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cb-hibernate-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { spawnWorker } = makeFakeSpawner();
+  const profile = { name: '账号', language: 'en-US', zone: 'UTC', mail: '' };
+  const manager = new InstanceManager({
+    dataRoot: root,
+    proxyPort: 7890,
+    migrateLegacy: false,
+    idleTimeoutMs: 5_000,
+    accounts: [
+      { accountId: 'A', profile, initialUrl: 'https://site.test/a' },
+      { accountId: 'B', profile, initialUrl: 'https://site.test/b' }
+    ],
+    spawnWorker
+  });
+
+  manager.setContentBounds({ x: 0, y: 0, width: 900, height: 600 });
+  const snapA = await manager.activate('A');
+  await manager.activate('B');
+  assert.equal(manager.snapshot('A').status, 'running');
+  assert.equal(manager.snapshot('A').visible, false);
+  assert.equal(manager.snapshot('B').status, 'running');
+  assert.equal(manager.snapshot('B').visible, true);
+
+  // Before idle timeout, nothing is hibernated.
+  assert.deepEqual(await manager.hibernateIdle(Date.now() + 1_000), []);
+  assert.equal(manager.snapshot('A').status, 'running');
+
+  // After idle timeout, hidden account A is cleanly hibernated while active B stays running.
+  const hibernated = await manager.hibernateIdle(Date.now() + 10_000);
+  assert.deepEqual(hibernated, ['A']);
+  assert.equal(manager.snapshot('A').status, 'stopped');
+  assert.equal(manager.snapshot('A').hibernations, 1);
+  assert.equal(manager.snapshot('B').status, 'running');
+  assert.equal(manager.snapshot('B').hibernations, 0);
+
+  // Switching back to A seamlessly relaunches a fresh worker process.
+  const wokeA = await manager.activate('A');
+  assert.equal(wokeA.status, 'running');
+  assert.notEqual(wokeA.pid, snapA.pid);
+  assert.equal(wokeA.hibernations, 1);
+  await manager.shutdownAll();
+});

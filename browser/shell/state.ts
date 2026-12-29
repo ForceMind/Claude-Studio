@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { home, maxTabs, restorableURL, starterAccounts } from './model.ts';
@@ -61,17 +61,48 @@ function decodeBounds(value: unknown): Bounds {
   };
 }
 
+function parseStateFile(filePath: string, accounts: readonly Account[], mailboxes: Record<string, Mailbox>): Saved {
+  const data: unknown = JSON.parse(readFileSync(filePath, 'utf8'));
+  if (!object(data) || data.version !== 1 || !object(data.workspaces)) throw new Error('标签恢复文件格式无效。');
+  const workspaces = data.workspaces;
+  const tabIds = new Set<string>();
+  return {
+    version: 1,
+    workspaces: Object.fromEntries(accounts.map(id => [id, decodeWorkspace(workspaces[id], tabIds, mailboxes)])),
+    bounds: decodeBounds(data.bounds)
+  };
+}
+
+function isCorruptStateError(error: unknown): boolean {
+  return error instanceof SyntaxError || (error instanceof Error && error.message === '标签恢复文件格式无效。');
+}
+
+function backupExistingState(file: string): void {
+  try {
+    if (existsSync(file)) copyFileSync(file, file + '.bak');
+  } catch { /* best-effort backup before atomic replace */ }
+}
+
 export function loadState(root: string, accounts: readonly Account[] = starterAccounts,
   mailboxes: Record<string, Mailbox> = {}): Saved {
+  const file = path.join(root, 'window-state.json');
+  const backup = file + '.bak';
   try {
-    const data: unknown = JSON.parse(readFileSync(path.join(root, 'window-state.json'), 'utf8'));
-    if (!object(data) || data.version !== 1 || !object(data.workspaces)) throw new Error('标签恢复文件格式无效。');
-    const workspaces = data.workspaces;
-    const tabIds = new Set<string>();
-    return { version: 1, workspaces: Object.fromEntries(accounts.map(id => [id, decodeWorkspace(workspaces[id], tabIds, mailboxes)])),
-      bounds: decodeBounds(data.bounds) };
+    return parseStateFile(file, accounts, mailboxes);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      const workspaces = Object.fromEntries(accounts.map(id => [id, initialWorkspace()]));
+      return { version: 1, workspaces, bounds: { ...defaultBounds } };
+    }
+    if (!isCorruptStateError(error)) throw error;
+    try {
+      renameSync(file, file + '.corrupt');
+    } catch { /* best-effort quarantine */ }
+    if (existsSync(backup)) {
+      try {
+        return parseStateFile(backup, accounts, mailboxes);
+      } catch { /* fall back to fresh workspaces */ }
+    }
     const workspaces = Object.fromEntries(accounts.map(id => [id, initialWorkspace()]));
     return { version: 1, workspaces, bounds: { ...defaultBounds } };
   }
@@ -90,6 +121,7 @@ export function saveState(root: string, state: Saved): void {
   const temp = path.join(root, randomUUID() + '.tmp');
   try {
     writeFileSync(temp, encodeState(state), { flag: 'wx', flush: true });
+    backupExistingState(file);
     renameSync(temp, file);
   } finally {
     rmSync(temp, { force: true });
@@ -97,12 +129,14 @@ export function saveState(root: string, state: Saved): void {
 }
 
 export async function saveTabSelection(root: string, state: Saved, isCurrent: () => boolean): Promise<void> {
+  const file = path.join(root, 'window-state.json');
   const temp = path.join(root, randomUUID() + '.tmp');
   try {
     await writeFile(temp, encodeState(state), { flag: 'wx', flush: true });
     // Check and replace in the same turn as a synchronous navigation or close checkpoint.
     if (isCurrent()) {
-      renameSync(temp, path.join(root, 'window-state.json'));
+      backupExistingState(file);
+      renameSync(temp, file);
       return;
     }
   } catch (error) {

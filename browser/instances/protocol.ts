@@ -49,6 +49,7 @@ export type InstanceSnapshot = {
   lastExitCode: number | null;
   lastSignal: string | null;
   restarts: number;
+  hibernations?: number;
 };
 
 export type PendingClaudeLink = {

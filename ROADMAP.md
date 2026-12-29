@@ -12,6 +12,9 @@
 - P1 草稿恢复轮询与错误退避：`session-recovery.ts` 修复密文损坏或本机加密不可用时的 1.2 秒无限重试，并新增 `setActive(boolean)`，在独立实例与共享模式下均暂停后台隐藏标签轮询并在切走时刷盘一次。
 - 本机验证：`npm.cmd run typecheck` 通过；`npm.cmd test` 141 通过、1 跳过、0 失败（新增实例协议/状态透传及草稿退避/休眠回归用例）；`check-main-isolated-mode.mjs` 在官方 Electron 45.4.1（首请求 534.9ms）与预编译实验内核 45.4.1（首请求 778ms）均通过重启恢复验证；`check-dual-account-fingerprints.mjs` 通过（`allDistinctAndStable: true`）。
 - [Windows CI 52521091850](https://github.com/ForceMind/Claude-Studio/actions/runs/52521091850) 在 `af24319` 全绿通过（4m55s）：类型检查与 141 项单元测试、安装版/便携版双包构建校验、0.8.2/0.8.6 旧资料迁移与重启、页面状态发布与 `check-windows-p1.cjs`（1x/1.5x DPI 布局、弹窗、代理恢复）、合成账号隐私测试全部通过。0.12.2 仍为未发布修复候选，未改动公开下载源与本机安装。
+- P2 资源回收与状态自愈补充：
+  - `InstanceManager` 新增后台空闲实例自动休眠（默认 30 分钟，`CLAUDE_BROWSER_IDLE_HIBERNATE_MS` 可配、`0` 关闭）：仅对隐藏、无在途请求、无待确认登录链接的后台运行实例执行优雅停止（刷盘草稿与 Cookie 后释放进程树内存），切回时自动无缝重启恢复，并在快照中以 `hibernations` 区分于异常崩溃重启。
+  - `state.ts` 为 `window-state.json` 增加写入前 `.bak` 备份与损坏隔离恢复：主文件截断或结构异常时隔离为 `.corrupt` 并优先从 `.bak` 恢复，均损坏时安全回退默认工作区；权限错误仍显式报错不吞错。本机单元测试增至 143 通过、1 跳过、0 失败。
 
 ## Windows 便携版短路径升级
 
