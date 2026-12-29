@@ -11,6 +11,7 @@
   - 修复 `instanceExits` 在途异步回调覆盖旧状态竞态，并为 worker 出口探测增加 `AbortController` 取消机制。
 - P1 草稿恢复轮询与错误退避：`session-recovery.ts` 修复密文损坏或本机加密不可用时的 1.2 秒无限重试，并新增 `setActive(boolean)`，在独立实例与共享模式下均暂停后台隐藏标签轮询并在切走时刷盘一次。
 - 本机验证：`npm.cmd run typecheck` 通过；`npm.cmd test` 141 通过、1 跳过、0 失败（新增实例协议/状态透传及草稿退避/休眠回归用例）；`check-main-isolated-mode.mjs` 在官方 Electron 45.4.1（首请求 534.9ms）与预编译实验内核 45.4.1（首请求 778ms）均通过重启恢复验证；`check-dual-account-fingerprints.mjs` 通过（`allDistinctAndStable: true`）。
+- [Windows CI 52521091850](https://github.com/ForceMind/Claude-Studio/actions/runs/52521091850) 在 `af24319` 全绿通过（4m55s）：类型检查与 141 项单元测试、安装版/便携版双包构建校验、0.8.2/0.8.6 旧资料迁移与重启、页面状态发布与 `check-windows-p1.cjs`（1x/1.5x DPI 布局、弹窗、代理恢复）、合成账号隐私测试全部通过。0.12.2 仍为未发布修复候选，未改动公开下载源与本机安装。
 
 ## Windows 便携版短路径升级
 
