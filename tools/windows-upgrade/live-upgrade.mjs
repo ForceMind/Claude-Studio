@@ -40,9 +40,11 @@ const id='win32-x64-stable'+(setup?'-setup':'');
 const checkFile=path.join(data,'update-state',id+'.json');
 const staging=path.join(data,'update-staging',id);
 const jobs=path.join(data,setup?'update-install-setup':'update-install');
-const powershell=async code=>(await execute('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from("$ErrorActionPreference='Stop'\n"+code,'utf16le').toString('base64')],{windowsHide:true,timeout:30000})).stdout.trim();
+const powershell=async code=>{const {stdout,stderr}=await execute('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from("$ErrorActionPreference='Stop'\n"+code,'utf16le').toString('base64')],{windowsHide:true,timeout:30000});if(stderr)console.log(stderr.slice(-900));return stdout.trim()};
 const identify=async()=>JSON.parse(await powershell(`
-$p=@(Get-Process -Name ClaudeBrowser -ErrorAction SilentlyContinue|Where-Object {$_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like '*Claude Browser*'})
+$apps=@(Get-CimInstance Win32_Process -Filter "Name='ClaudeBrowser.exe'" | Where-Object {$_.CommandLine -notmatch '--type=|--lang=' -and (Test-Path -LiteralPath (Join-Path (Split-Path $_.ExecutablePath) 'resources\\app.asar'))})
+$p=@($apps|ForEach-Object {Get-Process -Id $_.ProcessId} |Where-Object {$_.MainWindowHandle -ne 0})
+if($p.Count -ne 1){ [Console]::Error.WriteLine('main handles: '+$p.Count+' unpacked apps: '+$apps.Count) }
 if($p.Count -ne 1){'null'}else{[pscustomobject]@{pid=$p[0].Id;version=$p[0].MainModule.FileVersionInfo.FileVersion}|ConvertTo-Json -Compress}
 `));
 const noApp=async()=>await powershell("if(Get-Process -Name ClaudeBrowser -ErrorAction SilentlyContinue){'busy'}else{'clear'}")==='clear';
@@ -107,11 +109,11 @@ async function shellClient(port, child) {
 
 async function updateMenu(shell,pid,install){
  const label=install?'退出并安装':'下载';
- const keys=install?'{HOME}{DOWN 4}{RIGHT}{END}{UP}{ENTER}':'{HOME}{DOWN 4}{RIGHT}{END}{ENTER}';
+ const keys='36,40,40,40,40,39,35,'+(install?'38,':'')+'13';
  await shell.send({type:'menu',menu:'app',x:40,y:50});
  await delay(480);
  const result=await powershell(`
-Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type -TypeDefinition @'
 using System;
 using System.Text;
@@ -124,6 +126,13 @@ public static class ConfirmUpdate {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr window, uint msg, IntPtr size, StringBuilder text);
   [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint kind);
+  public static void Key(IntPtr h, int key) {
+    int scan = ((int)MapVirtualKey((uint)key,0) << 16) | 1;
+    PostMessage(h,0x0100,(IntPtr)key,(IntPtr)scan);
+    System.Threading.Thread.Sleep(40);
+    PostMessage(h,0x0101,(IntPtr)key,(IntPtr)(scan | unchecked((int)0xc0000000)));
+  }
   static string ClassName(IntPtr window) {
     var name = new StringBuilder(128);
     GetClassName(window, name, name.Capacity);
@@ -151,14 +160,32 @@ public static class ConfirmUpdate {
 '@
 $p=Get-Process -Id ${pid}
 if($p.ProcessName -ne 'ClaudeBrowser'){throw 'Unexpected app'}
-foreach($key in ('${keys}' -split '(?<=})(?={)')){
-  [System.Windows.Forms.SendKeys]::SendWait($key)
-  Start-Sleep -Milliseconds 210
+[Console]::OutputEncoding=[Text.Encoding]::UTF8
+function Show-Menus {
+  $f=[System.Windows.Automation.AutomationElement]::RootElement
+  $c=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$p.Id)
+  $nodes=$f.FindAll([System.Windows.Automation.TreeScope]::Children,$c)
+  foreach($w in $nodes){
+    $v=$w.Current
+    $desc=$v.ClassName+' '+$v.Name
+    if($v.NativeWindowHandle -ne $p.MainWindowHandle.ToInt32()){
+      $children=$w.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+      $desc+=' '+(($children|ForEach-Object {$_.Current.Name}|Select-Object -First 20) -join '|')
+    }
+    [Console]::Error.WriteLine($desc.Substring(0,[Math]::Min(125,$desc.Length)))
+  }
+}
+Show-Menus
+foreach($key in @(${keys})){
+  [ConfirmUpdate]::Key($p.MainWindowHandle,$key)
+  Start-Sleep -Milliseconds 240
+  if($key -eq 39){Show-Menus}
 }
 for($i=0;$i -lt 100;$i++){
   if([ConfirmUpdate]::Confirm(@(${pid}))){'confirmed';exit 0}
   Start-Sleep -Milliseconds 100
 }
+Show-Menus
 'Confirmation not found';exit 0
 `);
  assert.equal(result,'confirmed',label+' '+result);console.log('native confirmation:',label);
@@ -166,7 +193,7 @@ for($i=0;$i -lt 100;$i++){
 async function launch(){
  const probe=net.createServer().listen(0,loopback);await once(probe,'listening');
  const port=probe.address().port;await new Promise(resolve=>probe.close(resolve));
- const child=spawn(image,['--remote-debugging-address='+loopback,'--remote-debugging-port='+port],{stdio:'ignore'});
+ const child=spawn(image,['--force-renderer-accessibility','--remote-debugging-address='+loopback,'--remote-debugging-port='+port],{stdio:'ignore'});
  return {child,shell:await shellClient(port,child)};
 }
 const allowed=new Set(['raw.githubusercontent.com','github.com','release-assets.githubusercontent.com']);
@@ -274,4 +301,4 @@ Add-Type -AssemblyName System.Windows.Forms
  assert.equal(json(checkFile).sequence,sequence);
  console.log(kind,from,'->',to,'PASS: automatic restart, second launch, A/B distinct persistent synthetic logins, settings, 4 tabs, order and selections');
 }
-run().then(()=>process.exit(0),e=>{console.error(e.message.slice(0,360),e.stack?.split('\n').find(line=>line.includes('live-upgrade')));process.exit(1)});
+run().then(()=>process.exit(0),e=>{console.error((e.stderr||e.message).slice(-600),e.stack?.split('\n').find(line=>line.includes('live-upgrade')));process.exit(1)});
