@@ -117,7 +117,7 @@ async function failFirstConnection(guest) {
     setTimeout(() => reject(Error('missing forced proxy error')), 8000).unref();
   });
   try {
-    await guest.executeJavaScript('void window.open(location.pathname + "/popup")', true);
+    await guest.executeJavaScript('void window.open(location.pathname + "/popup", "_blank", "width=420,height=520")', true);
     assert.equal(await failed, -130);
   } finally {
     await set(relay[1]);
@@ -151,7 +151,7 @@ function observeWorker() {
       const popups = windows.filter(w => w.getParentWindow());
       const guest = webContents.getAllWebContents().find(w => /^http:\/\/windows-p1\.test\/[AB]$/.test(w.getURL()));
       if (action === 'force-proxy-error') await failFirstConnection(guest);
-      if (action === 'open') await guest.executeJavaScript('void window.open(location.pathname + "/popup")', true);
+      if (action === 'open') await guest.executeJavaScript('void window.open(location.pathname + "/popup", "_blank", "width=420,height=520")', true);
       if (action === 'close') await popups[0].webContents.executeJavaScript('window.close()').catch(() => {});
       process.send({ probe, state: {
         page: page && { visible: page.isVisible(), hwnd: handle(page), bounds: page.getBounds() },
