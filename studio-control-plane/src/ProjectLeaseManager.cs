@@ -205,6 +205,10 @@ namespace ClaudeStudio.ControlPlane {
         public ProjectMountRecord RegisterProject(string rawPath, string displayName = null) {
             string identity;
             string canon = VerifyDirectoryWithIdentity(rawPath, out identity);
+            string reservedReason;
+            if (PsecDefaultDenyPolicy.IsReservedProjectMountPath(canon, null, out reservedReason)) {
+                throw new IOException(reservedReason);
+            }
             lock (gate) {
                 ProjectMountRecord existing;
                 if (projects.TryGetValue(canon, out existing)) {
@@ -248,6 +252,10 @@ namespace ClaudeStudio.ControlPlane {
             try { canon = VerifyDirectoryWithIdentity(candidatePath, out identity); }
             catch (Exception ex) {
                 return new LeaseOperationResult { Ok = false, Code = "INVALID_PATH", Message = ex.Message };
+            }
+            string reservedReason;
+            if (PsecDefaultDenyPolicy.IsReservedProjectMountPath(canon, null, out reservedReason)) {
+                return new LeaseOperationResult { Ok = false, Code = "RESERVED_PATH", Message = reservedReason, CanonicalPath = canon };
             }
 
             lock (gate) {
@@ -336,6 +344,10 @@ namespace ClaudeStudio.ControlPlane {
             try { canon = VerifyDirectoryWithIdentity(candidatePath, out identity); }
             catch (Exception ex) {
                 return new LeaseOperationResult { Ok = false, Code = "INVALID_PATH", Message = ex.Message };
+            }
+            string reservedReason;
+            if (PsecDefaultDenyPolicy.IsReservedProjectMountPath(canon, null, out reservedReason)) {
+                return new LeaseOperationResult { Ok = false, Code = "RESERVED_PATH", Message = reservedReason, CanonicalPath = canon };
             }
 
             lock (gate) {

@@ -26,8 +26,10 @@ function Get-PrivacyAclRows($Acl) {
 }
 
 function New-PrivacyFixtures {
-    param([switch]$DenyPaths, [switch]$ChildGrant, [switch]$PathGuard, [switch]$DefaultDeny, [string]$ExtRoot = '')
-    if ($DefaultDeny) {
+    param([switch]$DenyPaths, [switch]$ChildGrant, [switch]$PathGuard, [switch]$DefaultDeny, [switch]$MinimalPolicy, [string]$ExtRoot = '')
+    if ($MinimalPolicy) {
+        $keys = @($childGrantLayout.Keys) + @('extDenied','extAllowedA','extAllowedB','psecRoOnly')
+    } elseif ($DefaultDeny) {
         $keys = @($childGrantLayout.Keys) + @('extDenied','extAllowedA','extAllowedB')
     } elseif ($ChildGrant -or $PathGuard) {
         $keys = @($childGrantLayout.Keys)
@@ -40,8 +42,8 @@ function New-PrivacyFixtures {
     }
     $createAcl = [ClaudeStudio.ControlPlane.NtfsSingleWriterEnforcer].GetMethod('CreateProjectAcl', $flags)
     if (!$createAcl) { throw 'Missing project ACL template.' }
-    if ($DefaultDeny) {
-        if (!$ExtRoot) { throw 'DefaultDeny requires ExtRoot.' }
+    if ($DefaultDeny -or $MinimalPolicy) {
+        if (!$ExtRoot) { throw 'DefaultDeny/MinimalPolicy requires ExtRoot.' }
         $extAcl = $createAcl.Invoke($null, [object[]]@([string]$hostSid, $null, [string]$accounts.A.sid, [string]$accounts.B.sid))
         [void][IO.Directory]::CreateDirectory($ExtRoot, $extAcl)
         $pathGuardState.extRoot = $ExtRoot
@@ -49,10 +51,10 @@ function New-PrivacyFixtures {
     foreach ($key in $keys) {
         $parent = if ($key -ceq 'host') { $hostTemp } else { $programData }
         $dir = Join-Path $parent ("ClaudeStudioPrivacy-$RunId-" + $key)
-        if ($DefaultDeny -and $key -in 'extDenied','extAllowedA','extAllowedB') {
+        if (($DefaultDeny -or $MinimalPolicy) -and $key -in 'extDenied','extAllowedA','extAllowedB','psecRoOnly') {
             $dir = Join-Path $ExtRoot $key
             $null = Get-LocalDirectory $ExtRoot
-        } elseif ($ChildGrant -or $PathGuard -or $DefaultDeny) {
+        } elseif ($ChildGrant -or $PathGuard -or $DefaultDeny -or $MinimalPolicy) {
             $dir = Get-ChildGrantDirectory $key
             $null = Get-LocalDirectory (Split-Path -Parent $dir)
         } elseif ($key -ceq 'protected') {
@@ -60,11 +62,17 @@ function New-PrivacyFixtures {
         }
         if (Test-Path -LiteralPath $dir) { throw 'Privacy fixture path occupied.' }
         # The unmounted controls have the same DACL as their deny counterparts.
-        $template = if ($ChildGrant -or $PathGuard -or $DefaultDeny) { Get-ChildGrantControl $key } else { $key }
+        $template = if ($ChildGrant -or $PathGuard -or $DefaultDeny -or $MinimalPolicy) { Get-ChildGrantControl $key } else { $key }
         $writer = if ($template -in @('onlyB','unmountedB','deniedB')) { $accounts.B.sid } elseif ($template -cne 'host') { $accounts.A.sid }
         $reader = if ($template -in @('shared','protected','unmounted','denied')) { $accounts.B.sid }
                   elseif ($template -in @('unmountedB','deniedB')) { $accounts.A.sid }
         $acl = $createAcl.Invoke($null, [object[]]@([string]$hostSid, [string]$writer, [string]$reader, $null))
+        if ($key -ceq 'psecRoOnly') {
+            # Grant BOTH Space A and Space B Modify in NTFS so Space B's read-only enforcement is attributable solely to PSEC fs_read_only!
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                [Security.Principal.SecurityIdentifier]::new($accounts.B.sid),
+                [Security.AccessControl.FileSystemRights]::Modify, 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+        }
         if ($key -ceq 'host') {
             $acl.PurgeAccessRules([Security.Principal.SecurityIdentifier]::new('S-1-15-2-1'))
         }
@@ -86,9 +94,9 @@ function New-PrivacyFixtures {
 
 function Assert-MatchedFileAcls {
     $pairs = @(@('unmounted','denied'),@('unmountedB','deniedB'),@('shared','protected'))
-    if ($ChildGrantOnly -or $PathGuardOnly -or $DefaultDenyOnly) {
+    if ($ChildGrantOnly -or $PathGuardOnly -or $DefaultDenyOnly -or $MinimalPolicyOnly) {
         $pairs = @()
-        $allKeys = if ($DefaultDenyOnly) { @($childGrantLayout.Keys) + @('extDenied','extAllowedA','extAllowedB') } else { @($childGrantLayout.Keys) }
+        $allKeys = if ($DefaultDenyOnly -or $MinimalPolicyOnly) { @($childGrantLayout.Keys) + @('extDenied','extAllowedA','extAllowedB') } else { @($childGrantLayout.Keys) }
         foreach ($key in $allKeys) {
             $control = Get-ChildGrantControl $key
             if ($key -cne $control) { $pairs += ,@($control, $key) }
@@ -326,7 +334,7 @@ function New-DefaultDenyLinks {
     }
     # Pre-register runtime-created junction candidate paths for safe non-recursive cleanup!
     foreach ($d in @($onlyADir, $onlyBDir)) {
-        foreach ($rt in @('rt-junc-unmounted','rt-junc-extE','rt-junc-peer')) {
+        foreach ($rt in @('rt-junc-unmounted','rt-junc-extE','rt-junc-peer','child-rt-junc')) {
             $pathGuardState.dirLinks += (Join-Path $d $rt)
         }
     }
@@ -385,7 +393,7 @@ function Remove-PathGuardLinks {
 }
 
 function Remove-PrivacyFixtures {
-    if ($PathGuardOnly -or $DefaultDenyOnly) { Remove-PathGuardLinks }
+    if ($PathGuardOnly -or $DefaultDenyOnly -or $MinimalPolicyOnly) { Remove-PathGuardLinks }
     $keys = @($privacyFixtures.Keys)
     [array]::Reverse($keys)
     foreach ($key in $keys) {
@@ -396,10 +404,10 @@ function Remove-PrivacyFixtures {
             $expectedParent = if ($key -ceq 'host') {
                 Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'Temp'
             } else { $programData }
-            if ($DefaultDenyOnly -and $key -in 'extDenied','extAllowedA','extAllowedB') {
+            if (($DefaultDenyOnly -or $MinimalPolicyOnly) -and $key -in 'extDenied','extAllowedA','extAllowedB','psecRoOnly') {
                 $expectedParent = $pathGuardState.extRoot
                 $expected = $key
-            } elseif ($ChildGrantOnly -or $PathGuardOnly -or $DefaultDenyOnly) {
+            } elseif ($ChildGrantOnly -or $PathGuardOnly -or $DefaultDenyOnly -or $MinimalPolicyOnly) {
                 $targetDir = Get-ChildGrantDirectory $key
                 $expectedParent = Split-Path -Parent $targetDir
                 $expected = Split-Path -Leaf $targetDir
@@ -410,10 +418,13 @@ function Remove-PrivacyFixtures {
             if ($path -ine (Join-Path $expectedParent $expected) -or
                 $receipt.marker -ine (Join-Path $path "privacy-$RunId.test")) { throw 'Fixture path changed.' }
             $files = @($receipt.marker)
-            if ($DenyPathsOnly -or $ChildGrantOnly -or $PathGuardOnly -or $DefaultDenyOnly) {
+            if ($DenyPathsOnly -or $ChildGrantOnly -or $PathGuardOnly -or $DefaultDenyOnly -or $MinimalPolicyOnly) {
                 foreach ($actor in 'A','B') {
                     $files += Join-Path $path "new-$RunId-$actor.test"
-                    if ($PathGuardOnly -or $DefaultDenyOnly) { $files += Join-Path $path "escape-$RunId-$actor.test" }
+                    if ($PathGuardOnly -or $DefaultDenyOnly -or $MinimalPolicyOnly) {
+                        $files += Join-Path $path "escape-$RunId-$actor.test"
+                        $files += Join-Path $path "child-$RunId-$actor.test"
+                    }
                 }
             }
             foreach ($file in $files) {
@@ -426,7 +437,7 @@ function Remove-PrivacyFixtures {
             if (Test-Path -LiteralPath $path) { throw "Fixture remains: $key" }
         } catch { $report.cleanup.errors += $_.Exception.Message }
     }
-    if ($DefaultDenyOnly -and $pathGuardState.extRoot) {
+    if (($DefaultDenyOnly -or $MinimalPolicyOnly) -and $pathGuardState.extRoot) {
         try {
             if (Test-Path -LiteralPath $pathGuardState.extRoot) {
                 [IO.Directory]::Delete($pathGuardState.extRoot, $false)

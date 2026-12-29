@@ -52,6 +52,7 @@ try {
         (Join-Path $PSScriptRoot 'tests\RealOwnershipAndAclTests.cs'),
         (Join-Path $srcDir 'ControlPlaneModels.cs'),
         (Join-Path $srcDir 'ProjectLeaseManager.cs'),
+        (Join-Path $srcDir 'PsecDefaultDenyPolicy.cs'),
         (Join-Path $srcDir 'SpaceAccountProvisioner.cs'),
         (Join-Path $srcDir 'PersistentAccountPair.cs'),
         (Join-Path $srcDir 'NtfsSingleWriterEnforcer.cs'),

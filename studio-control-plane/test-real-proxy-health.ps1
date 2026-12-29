@@ -8,13 +8,14 @@ param(
     [switch]$ChildGrantOnly,
     [switch]$PathGuardOnly,
     [switch]$DefaultDenyOnly,
+    [switch]$MinimalPolicyOnly,
     [Parameter(DontShow)][ValidatePattern('^[a-f0-9]{32}$')][string]$RunId,
     [Parameter(DontShow)][ValidatePattern('^S-1-[0-9-]+$')][string]$InitiatingSid
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-if (@(@($UpstreamExitOnly,$PrivacyOnly,$DenyPathsOnly,$ChildGrantOnly,$PathGuardOnly,$DefaultDenyOnly) | Where-Object { $_.IsPresent }).Count -gt 1) {
+if (@(@($UpstreamExitOnly,$PrivacyOnly,$DenyPathsOnly,$ChildGrantOnly,$PathGuardOnly,$DefaultDenyOnly,$MinimalPolicyOnly) | Where-Object { $_.IsPresent }).Count -gt 1) {
     throw 'Select only one scenario.'
 }
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or ![Environment]::Is64BitProcess) {
@@ -54,6 +55,7 @@ if (!$isAdmin) {
     if ($ChildGrantOnly) { $elevatedArgs += ' -ChildGrantOnly' }
     if ($PathGuardOnly) { $elevatedArgs += ' -PathGuardOnly' }
     if ($DefaultDenyOnly) { $elevatedArgs += ' -DefaultDenyOnly' }
+    if ($MinimalPolicyOnly) { $elevatedArgs += ' -MinimalPolicyOnly' }
     $child = Start-Process -FilePath $psExe -ArgumentList $elevatedArgs -Verb RunAs -WindowStyle Hidden -PassThru
     try {
         $child.WaitForExit()
@@ -239,11 +241,11 @@ try {
     $integration = [Reflection.Assembly]::LoadFrom((Join-Path $BinDir 'RealProxyIntegration.dll'))
     $runMethod = $integration.GetType('RealProxyIntegration', $true).GetMethod('Run')
     if (!$runMethod -or $runMethod.GetParameters().Count -ne 6) { throw 'Rebuild the simulator test runner before running.' }
-    if ($DenyPathsOnly -or $ChildGrantOnly -or $PathGuardOnly -or $DefaultDenyOnly) {
-        $fileEntry = if ($DefaultDenyOnly) { 'RunDefaultDeny' } elseif ($PathGuardOnly) { 'RunPathGuard' } elseif ($ChildGrantOnly) { 'RunChildGrant' } else { 'RunDenyPaths' }
+    if ($DenyPathsOnly -or $ChildGrantOnly -or $PathGuardOnly -or $DefaultDenyOnly -or $MinimalPolicyOnly) {
+        $fileEntry = if ($MinimalPolicyOnly) { 'RunMinimalPolicy' } elseif ($DefaultDenyOnly) { 'RunDefaultDeny' } elseif ($PathGuardOnly) { 'RunPathGuard' } elseif ($ChildGrantOnly) { 'RunChildGrant' } else { 'RunDenyPaths' }
         if (!$integration.GetType('RealProxyIntegration', $true).GetMethod($fileEntry)) { throw 'Rebuild the file deny lab first.' }
         . (Join-Path $PSScriptRoot 'tests\PrivacyFixtures.ps1')
-        $report.scenario = if ($DefaultDenyOnly) { 'drive-root-default-deny' } elseif ($PathGuardOnly) { 'path-alias-reparse-guard' } elseif ($ChildGrantOnly) { 'denied-parent-child-grant' } else { 'explicit-file-deny-cold' }
+        $report.scenario = if ($MinimalPolicyOnly) { 'minimal-policy-multidrive-child' } elseif ($DefaultDenyOnly) { 'drive-root-default-deny' } elseif ($PathGuardOnly) { 'path-alias-reparse-guard' } elseif ($ChildGrantOnly) { 'denied-parent-child-grant' } else { 'explicit-file-deny-cold' }
     } elseif ($PrivacyOnly) {
         if (!$integration.GetType('RealProxyIntegration', $true).GetMethod('RunPrivacy')) { throw 'Rebuild the privacy lab first.' }
         . (Join-Path $PSScriptRoot 'tests\PrivacyFixtures.ps1')
@@ -396,17 +398,20 @@ public static class StudioProxyLabHostIo {
     if (Test-Path -LiteralPath (Join-Path ([IO.Path]::GetTempPath()) "ClaudeStudioTwinPreview-$PID")) {
         throw 'An existing preview directory uses this controller PID.'
     }
-    if ($DenyPathsOnly -or $ChildGrantOnly -or $PathGuardOnly -or $DefaultDenyOnly) {
-        $extRoot = if ($DefaultDenyOnly) { Join-Path (Split-Path -Parent $ReportDir) "ext-drive-$RunId" } else { '' }
-        New-PrivacyFixtures -DenyPaths:$DenyPathsOnly -ChildGrant:$ChildGrantOnly -PathGuard:$PathGuardOnly -DefaultDeny:$DefaultDenyOnly -ExtRoot:$extRoot
+    if ($DenyPathsOnly -or $ChildGrantOnly -or $PathGuardOnly -or $DefaultDenyOnly -or $MinimalPolicyOnly) {
+        $extRoot = if ($DefaultDenyOnly -or $MinimalPolicyOnly) { Join-Path (Split-Path -Parent $ReportDir) "ext-drive-$RunId" } else { '' }
+        New-PrivacyFixtures -DenyPaths:$DenyPathsOnly -ChildGrant:$ChildGrantOnly -PathGuard:$PathGuardOnly -DefaultDeny:$DefaultDenyOnly -MinimalPolicy:$MinimalPolicyOnly -ExtRoot:$extRoot
         if ($PathGuardOnly) { New-PathGuardLinks }
-        if ($DefaultDenyOnly) { New-DefaultDenyLinks }
+        if ($DefaultDenyOnly -or $MinimalPolicyOnly) { New-DefaultDenyLinks }
         $report.preflight.privacyAclReadbacks = $privacyFixtures.Count
         $report.preflight.matchedAclPairs = Assert-MatchedFileAcls
-        $pairCount = if ($DefaultDenyOnly) { 13 } elseif ($ChildGrantOnly -or $PathGuardOnly) { 10 } else { 3 }
+        $pairCount = if ($DefaultDenyOnly -or $MinimalPolicyOnly) { 13 } elseif ($ChildGrantOnly -or $PathGuardOnly) { 10 } else { 3 }
         if ($report.preflight.matchedAclPairs -ne $pairCount) { throw 'Missing ACL comparison before test.' }
         $backendEntered = $true
-        if ($DefaultDenyOnly) {
+        if ($MinimalPolicyOnly) {
+            $report.integrationPassed = [RealProxyIntegration]::RunMinimalPolicy($specs['A'], $specs['B'], $BinDir,
+                $manifestDir, $ReportDir, $RunId, $extRoot)
+        } elseif ($DefaultDenyOnly) {
             $report.integrationPassed = [RealProxyIntegration]::RunDefaultDeny($specs['A'], $specs['B'], $BinDir,
                 $manifestDir, $ReportDir, $RunId, $extRoot)
         } elseif ($PathGuardOnly) {

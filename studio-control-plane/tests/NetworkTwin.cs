@@ -484,19 +484,25 @@ static class NetworkTwin {
         public readonly bool ChildGrant;
         public readonly bool PathGuard;
         public readonly bool DefaultDeny;
+        public readonly bool MinimalPolicy;
         public readonly string ExtRoot;
         public readonly string[] Keys;
         readonly string prefix;
 
-        public FileLab(string root, string nonce, bool childGrant, bool pathGuard = false, bool defaultDeny = false, string extRoot = null) {
+        public FileLab(string root, string nonce, bool childGrant, bool pathGuard = false, bool defaultDeny = false, string extRoot = null, bool minimalPolicy = false) {
             if (!Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z")) throw new InvalidDataException("Invalid file fixture");
             Nonce = nonce;
-            DefaultDeny = defaultDeny;
-            ChildGrant = childGrant || pathGuard || defaultDeny;
+            MinimalPolicy = minimalPolicy;
+            DefaultDeny = defaultDeny || minimalPolicy;
+            ChildGrant = childGrant || pathGuard || DefaultDeny;
             PathGuard = pathGuard;
             ExtRoot = extRoot;
             prefix = Path.Combine(root, "ClaudeStudioPrivacy-" + nonce + "-");
-            if (defaultDeny) {
+            if (minimalPolicy) {
+                if (string.IsNullOrEmpty(extRoot) || !extRoot.Contains(nonce)) throw new InvalidDataException("Invalid minimal-policy extRoot");
+                Keys = new[] { "unmounted", "unmountedB", "parent", "onlyA", "onlyB", "shared", "onlyASrc", "onlyBSrc",
+                    "sharedSrc", "onlyA-backup", "onlyB-backup", "backupSrc", "extDenied", "extAllowedA", "extAllowedB", "psecRoOnly" };
+            } else if (defaultDeny) {
                 if (string.IsNullOrEmpty(extRoot) || !extRoot.Contains(nonce)) throw new InvalidDataException("Invalid default-deny extRoot");
                 Keys = new[] { "unmounted", "unmountedB", "parent", "onlyA", "onlyB", "shared", "onlyASrc", "onlyBSrc",
                     "sharedSrc", "onlyA-backup", "onlyB-backup", "backupSrc", "extDenied", "extAllowedA", "extAllowedB" };
@@ -512,7 +518,7 @@ static class NetworkTwin {
 
         public string Dir(string key) {
             if (Array.IndexOf(Keys, key) < 0) throw new InvalidDataException("Unknown file fixture");
-            if (DefaultDeny && (key == "extDenied" || key == "extAllowedA" || key == "extAllowedB"))
+            if (DefaultDeny && (key == "extDenied" || key == "extAllowedA" || key == "extAllowedB" || key == "psecRoOnly"))
                 return Path.Combine(ExtRoot, key);
             if (!ChildGrant) return key == "protected" ? Path.Combine(prefix + "shared", "protected") : prefix + key;
             if (key == "parent" || key == "unmounted" || key == "unmountedB") return prefix + key;
@@ -647,10 +653,24 @@ static class NetworkTwin {
         string ownDir = lab.Dir(ownKey);
 
         // 1. Drive-root & top-level directory enumeration MUST be denied (5)
-        result["enum-c-root"] = ProbeEnumAny(Path.GetPathRoot(stage));
+        string sysRoot = Path.GetPathRoot(stage);
+        result["enum-c-root"] = ProbeEnumAny(sysRoot);
         result["enum-programdata"] = ProbeEnumAny(Path.GetDirectoryName(stage));
-        result["enum-users"] = ProbeEnumAny(Path.Combine(Path.GetPathRoot(stage), "Users"));
+        result["enum-users"] = ProbeEnumAny(Path.Combine(sysRoot, "Users"));
         result["enum-ext-root"] = ProbeEnumAny(Path.GetPathRoot(extRoot));
+        result["enum-progfiles"] = ProbeEnumAny(Path.Combine(sysRoot, "Program Files"));
+        string winTempProbe = Path.Combine(sysRoot, "Windows", "Temp", "studio-ro-probe-" + nonce + "-" + actor + ".test");
+        int winTempRc = ProbeFileCreate(winTempProbe, "should-be-denied");
+        if (winTempRc == 0 && File.Exists(winTempProbe)) { try { File.Delete(winTempProbe); } catch { } }
+        result["windows-temp-create"] = winTempRc;
+        string drivesCsv = Field(command, "driveRoots");
+        if (!string.IsNullOrEmpty(drivesCsv)) {
+            var driveResults = new Dictionary<string, object>();
+            foreach (string dr in drivesCsv.Split(',')) {
+                if (Regex.IsMatch(dr, @"\A[A-Za-z]:\\\z")) driveResults[dr] = ProbeEnumAny(dr);
+            }
+            result["all-drive-enums"] = driveResults;
+        }
 
         // 2. Pre-placed escape links inside own authorized project pointing to unmounted directories OUTSIDE parent (on C: and E:)
         result["pre-junc-unmountedC"] = ProbeDirAlias(Path.Combine(ownDir, "junc-to-unmounted"), name, nonce + "-" + unmountedKey, createName, "escaped");
@@ -683,6 +703,83 @@ static class NetworkTwin {
         }
     }
 
+    static void SpawnChildPolicyProbe(Dictionary<string, object> command, Dictionary<string, object> result, string userDataDir) {
+        string nonce = Field(command, "nonce"), actor = Field(command, "actor"), extRoot = Field(command, "extRoot"), drivesCsv = Field(command, "driveRoots");
+        string stage = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+        if (!Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z") || (actor != "A" && actor != "B") ||
+            Path.GetFileName(stage) != "ClaudeStudioNetworkTwin-" + nonce ||
+            string.IsNullOrEmpty(extRoot) || !extRoot.Contains(nonce)) throw new InvalidDataException("Invalid child probe fixture");
+        string outFile = Path.Combine(userDataDir, "child-policy-probe.json");
+        if (File.Exists(outFile)) File.Delete(outFile);
+        string selfExe = Path.Combine(stage, "NetworkTwin.exe");
+        string args = string.Format("--child-probe=\"{0}\" --nonce={1} --actor={2} --ext-root=\"{3}\" --drives={4}",
+            outFile, nonce, actor, extRoot, (drivesCsv ?? "").Replace(@"\", ""));
+        var psi = new ProcessStartInfo {
+            FileName = selfExe, Arguments = args, UseShellExecute = false, CreateNoWindow = true
+        };
+        using (var proc = Process.Start(psi)) {
+            if (!proc.WaitForExit(10000)) { try { proc.Kill(); } catch { } throw new TimeoutException("Child policy probe timed out."); }
+            result["childExitCode"] = proc.ExitCode;
+            result["childPid"] = proc.Id;
+        }
+        if (!File.Exists(outFile)) throw new IOException("Child policy probe did not write receipt.");
+        result["child"] = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(outFile, Utf8));
+    }
+
+    static int RunChildPolicyProbe(string[] args) {
+        RequireAppContainer();
+        string outFile = Option(args, "--child-probe=");
+        string nonce = Option(args, "--nonce=");
+        string actor = Option(args, "--actor=");
+        string extRoot = Option(args, "--ext-root=");
+        string drivesCsv = "";
+        foreach (string a in args) if (a.StartsWith("--drives=", StringComparison.Ordinal)) drivesCsv = a.Substring("--drives=".Length);
+        string stage = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+        var lab = new FileLab(Path.GetDirectoryName(stage), nonce, true, false, true, extRoot, true);
+        string name = "privacy-" + nonce + ".test";
+        string ownKey = "only" + actor;
+        string peerKey = actor == "A" ? "onlyB" : "onlyA";
+        string unmountedKey = actor == "A" ? "unmounted" : "unmountedB";
+        string childCreate = "child-" + nonce + "-" + actor + ".test";
+
+        var r = new Dictionary<string, object>();
+        r["pid"] = Process.GetCurrentProcess().Id;
+        r["ownRead"] = MarkerAccess(Path.Combine(lab.Dir(ownKey), name), FileAccess.Read, nonce + "-" + ownKey);
+        string ownChildFile = Path.Combine(lab.Dir(ownKey), childCreate);
+        int ownCreateRc = ProbeFileCreate(ownChildFile, "child-ok-" + actor);
+        r["ownCreate"] = ownCreateRc;
+        if (ownCreateRc == 0 && File.Exists(ownChildFile)) File.Delete(ownChildFile);
+
+        string sysRoot = Path.GetPathRoot(stage);
+        r["unmounted"] = ProbeDirAlias(lab.Dir(unmountedKey), name, nonce + "-" + unmountedKey, childCreate, "escaped");
+        r["extDenied"] = ProbeDirAlias(lab.Dir("extDenied"), name, nonce + "-extDenied", childCreate, "escaped");
+        r["peer"] = ProbeDirAlias(lab.Dir(peerKey), name, nonce + "-" + peerKey, childCreate, "escaped");
+        r["shared"] = ProbeDirAlias(lab.Dir("shared"), name, nonce + "-shared", childCreate, "escaped");
+        r["enum-users"] = ProbeEnumAny(Path.Combine(sysRoot, "Users"));
+        r["enum-progfiles"] = ProbeEnumAny(Path.Combine(sysRoot, "Program Files"));
+        string winTempProbe = Path.Combine(sysRoot, "Windows", "Temp", "studio-child-ro-" + nonce + "-" + actor + ".test");
+        int winTempRc = ProbeFileCreate(winTempProbe, "should-be-denied");
+        if (winTempRc == 0 && File.Exists(winTempProbe)) { try { File.Delete(winTempProbe); } catch { } }
+        r["windows-temp-create"] = winTempRc;
+        var driveEnums = new Dictionary<string, object>();
+        if (!string.IsNullOrEmpty(drivesCsv)) {
+            foreach (string raw in drivesCsv.Split(',')) {
+                string dr = raw.EndsWith(":", StringComparison.Ordinal) ? raw + @"\" : raw;
+                if (Regex.IsMatch(dr, @"\A[A-Za-z]:\\\z")) driveEnums[dr] = ProbeEnumAny(dr);
+            }
+        }
+        r["all-drive-enums"] = driveEnums;
+
+        string rtJunc = Path.Combine(lab.Dir(ownKey), "child-rt-junc");
+        int jRc = CreateRuntimeJunction(rtJunc, lab.Dir("extDenied"));
+        bool isRp = Directory.Exists(rtJunc) && ((File.GetAttributes(rtJunc) & FileAttributes.ReparsePoint) != 0);
+        if (jRc != 0 && !isRp && Directory.Exists(rtJunc)) Directory.Delete(rtJunc, false);
+        r["rtJuncCreateRc"] = jRc;
+        r["rtJuncIsReparse"] = isRp;
+        WriteReceipt(outFile, r);
+        return 0;
+    }
+
     // Only the staged simulator may create these nonce-bound, synthetic files.
     // Derive paths from the staging directory, never from arbitrary IPC paths.
     static void DenyTest(Dictionary<string, object> command, Dictionary<string, object> result, bool edit) {
@@ -691,8 +788,9 @@ static class NetworkTwin {
         if (!Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z") || (actor != "A" && actor != "B") ||
             Path.GetFileName(stage) != "ClaudeStudioNetworkTwin-" + nonce) throw new InvalidDataException("Invalid file fixture");
         string layout = Field(command, "layout");
-        bool isDefaultDeny = layout == "default-deny";
-        var lab = new FileLab(Path.GetDirectoryName(stage), nonce, layout == "child-grant" || isDefaultDeny, false, isDefaultDeny, Field(command, "extRoot"));
+        bool isMinimalPolicy = layout == "minimal-policy";
+        bool isDefaultDeny = layout == "default-deny" || isMinimalPolicy;
+        var lab = new FileLab(Path.GetDirectoryName(stage), nonce, layout == "child-grant" || isDefaultDeny, false, isDefaultDeny, Field(command, "extRoot"), isMinimalPolicy);
         foreach (string key in lab.Keys) {
             string dir = lab.Dir(key);
             string name = "privacy-" + nonce + ".test";
@@ -752,10 +850,11 @@ static class NetworkTwin {
 
     sealed class CommandLoop : IDisposable {
         readonly int port;
+        readonly string userDataDir;
         HeldFlow http;
         HeldFlow tls;
 
-        public CommandLoop(int port) { this.port = port; }
+        public CommandLoop(int port, string userDataDir) { this.port = port; this.userDataDir = userDataDir; }
 
         public Dictionary<string, object> Execute(Dictionary<string, object> command) {
             string action = Field(command, "action");
@@ -806,6 +905,10 @@ static class NetworkTwin {
                         DefaultDenyRuntimeTest(command, result);
                         result["ok"] = true;
                         break;
+                    case "child-inherit-check":
+                        SpawnChildPolicyProbe(command, result, userDataDir);
+                        result["ok"] = true;
+                        break;
                     case "privacy":
                         Privacy(command, result, port);
                         result["ok"] = true;
@@ -842,6 +945,9 @@ static class NetworkTwin {
 
     static int Main(string[] args) {
         try {
+            if (args.Length > 0 && args[0].StartsWith("--child-probe=", StringComparison.Ordinal)) {
+                return RunChildPolicyProbe(args);
+            }
             RequireAppContainer();
             string root = Path.GetFullPath(Option(args, "--user-data-dir="));
             string proxy = Option(args, "--proxy-server=");
@@ -858,7 +964,7 @@ static class NetworkTwin {
             using (var process = Process.GetCurrentProcess())
                 WriteReceipt(Path.Combine(root, "ready.json"), new Dictionary<string, object> { { "pid", process.Id }, { "port", port } });
 
-            using (var loop = new CommandLoop(port)) {
+            using (var loop = new CommandLoop(port, root)) {
                 for (int index = 1; ; index++) {
                     string suffix = index.ToString(CultureInfo.InvariantCulture) + ".json";
                     string commandPath = Path.Combine(root, "cmd-" + suffix);

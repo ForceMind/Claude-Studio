@@ -484,6 +484,11 @@ namespace ClaudeStudio.ControlPlane {
                 var b = slots[SpaceId.B].Spec;
                 string currentId;
                 string root = ProjectLeaseManager.VerifyDirectoryWithIdentity(proposal.CanonicalPath, out currentId);
+                string reservedReason;
+                if (PsecDefaultDenyPolicy.IsReservedProjectMountPath(root,
+                    new[] { a.UserHomeDir, a.WorkRootDir, b.UserHomeDir, b.WorkRootDir }, out reservedReason)) {
+                    throw new IOException(reservedReason);
+                }
                 if (!string.Equals(root, proposal.CanonicalPath, StringComparison.OrdinalIgnoreCase) ||
                     (!string.IsNullOrEmpty(proposal.VerifiedDirectoryId) &&
                      !string.Equals(currentId, proposal.VerifiedDirectoryId, StringComparison.Ordinal))) {

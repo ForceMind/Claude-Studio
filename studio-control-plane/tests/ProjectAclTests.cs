@@ -293,6 +293,42 @@ class ProjectAclTests {
 
             Console.WriteLine(string.Format("PASS path-guard-regression rejected={0} short83={1} customReparse=True symlinksTested={2} identitySwap=True handoffGuards=True substTested={3}",
                 rejectedPaths.Count, testedShort83, hasDirSymlink && hasFileSymlink, substVerified));
+
+            // 8. Reserved system/broad-root mount rejection & PsecDefaultDenyPolicy invariants
+            string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            string sys32 = Environment.SystemDirectory;
+            string progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string progData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string usersRoot = Path.GetDirectoryName(userProfile.TrimEnd('\\'));
+            foreach (string reserved in new[] { winDir, sys32, progFiles, progData, usersRoot, userProfile }) {
+                if (string.IsNullOrEmpty(reserved) || !Directory.Exists(reserved)) continue;
+                var rr = leases.RequestMount(SpaceId.A, reserved, ProjectAccessMode.ReadWrite);
+                Check(!rr.Ok && rr.Code == "RESERVED_PATH", "expected RESERVED_PATH for " + reserved + " got " + rr.Code);
+                bool regThrew = false;
+                try { leases.RegisterProject(reserved); } catch (IOException) { regThrew = true; }
+                Check(regThrew, "RegisterProject did not reject reserved root " + reserved);
+            }
+            string[] detectedDrives = PsecDefaultDenyPolicy.EnumerateLocalDriveRoots();
+            Check(detectedDrives.Length >= 1 && detectedDrives.Contains(Path.GetPathRoot(winDir).ToUpperInvariant()),
+                "EnumerateLocalDriveRoots missed system drive");
+            var plan = PsecDefaultDenyPolicy.BuildDriveRootDefaultDenyPlan(
+                detectedDrives, winDir, new[] { onlyA }, new[] { onlyB }, new[] { shared }, new string[0], new[] { secret });
+            Check(plan.EnumerateDirs.Length == 0 &&
+                plan.DenyDirs.Length == detectedDrives.Length &&
+                plan.ReadOnlyDirs.Contains(winDir, StringComparer.OrdinalIgnoreCase) &&
+                !plan.ReadWriteDirs.Contains(winDir, StringComparer.OrdinalIgnoreCase),
+                "PsecDefaultDenyPolicy plan invariants violated");
+            // Policy builder MUST reject: Windows in RW, overlapping RW/RO project, and project overlapping peer/protected root.
+            Fails(() => PsecDefaultDenyPolicy.BuildDriveRootDefaultDenyPlan(
+                detectedDrives, winDir, new[] { winDir }, new string[0], new string[0], new string[0], null));
+            Fails(() => PsecDefaultDenyPolicy.BuildDriveRootDefaultDenyPlan(
+                detectedDrives, winDir, new[] { onlyA }, new string[0], new[] { shared }, new[] { shared }, null));
+            Fails(() => PsecDefaultDenyPolicy.BuildDriveRootDefaultDenyPlan(
+                detectedDrives, winDir, new[] { onlyA }, new string[0], new[] { secret }, new string[0], new[] { secret }));
+            Fails(() => PsecDefaultDenyPolicy.BuildDriveRootDefaultDenyPlan(
+                detectedDrives, winDir, new[] { onlyA }, new string[0], new[] { winDir }, new string[0], null));
+            Console.WriteLine("PASS default-deny-policy drives=" + string.Join(",", detectedDrives));
         } finally {
             // Safe cleanup: remove reparse points & hardlinks FIRST without following into targets!
             if (customRpSet) ClearCustomReparsePoint(customRp);

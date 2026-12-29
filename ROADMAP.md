@@ -1,5 +1,26 @@
 # Windows 同桌面双空间路线图
 
+## 2026.12.29 · 全盘自动发现默认拒绝、子进程继承、OAuth 回调与只读层级归因实测
+
+**通过并已回滚。** 从 `ceff1cc` 接续，坚持**无虚拟机、无 Sandboxie、零修改官方客户端、零宿主磁盘 ACL 改动**底线，新增纯策略构建器 [PsecDefaultDenyPolicy](studio-control-plane/src/PsecDefaultDenyPolicy.cs) 与系统保留路径拦截，完成官方 `claude.exe` 只读静态 PE 导入核查，并在本机 Windows x64（`10.0.26300.0`）真实 PSEC 下通过 `-MinimalPolicyOnly` 的 **327/327** 联调断言。普通构建仍未默认启用盘符级 `fs_deny`，未启动真实客户端，未触碰保留端口 `10810`。
+
+- **策略构建与保留路径拦截。** [PsecDefaultDenyPolicy.cs](studio-control-plane/src/PsecDefaultDenyPolicy.cs) 按 `DriveInfo.GetDrives()` 自动发现全部本地固定/可移动/RAM 盘符（本机检出 `C:\, D:\, E:\, F:\`），生成 `fs_enumerate = []`、仅 `C:\Windows` 进 `fs_read_only`（严禁进 `fs_read_write`）、同空间读写/只读项目不得重叠的最小策略；同步接入 [ProjectLeaseManager.cs](studio-control-plane/src/ProjectLeaseManager.cs) 与 [RealDesktopPsecBackend.cs](studio-control-plane/src/RealDesktopPsecBackend.cs)，拒绝将 `C:\Windows`（及下层）、`Program Files` / `Program Files (x86)`（及下层）、`C:\ProgramData` 根、`C:\Users` 根、宿主 `%USERPROFILE%` / `AppData` / `Temp` 根及双空间资料/工作目录挂载为项目（返回 `RESERVED_PATH`），防止通过广域子目录挂载击穿盘符根 `fs_deny`。
+- **官方客户端静态只读依赖核查（未启动官方程序）。** 只读运行 `dumpbin /imports` 检查本机已安装官方 `claude.exe` 的 57 项静态导入表：1 项位于应用目录内（`ffmpeg.dll`），56 项位于 `C:\Windows\System32` 或 Windows API Set，**0 项**指向 `C:\Windows` 与暂存 `app\` 之外的外部 DLL。动态加载（COM / GPU 驱动 / 字体 / 运行时缓存）仍须按另行批准的真实客户端场景实测确认。
+- **非提权回归。** [test-project-acl.ps1](studio-control-plane/test-project-acl.ps1) 全通过，新增 6 处保留系统/用户根目录 `RESERVED_PATH` 断言、4 盘符自动发现断言与 4 项 `BuildDriveRootDefaultDenyPlan` 冲突拒绝断言；独立输出目录 `--self-test` 12/12 通过；普通构建确认不含 `SetLabDriveRootDefaultDeny` 测试入口。
+- **真实 PSEC 多盘默认拒绝与子进程继承实测（`-MinimalPolicyOnly`）。** 两容器 `psec-*.bin` 写入自动发现的全部 4 个本地盘符 `fs_deny = ["C:\\", "D:\\", "E:\\", "F:\\"]`、`fs_enumerate = []`、`fs_read_only` 仅含 `C:\Windows`、应用只读暂存、`sealed` 与 B 的只读项目，闭网静态 WFP 阻断全程生效，13 组对照 DACL 前后一致。
+
+| 验证维度 | 实测结果（Windows x64 `10.0.26300.0`，327/327 通过） |
+|---|---|
+| 4 盘符默认拒绝与系统目录写保护 | 主进程与子进程在 A、B 两容器枚举 `C:\`、`D:\`、`E:\`、`F:\`、`C:\Users`、`C:\ProgramData`、`C:\Program Files` 全部返回 5；向普通标准用户默认可写的 `C:\Windows\Temp` 新建测试文件在主进程与子进程中均返回 5 |
+| 子进程真实继承（`NetworkTwin` 派生独立子进程） | 两空间各自派生独立子进程（退出码 0），正常读写本空间授权项目，同时完整继承 4 盘符 `fs_deny`（`unmounted`、`extDenied`、对方项目、4 盘符、`C:\Users`、`C:\Program Files`、`C:\Windows\Temp` 及运行期 `FSCTL_SET_REPARSE_POINT` 均返回 5） |
+| 容器内 `Layer-2` OAuth 回调投递 | 在 4 盘符 `fs_deny` + 空 `fs_enumerate` 下，A、B 合成 `claude://` 回调均投递成功、生成回执、交接文件清零、审计日志零明文泄漏 |
+| **关键架构发现：只读层级独立归因（`psecRoOnly`）** | 新增对照目录 `psecRoOnly`：NTFS 刻意给 B 授予 `Modify` + `ALL_APPLICATION_PACKAGES=Modify`，而 PSEC 仅将 `psecRoOnly` 列入 B 的 `fs_read_only`。实测 B 返回 `list=0, read=0, write=0, create=0`；同轮 `shared`（NTFS 给 B `ReadAndExecute` + PSEC `fs_read_only`）在主进程与子进程均返回 `list=0, read=0, write=5, create=5`。**证实：PSEC `fs_read_only` 解除父级 `fs_deny` 后，不会压过已授予写权的 NTFS ACL；共享项目只读必须同时保留 `NtfsSingleWriterEnforcer` / `ProjectAclRecovery` 的 NTFS 单写者约束，两层互补且不可省略** |
+
+- **回滚与宿主复测。** 实测前、运行中、回滚后宿主同一条既有回环 TCP（`127.0.0.1:58446`）、新建回环 TCP 与绕缓存 `example.com.` DNS（返回 0）全通过；安全链接清理确认 `targetsIntactAfterLinkRemoval=true`。独立退出后回读：`tempUsers=0`、`tempProfiles=0`、`tempProgData=0`、`tempWinTemp=0`、`tempExt=0`、`testProcs=0`、容器 WFP 残余为 0、`HKLM\SOFTWARE\ClaudeStudioSandbox\ProjectAcl` 键不存在、桌面与窗口站 ACL 未变、BFE/Dnscache 正常、Sandboxie 仍为 `Stopped/Disabled` 且零进程。
+- **仍未覆盖与已明确边界。** （1）当前无虚拟机架构不模拟物理硬件（CPU/GPU/主板/TPM/MachineGuid/物理网卡/原生系统时区），仅做 OS 级最小权限与最小可见面隔离；（2）未在实机测试运行期新插入未预先登记盘符（如热插拔 U 盘）或未挂载盘符写入 `fs_deny` 的内核行为；（3）真实官方 Electron 客户端（Claude Desktop）与 Claude Code CLI 在 4 盘符 `fs_deny` + `C:\Windows` 白名单下的动态依赖（GPU/字体/COM/证书）待用户另行批准具体场景后实测。
+- **本机证据。** 原始报告仅留在本工作树 `.prototype/minimal-policy-1798543459345/reports/`。测试构建控制台 SHA-256 前缀 `79AA0C69CFBD`，模拟器 `E09B07E3C0F4`，联调程序集 `14753EDBF154`。联调报告 SHA-256 为 `76FAF09557E6046D7846AC699F09CAA459C394C7981F1B986178CD3F21573BD7`，宿主报告为 `8652B5CF32F89F6E3B670D7515B145FA8D19EC77747F0284DE138F7C38C73693`。
+- **接手。** 无虚拟机路线下「全本地盘符默认拒绝 + 最小只读白名单 + 保留路径拦截 + NTFS 单写者互补只读 + 子进程/回调继承」已具备产品化策略基座（默认未启用）。下一步待用户确认：（1）是否批准用一次性合成场景实测官方客户端在 4 盘符 `fs_deny` 下的动态最小白名单依赖；或（2）是否先在控制平面增加默认拒绝策略开关并保持默认关闭。
+
 ## 2026.12.29 · PSEC 盘符根默认拒绝、运行期自建 Junction、内核对象身份绑定与 SUBST 实测
 
 **通过并已回滚。** 从 `05cc8ad` 接续，针对上轮遗留的“父目录 `fs_deny` 之外仍可按既有 Windows ACL 访问”“运行期在授权项目内自建 Junction”“授权与挂载间的目录调包窗口”“只读交接摘要 `.git` 重解析点”与“`SUBST` 虚拟盘符未实测”五项缺口，完成代码加固与真实 PSEC 闭网实验（`-DefaultDenyOnly`）。本机 Windows x64（`10.0.26300.0`）实测 **258/258** 断言全部通过，**零宿主磁盘 ACL 改动**。普通构建未启用盘符默认拒绝策略，未启动真实客户端，未触碰保留端口 `10810`。

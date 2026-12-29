@@ -28,6 +28,7 @@ try {
         (Join-Path $PSScriptRoot 'tests\ProxyHealthTests.cs'),
         (Join-Path $srcDir 'ControlPlaneModels.cs'),
         (Join-Path $srcDir 'ProjectLeaseManager.cs'),
+        (Join-Path $srcDir 'PsecDefaultDenyPolicy.cs'),
         (Join-Path $srcDir 'HandoffGenerator.cs'),
         (Join-Path $srcDir 'OAuthCallbackRouter.cs'),
         (Join-Path $srcDir 'StudioConfig.cs'),
