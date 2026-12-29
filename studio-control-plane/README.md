@@ -81,6 +81,11 @@ $bin = Join-Path $run 'bin'
 .\build-real-proxy-health.ps1 -OutDir $bin
 .\test-real-proxy-health.ps1 -BinDir $bin -ReportDir $reports
 # 如仅获准补测上游停止监听，在上一条命令末尾追加 -UpstreamExitOnly。
+# 如获准做真实 PSEC 隐私复测，改为追加 -PrivacyOnly。两项开关互斥。
+# 隐私复测另创建五个一次性测试目录，使用临时 DNS Client ETW 跟踪，
+# 检查 A/B 资料、宿主标记、项目、回环与两种 DNS 调用。只用合成数据。
+# 退出码非零时分开核对联调报告中的失败断言与宿主报告中的回滚、DNS 证据。
+# 现有结果和未挂载目录、UDP 发送返回值的限制见 ROADMAP.md 顶部。
 
 # 运行方式 1 长期账户归属与临时 NTFS 权限恢复实机验收（需 UAC，结束自动全量清理）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-real-ownership-and-acl.ps1

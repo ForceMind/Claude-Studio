@@ -9,7 +9,8 @@ $tests = Join-Path $PSScriptRoot 'tests'
 $refs = @('/reference:System.Web.Extensions.dll', '/reference:System.Security.dll')
 & $csc /nologo /platform:x64 /target:winexe /optimize+ @refs "/out:$OutDir\NetworkTwin.exe" (Join-Path $tests 'NetworkTwin.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Network simulator compilation failed.' }
-& $csc /nologo /platform:x64 /target:library /optimize+ @refs "/reference:$OutDir\ClaudeStudioControlPlane.exe" "/out:$OutDir\RealProxyIntegration.dll" (Join-Path $tests 'ProxyHealthTests.cs') (Join-Path $tests 'RealProxyIntegration.cs')
+# Share the same two DNS API implementations with the host positive control.
+& $csc /nologo /platform:x64 /target:library /optimize+ @refs "/reference:$OutDir\ClaudeStudioControlPlane.exe" "/out:$OutDir\RealProxyIntegration.dll" (Join-Path $tests 'ProxyHealthTests.cs') (Join-Path $tests 'RealProxyIntegration.cs') (Join-Path $tests 'NetworkTwin.cs') (Join-Path $tests 'RealPrivacy.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Integration runner compilation failed.' }
 foreach ($file in 'StudioLayer1Psec.exe','StudioLayer2DesktopHost.exe','StudioProxyOwner.exe','NetworkTwin.exe','RealProxyIntegration.dll','ClaudeStudioControlPlane.exe') {
     Get-FileHash -LiteralPath (Join-Path $OutDir $file) -Algorithm SHA256 | Select-Object Hash,@{n='Name';e={$file}}

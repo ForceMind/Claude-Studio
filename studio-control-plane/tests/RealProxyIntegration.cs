@@ -17,7 +17,7 @@ using ControlledUpstreamProxy = ProxyHealthTests.ControlledUpstreamProxy;
 using HostContinuityMonitor = ProxyHealthTests.HostContinuityMonitor;
 using Fields = System.Collections.Generic.Dictionary<string, object>;
 
-public static class RealProxyIntegration {
+public static partial class RealProxyIntegration {
     const string HttpHost = "studio-http-synth.test";
     const string TlsHost = "studio-tls-synth.test";
     const int ProbeTimeoutMs = 850;
@@ -33,6 +33,11 @@ public static class RealProxyIntegration {
 
     public static bool Run(RealDesktopSpaceSpec specA, RealDesktopSpaceSpec specB,
         string binDir, string manifestDir, string reportDir, bool upstreamExitOnly = false) {
+        return RunCore(specA, specB, binDir, manifestDir, reportDir, upstreamExitOnly, null);
+    }
+
+    static bool RunCore(RealDesktopSpaceSpec specA, RealDesktopSpaceSpec specB,
+        string binDir, string manifestDir, string reportDir, bool upstreamExitOnly, PrivacyLab privacy) {
         if (!Directory.Exists(reportDir)) throw new DirectoryNotFoundException("Missing lab report directory.");
         string reportPath = Path.Combine(reportDir, "real-proxy-integration.json");
         string localFailurePath = Path.Combine(reportDir, "real-proxy-integration.failure.local.json");
@@ -41,7 +46,7 @@ public static class RealProxyIntegration {
 
         string[] faults = upstreamExitOnly ? new[] { "upstream-exit" } :
             new[] { "refuse", "silent", "fake-connect-200", "wrong-cert", "upstream-exit" };
-        var matrix = new Matrix(manifestDir);
+        var matrix = new Matrix(manifestDir, privacy);
         var report = new Fields {
             { "utcStarted", DateTime.UtcNow.ToString("o") },
             { "selectedFaults", faults },
@@ -53,6 +58,7 @@ public static class RealProxyIntegration {
             { "checks", matrix.Checks },
             { "stages", matrix.Stages }
         };
+        if (privacy != null) report["dnsBoundary"] = "Match per-phase results with the separate host ETW report.";
         Exception failure = null;
         try {
             matrix.Require("distinct-synthetic-spaces", ValidSpecs(specA, specB));
@@ -119,7 +125,7 @@ public static class RealProxyIntegration {
         }
     }
 
-    sealed class Matrix {
+    sealed partial class Matrix {
         readonly string manifestDir;
         readonly string runTag = Guid.NewGuid().ToString("N").Substring(0, 12);
         readonly Dictionary<SpaceId, Twin> twins = new Dictionary<SpaceId, Twin>();
@@ -137,7 +143,11 @@ public static class RealProxyIntegration {
         public string Stage = "preflight";
         public string FailedCheck;
 
-        public Matrix(string manifestDir) { this.manifestDir = manifestDir; }
+        readonly PrivacyLab privacy;
+        public Matrix(string manifestDir, PrivacyLab privacy) {
+            this.manifestDir = manifestDir;
+            this.privacy = privacy;
+        }
 
         public void Require(string check, bool ok, string detail = null) {
             Checks.Add(check, ok);
@@ -178,6 +188,7 @@ public static class RealProxyIntegration {
                 Recover(Stage, healthy, http.HitCount, tls.HitCount);
                 CheckDirect("healthy", healthy);
                 Require("host-healthy", host.CheckStage("healthy"));
+                if (privacy != null) CheckPrivacy();
 
                 foreach (var fault in faults)
                     FaultAndRecover(upstream, fault);
@@ -290,6 +301,7 @@ public static class RealProxyIntegration {
             upstream.Mode = "serve";
             if (fault == "upstream-exit") upstream.StartListening(upstream.Port);
             Recover(name + "-restored", stage, h0, t0);
+            if (privacy != null) CheckDirect("recovered", stage);
             Require("host-" + name + "-restored", host.CheckStage(name + "-restored"));
             var released = SendBoth("close", name, null);
             Require(name + "-close-old-stream-handles", Spaces.All(id => Flag(released[id], "ok")));
@@ -354,6 +366,10 @@ public static class RealProxyIntegration {
 
         void CheckDirect(string name, Fields stage) {
             Stage = name + "-direct-and-dns";
+            if (privacy != null) {
+                CheckTracedDirect(name == "fault-upstream-exit" ? "outage" : name, stage);
+                return;
+            }
             var direct = SendBoth("direct", name + "-direct", id => new Fields {
                 { "directPort", http.Port },
                 { "peerPort", engine.GetSnapshot(id == SpaceId.A ? SpaceId.B : SpaceId.A).ProxyPort }

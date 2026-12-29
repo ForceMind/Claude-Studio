@@ -3,12 +3,14 @@ param(
     [Parameter(Mandatory)][string]$BinDir,
     [Parameter(Mandatory)][string]$ReportDir,
     [switch]$UpstreamExitOnly,
+    [switch]$PrivacyOnly,
     [Parameter(DontShow)][ValidatePattern('^[a-f0-9]{32}$')][string]$RunId,
     [Parameter(DontShow)][ValidatePattern('^S-1-[0-9-]+$')][string]$InitiatingSid
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+if ($UpstreamExitOnly -and $PrivacyOnly) { throw 'Select only one scenario.' }
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or ![Environment]::Is64BitProcess) {
     throw 'Run in x64 Windows PowerShell 5.1.'
 }
@@ -41,6 +43,7 @@ if (!$isAdmin) {
     $elevatedArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -BinDir "{1}" -ReportDir "{2}" -RunId {3} -InitiatingSid {4}' -f `
         $PSCommandPath, $BinDir.TrimEnd('\'), $ReportDir.TrimEnd('\'), $RunId, $hostSid
     if ($UpstreamExitOnly) { $elevatedArgs += ' -UpstreamExitOnly' }
+    if ($PrivacyOnly) { $elevatedArgs += ' -PrivacyOnly' }
     $child = Start-Process -FilePath $psExe -ArgumentList $elevatedArgs -Verb RunAs -WindowStyle Hidden -PassThru
     try {
         $child.WaitForExit()
@@ -67,6 +70,8 @@ $lease = $null
 $receiptRootCreated = $false
 $stageCreated = $false
 $backendEntered = $false
+$privacyFixtures = [ordered]@{}
+$trace = $null
 $profileRoot = $null
 $runStartedUtc = [datetime]::UtcNow
 $report = [ordered]@{
@@ -223,6 +228,13 @@ try {
     $integration = [Reflection.Assembly]::LoadFrom((Join-Path $BinDir 'RealProxyIntegration.dll'))
     $runMethod = $integration.GetType('RealProxyIntegration', $true).GetMethod('Run')
     if (!$runMethod -or $runMethod.GetParameters().Count -ne 6) { throw 'Rebuild the simulator test runner before running.' }
+    if ($PrivacyOnly) {
+        if (!$integration.GetType('RealProxyIntegration', $true).GetMethod('RunPrivacy')) { throw 'Rebuild the privacy lab first.' }
+        . (Join-Path $PSScriptRoot 'tests\PrivacyFixtures.ps1')
+        . (Join-Path (Split-Path $PSScriptRoot -Parent) 'mock-desktop\windows-lab-dns-trace.ps1')
+        if ((Get-LabDnsServicePid) -le 0) { throw 'Missing DNS Client positive control.' }
+        $report.scenario = 'privacy'
+    }
     $backendType = $controlPlane.GetType('ClaudeStudio.ControlPlane.RealDesktopPsecBackend', $true)
     if (!$backendType.GetMethod('RecoverLabRules', [type[]]@([string]))) { throw 'Expected the test-build WFP recovery entry point.' }
     $flags = [Reflection.BindingFlags]'NonPublic,Static'
@@ -368,11 +380,42 @@ public static class StudioProxyLabHostIo {
     if (Test-Path -LiteralPath (Join-Path ([IO.Path]::GetTempPath()) "ClaudeStudioTwinPreview-$PID")) {
         throw 'An existing preview directory uses this controller PID.'
     }
-    $backendEntered = $true
-    $report.integrationPassed = [RealProxyIntegration]::Run($specs['A'], $specs['B'], $BinDir, $manifestDir, $ReportDir, $UpstreamExitOnly.IsPresent)
+    if ($PrivacyOnly) {
+        New-PrivacyFixtures
+        $report.preflight.privacyAclReadbacks = $privacyFixtures.Count
+        $trace = Start-LabDnsTrace -RunDirectory $receiptRoot -Prefix ('studio-' + $RunId.Substring(0, 16)) -AccountMatch
+        $backendEntered = $true
+        $report.integrationPassed = [RealProxyIntegration]::RunPrivacy($specs['A'], $specs['B'], $BinDir,
+            $manifestDir, $ReportDir, $RunId, $privacyFixtures['host'].directory)
+    } else {
+        $backendEntered = $true
+        $report.integrationPassed = [RealProxyIntegration]::Run($specs['A'], $specs['B'], $BinDir, $manifestDir, $ReportDir, $UpstreamExitOnly.IsPresent)
+    }
 } catch {
     $report.error = $_.Exception.ToString()
 } finally {
+    if ($trace) {
+        try {
+            $observed = Stop-LabDnsTrace -Trace $trace -MeasureLoss
+            $report.cleanup.traceStopped = $observed.stopped
+            $report.cleanup.traceFileRemoved = !(Test-Path -LiteralPath $trace.file)
+            $report.dns = Get-PrivacyDnsEvidence $trace $observed
+            if (!$report.dns.passed -or !$report.cleanup.traceStopped -or !$report.cleanup.traceFileRemoved) {
+                $report.integrationPassed = $false
+            }
+        } catch {
+            $report.integrationPassed = $false
+            $report.dnsError = $_.Exception.Message
+            $active = & logman.exe query $trace.name -ets 2>&1
+            if ($LASTEXITCODE -eq 0) {
+                $stop = & logman.exe stop $trace.name -ets 2>&1
+                if ($LASTEXITCODE -ne 0) { $report.cleanup.errors += 'Temporary DNS trace did not stop.' }
+            }
+            try {
+                if (Test-Path -LiteralPath $trace.file) { [IO.File]::Delete($trace.file) }
+            } catch { $report.cleanup.errors += $_.Exception.Message }
+        }
+    }
     $processesStopped = !$backendEntered
     if ($backendEntered -or $accounts.Count) {
         try {
@@ -391,6 +434,9 @@ public static class StudioProxyLabHostIo {
             if (!$report.cleanup.Contains('remainingPids')) { $processesStopped = $false }
             $report.cleanup.errors += $_.Exception.Message
         }
+    }
+    if ($processesStopped -and $privacyFixtures.Count) {
+        try { Remove-PrivacyFixtures } catch { $report.cleanup.errors += $_.Exception.Message }
     }
     foreach ($account in $accounts.Values) {
         try {

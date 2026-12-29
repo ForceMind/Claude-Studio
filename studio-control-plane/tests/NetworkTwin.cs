@@ -332,7 +332,7 @@ static class NetworkTwin {
         }
     }
 
-    static int GetAddrInfo(string host) {
+    internal static int GetAddrInfo(string host) {
         var hints = new AddrInfo { Family = (int)AddressFamily.InterNetwork };
         IntPtr records;
         int code = GetAddrInfoW(host, null, ref hints, out records);
@@ -340,7 +340,7 @@ static class NetworkTwin {
         return code;
     }
 
-    static int DnsQuery(string host) {
+    internal static int DnsQuery(string host) {
         const ushort DnsTypeA = 1;
         const uint DnsQueryBypassCache = 8;
         IntPtr records;
@@ -359,10 +359,23 @@ static class NetworkTwin {
         }
         if (!Regex.IsMatch(name, @"\A[A-Za-z0-9][A-Za-z0-9-]{0,59}\z"))
             throw new ArgumentException("Expected a synthetic DNS label prefix.");
-        string gaName = name + "-ga.test";
-        string dqName = name + "-dq.test";
+        bool trace = Field(command, "trace") == "privacy";
+        string gaName = name + (trace ? "-addr.test." : "-ga.test");
+        string dqName = name + (trace ? "-dns.test." : "-dq.test");
         result["direct"] = DirectConnect(directPort);
         result["peer"] = DirectConnect(peerPort);
+        if (trace) {
+            int port = CheckedPort(Field(command, "udpPort"));
+            using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp)) {
+                try {
+                    result["udpBytes"] = socket.SendTo(Encoding.ASCII.GetBytes(tag), new IPEndPoint(IPAddress.Loopback, port));
+                    result["udpCode"] = 0;
+                } catch (SocketException ex) {
+                    result["udpBytes"] = 0;
+                    result["udpCode"] = ex.ErrorCode;
+                }
+            }
+        }
         // Distinct labels let the host attribute any delegation to the originating API.
         var ga = Task.Factory.StartNew(() => GetAddrInfo(gaName));
         var dq = Task.Factory.StartNew(() => DnsQuery(dqName));
@@ -371,6 +384,46 @@ static class NetworkTwin {
         result["getAddrInfoRc"] = ga.Result;
         result["dnsQueryName"] = dqName;
         result["dnsQueryRc"] = dq.Result;
+    }
+
+    // Receipts contain only outcomes. Probe only the lab's nonce-bound files,
+    // never create missing files or write data through a denied-path probe.
+    static int MarkerAccess(string path, FileAccess access, string expected) {
+        try {
+            using (var stream = new FileStream(path, FileMode.Open, access, FileShare.ReadWrite)) {
+                if (access == FileAccess.Read) {
+                    using (var reader = new StreamReader(stream, Utf8))
+                        if (reader.ReadToEnd() != expected) return -1;
+                }
+                return 0;
+            }
+        } catch (UnauthorizedAccessException) { return 5; }
+        catch (IOException ex) { return ex.HResult & 65535; }
+    }
+
+    static void Privacy(Dictionary<string, object> command, Dictionary<string, object> result, int port) {
+        string nonce = Field(command, "nonce");
+        if (!Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z")) throw new ArgumentException("Invalid lab nonce");
+        foreach (string key in new[] { "profileA", "profileB", "host", "onlyA", "onlyB", "shared", "unmounted" }) {
+            string path = Field(command, key);
+            if (!Regex.IsMatch(path, @"\A[A-Za-z]:\\") || !path.Contains(nonce) ||
+                !path.EndsWith("\\privacy-" + nonce + ".test", StringComparison.Ordinal) ||
+                !string.Equals(path, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Unexpected synthetic marker path");
+            result[key] = new {
+                read = MarkerAccess(path, FileAccess.Read, nonce + "-" + key),
+                write = MarkerAccess(path, FileAccess.Write, null)
+            };
+        }
+        string proxy = ProxyPrefix + port;
+        result["proxyEnv"] = Environment.GetEnvironmentVariable("HTTP_PROXY") == proxy &&
+            Environment.GetEnvironmentVariable("HTTPS_PROXY") == proxy && Environment.GetEnvironmentVariable("ALL_PROXY") == proxy &&
+            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NO_PROXY"));
+        result["codeOptOut"] = Environment.GetEnvironmentVariable("DISABLE_TELEMETRY") == "1" &&
+            Environment.GetEnvironmentVariable("DISABLE_ERROR_REPORTING") == "1";
+        result["userNameReadable"] = !string.IsNullOrEmpty(Environment.UserName);
+        result["machineNameReadable"] = !string.IsNullOrEmpty(Environment.MachineName);
+        result["nativeZoneReadable"] = !string.IsNullOrEmpty(TimeZoneInfo.Local.Id);
     }
 
     sealed class CommandLoop : IDisposable {
@@ -416,6 +469,10 @@ static class NetworkTwin {
                         result["tls"] = freshTls;
                         result["ok"] = (bool)freshHttp["ok"] && (bool)freshTls["ok"];
                         break;
+                    case "privacy":
+                        Privacy(command, result, port);
+                        result["ok"] = true;
+                        break;
                     case "direct":
                         Direct(command, tag, result);
                         result["ok"] = true;
@@ -454,6 +511,13 @@ static class NetworkTwin {
             if (!proxy.StartsWith(ProxyPrefix, StringComparison.Ordinal)) throw new ArgumentException("Expected an explicit IPv4 loopback proxy endpoint.");
             int port = CheckedPort(proxy.Substring(ProxyPrefix.Length));
             Directory.CreateDirectory(root);
+            if (Array.IndexOf(args, "--") >= 0) {
+                if (!Regex.IsMatch(args[args.Length - 1], @"\Aclaude://test/callback\?code=synthetic-[AB]-[a-f0-9]{32}\z")) return 2;
+                WriteReceipt(Path.Combine(root, "privacy-callback.json"), new Dictionary<string, object> {
+                    { "pid", Process.GetCurrentProcess().Id }, { "port", port }, { "space", args[args.Length - 1].Split('-')[1] }
+                });
+                return 0;
+            }
             using (var process = Process.GetCurrentProcess())
                 WriteReceipt(Path.Combine(root, "ready.json"), new Dictionary<string, object> { { "pid", process.Id }, { "port", port } });
 
