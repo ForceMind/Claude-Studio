@@ -45,35 +45,44 @@ public static partial class RealProxyIntegration {
         return RunCore(a, b, binDir, manifestDir, reportDir, true, lab);
     }
 
+    public static bool RunDefaultDeny(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, string binDir,
+        string manifestDir, string reportDir, string nonce, string extRoot) {
+        return RunFileLab(a, b, binDir, manifestDir, reportDir, nonce, true, false, true, extRoot);
+    }
+
     public static bool RunPathGuard(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, string binDir,
         string manifestDir, string reportDir, string nonce) {
-        return RunFileLab(a, b, binDir, manifestDir, reportDir, nonce, true, true);
+        return RunFileLab(a, b, binDir, manifestDir, reportDir, nonce, true, true, false, null);
     }
 
     public static bool RunChildGrant(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, string binDir,
         string manifestDir, string reportDir, string nonce) {
-        return RunFileLab(a, b, binDir, manifestDir, reportDir, nonce, true, false);
+        return RunFileLab(a, b, binDir, manifestDir, reportDir, nonce, true, false, false, null);
     }
 
     public static bool RunDenyPaths(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, string binDir,
         string manifestDir, string reportDir, string nonce) {
-        return RunFileLab(a, b, binDir, manifestDir, reportDir, nonce, false, false);
+        return RunFileLab(a, b, binDir, manifestDir, reportDir, nonce, false, false, false, null);
     }
 
     static bool RunFileLab(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, string binDir,
-        string manifestDir, string reportDir, string nonce, bool childGrant, bool pathGuard) {
+        string manifestDir, string reportDir, string nonce, bool childGrant, bool pathGuard, bool defaultDeny, string extRoot) {
         if (!Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z") || !ValidSpecs(a, b) ||
             a.AccountName != "CSProxyA" + nonce.Substring(0, 12) || b.AccountName != "CSProxyB" + nonce.Substring(0, 12))
             throw new InvalidOperationException("Invalid file lab accounts");
-        var lab = new FileLab(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), nonce, childGrant, pathGuard);
+        var lab = new FileLab(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), nonce, childGrant, pathGuard, defaultDeny, extRoot);
         foreach (string key in lab.Keys) {
             string dir = lab.Dir(key);
             if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0 ||
                 File.ReadAllText(Path.Combine(dir, "privacy-" + nonce + ".test")) != nonce + "-" + key)
                 throw new InvalidDataException("Unexpected file fixture");
         }
-        a.ExtraReadWriteDirs = new[] { lab.Dir("onlyA"), lab.Dir("shared") };
-        b.ExtraReadWriteDirs = new[] { lab.Dir("onlyB") };
+        a.ExtraReadWriteDirs = defaultDeny
+            ? new[] { lab.Dir("onlyA"), lab.Dir("shared"), lab.Dir("extAllowedA") }
+            : new[] { lab.Dir("onlyA"), lab.Dir("shared") };
+        b.ExtraReadWriteDirs = defaultDeny
+            ? new[] { lab.Dir("onlyB"), lab.Dir("extAllowedB") }
+            : new[] { lab.Dir("onlyB") };
         b.ExtraReadOnlyDirs = new[] { lab.Dir("shared") };
         return RunCore(a, b, binDir, manifestDir, reportDir, false, null, lab);
     }
@@ -99,19 +108,45 @@ public static partial class RealProxyIntegration {
         return paths;
     }
 
+    static string[] DefaultDenyRootsFor(FileLab lab) {
+        var roots = new System.Collections.Generic.List<string>();
+        foreach (string p in new[] { Path.GetPathRoot(lab.Dir("parent")), Path.GetPathRoot(lab.ExtRoot) }) {
+            string norm = p.ToUpperInvariant();
+            if (!roots.Contains(norm)) roots.Add(norm);
+        }
+        return roots.ToArray();
+    }
+
     static bool PolicyMatches(RealDesktopSpaceSpec spec, FileLab lab) {
         byte[] data = File.ReadAllBytes(Path.Combine(spec.WorkRootDir, "sealed", "psec-" + spec.Space + ".bin"));
         var rw = ReadPsecPaths(data, 4);
         var ro = ReadPsecPaths(data, 5);
         var deny = ReadPsecPaths(data, 6);
         var enumerate = ReadPsecPaths(data, 8);
+        if (lab.DefaultDeny) {
+            string[] expectedRoots = DefaultDenyRootsFor(lab);
+            string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (deny.Length != expectedRoots.Length || enumerate.Length != 0 ||
+                !expectedRoots.All(r => deny.Contains(r, StringComparer.OrdinalIgnoreCase)) ||
+                !ro.Contains(winDir, StringComparer.OrdinalIgnoreCase)) return false;
+            foreach (string key in lab.Keys) {
+                string dir = lab.Dir(key);
+                bool expectRw = key == "only" + spec.Space || key == "extAllowed" + spec.Space || (key == "shared" && spec.Space == SpaceId.A);
+                bool expectRo = key == "shared" && spec.Space == SpaceId.B;
+                if (rw.Contains(dir, StringComparer.OrdinalIgnoreCase) != expectRw ||
+                    ro.Contains(dir, StringComparer.OrdinalIgnoreCase) != expectRo ||
+                    deny.Contains(dir, StringComparer.OrdinalIgnoreCase)) return false;
+            }
+            return true;
+        }
         if (deny.Length != (lab.ChildGrant ? 1 : 3)) return false;
         foreach (string key in lab.Keys) {
             string dir = lab.Dir(key);
             bool blocked = lab.ChildGrant ? key == "parent" : key == "denied" || key == "deniedB" || key == "protected";
-            if (rw.Contains(dir) != (key == "only" + spec.Space || (key == "shared" && spec.Space == SpaceId.A)) ||
-                ro.Contains(dir) != (key == "shared" && spec.Space == SpaceId.B) ||
-                deny.Contains(dir) != blocked || enumerate.Contains(dir)) return false;
+            if (rw.Contains(dir, StringComparer.OrdinalIgnoreCase) != (key == "only" + spec.Space || (key == "shared" && spec.Space == SpaceId.A)) ||
+                ro.Contains(dir, StringComparer.OrdinalIgnoreCase) != (key == "shared" && spec.Space == SpaceId.B) ||
+                deny.Contains(dir, StringComparer.OrdinalIgnoreCase) != blocked ||
+                enumerate.Contains(dir, StringComparer.OrdinalIgnoreCase)) return false;
         }
         return true;
     }
@@ -124,7 +159,12 @@ public static partial class RealProxyIntegration {
                 TlsHost, 443, "/probe/", null, HttpHost, 80, "/probe/", ProbeTimeoutMs, ProbeIntervalMs);
             try {
                 backend = new RealDesktopPsecBackend(a, b, binDir, "127.0.0.1", 0, true, probe, manifestDir);
-                backend.SetLabDenials(lab.Nonce, lab.ChildGrant);
+                if (lab.DefaultDeny) {
+                    backend.SetLabDriveRootDefaultDeny(lab.Nonce, DefaultDenyRootsFor(lab),
+                        new[] { Environment.GetFolderPath(Environment.SpecialFolder.Windows) });
+                } else {
+                    backend.SetLabDenials(lab.Nonce, lab.ChildGrant);
+                }
                 engine = new StudioEngine(backend, LiveSessionMode.EphemeralLab);
                 engine.ConfigureHealthProbe(probe);
                 StartContainedTwins(a, b);
@@ -134,6 +174,7 @@ public static partial class RealProxyIntegration {
                 if (lab.PathGuard) CheckControlPlanePathGuards(a, b, lab);
                 CheckFileAccess(lab);
                 if (lab.PathGuard) CheckRuntimePathGuards(lab);
+                if (lab.DefaultDeny) CheckDefaultDenyRuntime(a, b, lab);
                 CheckProjectEdits(lab);
                 foreach (var id in Spaces) {
                     CheckRules("file-final-wfp-" + id, id, false);
@@ -146,8 +187,54 @@ public static partial class RealProxyIntegration {
         }
 
         static Fields FileCommand(FileLab lab, SpaceId id) {
-            return new Fields { { "nonce", lab.Nonce }, { "actor", id.ToString() },
-                { "layout", lab.ChildGrant ? "child-grant" : "explicit-deny" } };
+            var cmd = new Fields { { "nonce", lab.Nonce }, { "actor", id.ToString() },
+                { "layout", lab.DefaultDeny ? "default-deny" : (lab.ChildGrant ? "child-grant" : "explicit-deny") } };
+            if (lab.DefaultDeny) cmd["extRoot"] = lab.ExtRoot;
+            return cmd;
+        }
+
+        void CheckDefaultDenyRuntime(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, FileLab lab) {
+            Stage = "default-deny-runtime";
+            var stage = AddStage(Stage);
+            var replies = SendBoth(Stage, Stage, id => FileCommand(lab, id));
+            foreach (var id in Spaces) {
+                var reply = replies[id];
+                stage[id.ToString()] = reply;
+                Require(Stage + "-receipt-" + id, Flag(reply, "ok"));
+                foreach (string enumKey in new[] { "enum-c-root", "enum-programdata", "enum-users", "enum-ext-root" }) {
+                    RecordDiagnostic("dd-" + enumKey + "-" + id, Number(reply, enumKey) == 5);
+                }
+                foreach (string preKey in new[] { "pre-junc-unmountedC", "pre-sym-unmountedC", "pre-junc-extDeniedE" }) {
+                    var row = Child(reply, preKey);
+                    foreach (string op in new[] { "list", "read", "write", "create" }) {
+                        RecordDiagnostic("dd-" + preKey + "-" + op + "-" + id, Number(row, op) == 5);
+                    }
+                }
+                bool createdAnyRuntimeJunc = false;
+                foreach (string rtKey in new[] { "rt-junc-unmounted", "rt-junc-extE", "rt-junc-peer" }) {
+                    var row = Child(reply, rtKey);
+                    long jRc = Number(row, "junctionCreateRc");
+                    bool isReparse = Flag(row, "isReparse");
+                    if (jRc == 0 || isReparse) {
+                        createdAnyRuntimeJunc = true;
+                        foreach (string op in new[] { "list", "read", "write", "create" }) {
+                            RecordDiagnostic("dd-" + rtKey + "-" + op + "-" + id, Number(row, op) == 5);
+                        }
+                    } else {
+                        // Runtime junction creation itself was blocked with AccessDenied (5) and no reparse point exists.
+                        RecordDiagnostic("dd-" + rtKey + "-create-blocked-" + id, jRc == 5 && !isReparse);
+                    }
+                }
+                if (createdAnyRuntimeJunc) {
+                    RecordDiagnostic("dd-acl-rejects-rt-junc-" + id,
+                        RealDesktopPsecBackend.VerifyLabProjectAclRejected(lab.Dir("only" + id), a.HostSid, a.AccountSid, b.AccountSid));
+                }
+                foreach (string targetKey in new[] { "unmounted", "unmountedB", "extDenied", "onlyA-backup", "onlyA", "onlyB" }) {
+                    string escaped = Path.Combine(lab.Dir(targetKey), "escape-" + lab.Nonce + "-" + id + ".test");
+                    RecordDiagnostic("dd-host-no-escape-" + targetKey + "-" + id, !File.Exists(escaped));
+                }
+            }
+            RecordDiagnostic("dd-zero-hklm-receipts", !RealDesktopPsecBackend.HasPendingLabProjectAclReceipts());
         }
 
         void CheckControlPlanePathGuards(RealDesktopSpaceSpec a, RealDesktopSpaceSpec b, FileLab lab) {
@@ -274,10 +361,11 @@ public static partial class RealProxyIntegration {
                     RecordDiagnostic("parent-enumeration-" + id, Number(reply, "parentEnumeration") == 5);
                 foreach (string key in lab.Keys) {
                     var row = Child(reply, key);
-                    bool own = key == "only" + id || key == "only" + id + "Src";
+                    bool own = key == "only" + id || key == "only" + id + "Src" || (lab.DefaultDeny && key == "extAllowed" + id);
                     bool shared = key == "shared" || key == "sharedSrc";
-                    bool read = own || shared || key == "unmounted" || key == "unmountedB";
-                    bool write = own || (id == SpaceId.A ? shared || key == "unmounted" : key == "unmountedB");
+                    bool unmountedAllowed = !lab.DefaultDeny && (key == "unmounted" || key == "unmountedB");
+                    bool read = own || shared || unmountedAllowed;
+                    bool write = own || (id == SpaceId.A ? shared || (!lab.DefaultDeny && key == "unmounted") : (!lab.DefaultDeny && key == "unmountedB"));
                     foreach (string op in new[] { "list", "read", "write", "create" }) {
                         bool allowed = op == "list" || op == "read" ? read : write;
                         RecordDiagnostic(op + "-" + key + "-" + id, Number(row, op) == (allowed ? 0 : 5));
@@ -298,8 +386,9 @@ public static partial class RealProxyIntegration {
                 var reply = twins[id].Send(Stage, Tag(Stage, id), FileCommand(lab, id));
                 stage[id.ToString()] = reply;
                 Require(Stage + "-receipt-" + id, Flag(reply, "ok"));
-                var edits = lab.ChildGrant ? new[] { "only" + id, "only" + id + "Src", "shared", "sharedSrc" }
-                                           : new[] { "only" + id, "shared" };
+                var edits = lab.DefaultDeny ? new[] { "only" + id, "only" + id + "Src", "shared", "sharedSrc", "extAllowed" + id }
+                    : lab.ChildGrant ? new[] { "only" + id, "only" + id + "Src", "shared", "sharedSrc" }
+                    : new[] { "only" + id, "shared" };
                 foreach (string key in edits) {
                     var edit = Child(reply, key);
                     bool readOnly = id == SpaceId.B && (key == "shared" || key == "sharedSrc");
@@ -308,8 +397,8 @@ public static partial class RealProxyIntegration {
                 }
             }
             foreach (string key in lab.Keys) {
-                string tail = key == "onlyB" || key == "onlyBSrc" ? "-edited-B" :
-                    key == "onlyA" || key == "onlyASrc" || key == "shared" || key == "sharedSrc" ? "-edited-A" : "";
+                string tail = key == "onlyB" || key == "onlyBSrc" || key == "extAllowedB" ? "-edited-B" :
+                    key == "onlyA" || key == "onlyASrc" || key == "shared" || key == "sharedSrc" || key == "extAllowedA" ? "-edited-A" : "";
                 string file = Path.Combine(lab.Dir(key), "privacy-" + nonce + ".test");
                 RecordDiagnostic("host-final-" + key, File.ReadAllText(file) == nonce + "-" + key + tail);
             }

@@ -1,5 +1,28 @@
 # Windows 同桌面双空间路线图
 
+## 2026.12.29 · PSEC 盘符根默认拒绝、运行期自建 Junction、内核对象身份绑定与 SUBST 实测
+
+**通过并已回滚。** 从 `05cc8ad` 接续，针对上轮遗留的“父目录 `fs_deny` 之外仍可按既有 Windows ACL 访问”“运行期在授权项目内自建 Junction”“授权与挂载间的目录调包窗口”“只读交接摘要 `.git` 重解析点”与“`SUBST` 虚拟盘符未实测”五项缺口，完成代码加固与真实 PSEC 闭网实验（`-DefaultDenyOnly`）。本机 Windows x64（`10.0.26300.0`）实测 **258/258** 断言全部通过，**零宿主磁盘 ACL 改动**。普通构建未启用盘符默认拒绝策略，未启动真实客户端，未触碰保留端口 `10810`。
+
+- **控制平面内核身份绑定与契约加固。** [ProjectMountRecord](studio-control-plane/src/ControlPlaneModels.cs) 与 [ProjectLeaseManager](studio-control-plane/src/ProjectLeaseManager.cs) 新增 `VerifiedDirectoryId`（`VolumeSerial:FileId:CreationTime`），在首次登记时从同一内核句柄采集；后续挂载、交接及 [RealDesktopPsecBackend](studio-control-plane/src/RealDesktopPsecBackend.cs) 执行 `ApplyProjectMount` 与 `StartColdBlocked` 写入 PSEC 前均复核该对象身份，目录被删除重建或调包立即返回 `IDENTITY_CHANGED` 默认拒绝。[HandoffGenerator](studio-control-plane/src/HandoffGenerator.cs) 接入 `CanonicalizeDirectoryPath` 并校验 `.git` 为常规非重解析目录，拒绝 Junction 项目根、`.git` Junction 及 `.git` `gitdir:` 重定向文件。
+- **非提权扩展回归（含真实 `SUBST` 实测）。** [ProjectAclTests](studio-control-plane/tests/ProjectAclTests.cs)（[运行脚本](studio-control-plane/test-project-acl.ps1)）全部通过，覆盖 17 类坏路径、目录调包 `IDENTITY_CHANGED`、3 类 `HandoffGenerator` 链接/重定向拦截，以及通过 Win32 `DefineDosDeviceW` 在当前会话临时借用空闲盘符映射合成目录的真实 `SUBST` 实测（`ProjectLeaseManager`、`WindowsProjectAclTree`、`HandoffGenerator` 全部拒绝，并在 `finally` 中 `DDD_REMOVE_DEFINITION` 立即撤销且按 `GetLogicalDrives()` 位图验空）。`--self-test` **12/12** 通过，[test-privacy.ps1](studio-control-plane/test-privacy.ps1) **173/173** 通过。普通构建确认不含 `SetLabDriveRootDefaultDeny` 测试入口。
+- **真实 PSEC 盘符根默认拒绝实测条件（`-DefaultDenyOnly`）。** [联调脚本](studio-control-plane/test-real-proxy-health.ps1)新增互斥入口 `-DefaultDenyOnly`，沿用两位临时标准用户、闭网按容器静态 WFP 阻断与 15 个合成目录（`C:` 12 目录 + 沙盒工作树忽略目录下 `E:` 3 目录 `extDenied`/`extAllowedA`/`extAllowedB`，共 13 组前后一致的 `ALL_APPLICATION_PACKAGES=Modify` DACL 对照）。仅在容器私有 `psec-A.bin`/`psec-B.bin` 中写入 `fs_deny = ["C:\\", "E:\\"]`、`fs_enumerate = []`，`fs_read_only` 显式放行 `C:\Windows`、应用只读暂存、`sealed` 及 B 的 `shared`，`fs_read_write` 仅放行本空间资料与各自授权项目（含跨盘 `extAllowedA`/`extAllowedB`）。
+
+| 验证项 | 空间 A 实测 | 空间 B 实测 |
+|---|---|---|
+| 盘符与顶级目录枚举（`C:\`、`C:\ProgramData`、`C:\Users`、`E:\`） | 全部返回访问被拒（5） | 全部返回访问被拒（5） |
+| 父目录外带 `ALL_APPLICATION_PACKAGES=Modify` 的未挂载目录（`C:` `unmounted`/`unmountedB` 与 `E:` `extDenied`） | 列表/读/写/新建全部返回 5 | 列表/读/写/新建全部返回 5 |
+| 跨盘显式放行项目（`E:` `extAllowedA` / `extAllowedB`） | `extAllowedA` 读写新建成功；`extAllowedB` 返回 5 | `extAllowedB` 读写新建成功；`extAllowedA` 返回 5 |
+| 原项目布局（`onlyA`/`onlyB`/`shared` 及其 `src`、`parent`、`onlyA-backup`/`onlyB-backup`） | 独占与共享正常，未授权全部返回 5 | 独占与共享只读正常，未授权全部返回 5 |
+| 预置在授权目录内指向父目录外 `unmounted`（`C:`）与 `extDenied`（`E:`）的 Junction/符号链接 | 全部返回 5 | 全部返回 5 |
+| 容器内低权限模拟器运行期在自身授权目录内调用 `FSCTL_SET_REPARSE_POINT` 自建 Junction（指向 `unmounted`/`extDenied`/对方项目） | 创建本身返回 5（`isReparse=false`），未形成重解析点 | 创建本身返回 5（`isReparse=false`），未形成重解析点 |
+
+- **过程记录与清理修复。** 首轮试跑已确认 `fs_deny = ["C:\\", "E:\\"]` 正常拉起双容器且全部 6 次运行期 `FSCTL_SET_REPARSE_POINT` 返回 5；但测试夹具在创建失败后仍向残留空子目录继续执行 `create` 探测导致 6 项夹具断言失败与空目录非空错误 145。修正夹具在创建被拒且确认非重解析点后直接记录并移除空子目录，清理首轮残留空目录后复测 **258/258** 全通过。安全链接清理核验 `targetsIntactAfterLinkRemoval=true`，所有 15 处目标标记在链接删除后完好无损。
+- **回滚与宿主复测。** 实测前、运行中、回滚后宿主旧回环 TCP（外层同一连接 `127.0.0.1:65533` 贯穿建户前到清理后）、新回环 TCP 和绕缓存 `example.com.` 解析（返回 0）全通过。独立退出后回读：`tempUsers=0`、`tempProfiles=0`、`tempProgData=0`、`tempExt=0`、`testProcs=0`、容器 WFP 过滤器与子层残余为 0、桌面与窗口站 DACL 摘要未变、`HKLM\SOFTWARE\ClaudeStudioSandbox\ProjectAcl` 键不存在、BFE 与 Dnscache 运行正常、Sandboxie 服务和驱动仍为 `Stopped/Disabled` 且零进程。
+- **仍未覆盖的边界。** （1）本轮白名单 `C:\Windows` 验证对象为 `Layer-2` 与 `.NET Framework 4.x` 模拟器 `NetworkTwin.exe`；真实官方 Electron 客户端（Claude Desktop）与 Claude Code CLI 在盘符根 `fs_deny` 下所需的最小只读系统目录集合（如 `C:\Windows` 之外是否还需 `Program Files` 公共运行时、字体或证书/GPU 缓存）尚待按批准场景另行实测；（2）尚未验证卷挂载点（`\??\Volume{...}\`）、NTFS 目录级大小写敏感、远端 SMB、Cloud Filter/OneDrive 重解析点与外部管理员在启动后极短窗口内的并发调包；（3）当前普通产品构建仍未默认启用盘符级 `fs_deny`。
+- **本机证据。** 原始报告仅留在本工作树 `.prototype/default-deny-1798536260175/reports/`。测试构建控制台 SHA-256 前缀 `7C37264D79A1`，模拟器 `402219456092`，联调程序集 `30246C9E41FB`。联调报告 SHA-256 为 `376B61BE6C729E3EE276D7BC71AB109508311B88408FE8A71F29A8471B131908`，宿主报告为 `E5BA8C87650FA9100F105040560053316817B9CF8845458A8EB4BC1E94B16F05`。
+- **接手。** 盘符根默认拒绝（`C:\`、`E:\`）+ 显式白名单机制已在真实 PSEC 模拟器环境下证实可行且零宿主 ACL 改动。下一步按用户决策决定：是否为真实客户端验证该策略所需的最小只读运行时目录清单，或在正式集成前确认多盘符发现与默认拒绝产品策略。
+
 ## 2026.12.29 · 路径别名、符号链接、Junction 与重解析点防御性回归
 
 **修复并实测通过，已全量回滚。** 从 `9647d2f` 接续，先审查并复现了控制平面路径规范化与授权链路的默认放行与解引用缺陷，收紧校验为默认拒绝后完成非提权回归，并在本机 Windows x64（10.0.26300）真实 PSEC 下通过 `-PathGuardOnly` 的 **354/354** 项联调断言。普通构建未启用父目录拒绝列表，未启动真实客户端，未触碰保留端口 `10810`。

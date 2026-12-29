@@ -67,6 +67,7 @@ namespace ClaudeStudio.ControlPlane {
         readonly string layer2TemplateExe;
         readonly string proxyOwnerExe;
         readonly List<string> retiredContainerSids = new List<string>();
+        readonly Dictionary<string, string> pinnedProjectIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         public event Action<SpaceId, string> AutomaticFaultCutoff;
 
@@ -103,6 +104,7 @@ namespace ClaudeStudio.ControlPlane {
 
         partial void RecordLabRulesBeforeInstall(SpaceId space, Slot slot);
         partial void GetLabDeniedDirectories(ref string[] directories);
+        partial void ApplyLabPsecOverrides(ref List<string> roList, ref List<string> enumAncestors, ref string[] denied);
 
         public string[] GetAllObservedContainerSids() {
             lock (gate) {
@@ -230,12 +232,12 @@ namespace ClaudeStudio.ControlPlane {
 
                 var rwList = new List<string> { scratchDir, userDataDir, cData, c3p, cLoc, cLogs, rClaude, aRoam };
                 if (sp.ExtraReadWriteDirs != null) {
-                    foreach (string dir in sp.ExtraReadWriteDirs) rwList.Add(ProjectLeaseManager.CanonicalizeDirectoryPath(dir));
+                    foreach (string dir in sp.ExtraReadWriteDirs) rwList.Add(VerifyPinnedMountDirectory(dir));
                 }
                 var roList = new List<string> { sealedDir };
                 if (!string.IsNullOrEmpty(sp.SharedAppReadOnlyDir)) roList.Add(ProjectLeaseManager.CanonicalizeDirectoryPath(sp.SharedAppReadOnlyDir));
                 if (sp.ExtraReadOnlyDirs != null) {
-                    foreach (string dir in sp.ExtraReadOnlyDirs) roList.Add(ProjectLeaseManager.CanonicalizeDirectoryPath(dir));
+                    foreach (string dir in sp.ExtraReadOnlyDirs) roList.Add(VerifyPinnedMountDirectory(dir));
                 }
 
                 var enumAncestors = new List<string> { @"C:\", @"C:\ProgramData", @"C:\Users", aHome, Path.Combine(aHome, "AppData"), aLocal, Path.Combine(aLocal, "Temp") };
@@ -247,8 +249,9 @@ namespace ClaudeStudio.ControlPlane {
                     for (int i = 0; i < denied.Length; i++) verifiedDenied[i] = ProjectLeaseManager.CanonicalizeDirectoryPath(denied[i]);
                     denied = verifiedDenied;
                 }
+                ApplyLabPsecOverrides(ref roList, ref enumAncestors, ref denied);
                 File.WriteAllBytes(psecBin, PsecFlatBufferBuilder.BuildLoopbackOnlyPsecV1Full(
-                    rwList.ToArray(), roList.ToArray(), enumAncestors.ToArray(), false, denied));
+                    rwList.ToArray(), roList.ToArray(), enumAncestors != null && enumAncestors.Count > 0 ? enumAncestors.ToArray() : null, false, denied));
 
                 string readyPath = Path.Combine(scratchDir, "l1-ready.json");
                 sl.L1StopFile = Path.Combine(scratchDir, "l1-stop");
@@ -479,12 +482,16 @@ namespace ClaudeStudio.ControlPlane {
 
                 var a = slots[SpaceId.A].Spec;
                 var b = slots[SpaceId.B].Spec;
-                string root = ProjectLeaseManager.CanonicalizeDirectoryPath(proposal.CanonicalPath);
-                if (!string.Equals(root, proposal.CanonicalPath, StringComparison.OrdinalIgnoreCase)) {
-                    throw new IOException("项目目录路径与实际目标不一致：" + proposal.CanonicalPath);
+                string currentId;
+                string root = ProjectLeaseManager.VerifyDirectoryWithIdentity(proposal.CanonicalPath, out currentId);
+                if (!string.Equals(root, proposal.CanonicalPath, StringComparison.OrdinalIgnoreCase) ||
+                    (!string.IsNullOrEmpty(proposal.VerifiedDirectoryId) &&
+                     !string.Equals(currentId, proposal.VerifiedDirectoryId, StringComparison.Ordinal))) {
+                    throw new IOException("项目目录路径或内核对象身份已改变：" + proposal.CanonicalPath);
                 }
                 if (proposal.WriterSpace == SpaceId.None && !proposal.SpaceAReadOnly && !proposal.SpaceBReadOnly) {
                     projectAcl.Restore(root);
+                    pinnedProjectIds.Remove(root);
                 } else {
                     string writer = proposal.WriterSpace == SpaceId.A ? a.AccountSid :
                         (proposal.WriterSpace == SpaceId.B ? b.AccountSid : null);
@@ -492,11 +499,23 @@ namespace ClaudeStudio.ControlPlane {
                         proposal.SpaceAReadOnly ? a.AccountSid : null, proposal.SpaceBReadOnly ? b.AccountSid : null);
                     WindowsProjectAclTree.MarkManaged(acl);
                     projectAcl.Apply(root, acl.GetSecurityDescriptorSddlForm(AccessControlSections.Access));
+                    pinnedProjectIds[root] = currentId;
                 }
                 UpdateProjectMount(a, root, proposal.WriterSpace == SpaceId.A, proposal.SpaceAReadOnly);
                 UpdateProjectMount(b, root, proposal.WriterSpace == SpaceId.B, proposal.SpaceBReadOnly);
                 return "项目权限已写入并读回，容器挂载权限在对应空间重启时生效。";
             }
+        }
+
+        string VerifyPinnedMountDirectory(string dir) {
+            string currentId;
+            string verified = ProjectLeaseManager.VerifyDirectoryWithIdentity(dir, out currentId);
+            string expectedId;
+            if (pinnedProjectIds.TryGetValue(verified, out expectedId) &&
+                !string.Equals(currentId, expectedId, StringComparison.Ordinal)) {
+                throw new IOException("已授权项目的内核对象身份已改变，已拒绝挂载：" + verified);
+            }
+            return verified;
         }
 
         static void UpdateProjectMount(RealDesktopSpaceSpec spec, string root, bool writer, bool reader) {

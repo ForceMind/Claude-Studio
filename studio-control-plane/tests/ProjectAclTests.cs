@@ -22,6 +22,10 @@ class ProjectAclTests {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.U1)]
     static extern bool CreateSymbolicLinkW(string symlinkFileName, string targetFileName, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint GetLogicalDrives();
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool DefineDosDeviceW(uint flags, string deviceName, string targetPath);
 
     static void RunCmd(string exe, string args) {
         var psi = new ProcessStartInfo {
@@ -211,8 +215,84 @@ class ProjectAclTests {
             var okTpl = ProjectLeaseManager.SyncReadOnlyStaticTemplate(safeFile, tplDst, true);
             Check(okTpl.Ok && File.Exists(Path.Combine(tplDst, "CLAUDE.md")), "canonical safe template sync failed");
 
-            Console.WriteLine(string.Format("PASS path-guard-regression rejected={0} short83={1} customReparse=True symlinksTested={2}",
-                rejectedPaths.Count, testedShort83, hasDirSymlink && hasFileSymlink));
+            // 5. Directory identity swap detection (Volume + FileId + CreationTime TOCTOU guard)
+            string swapDir = Path.Combine(lab, "swap-dir");
+            Directory.CreateDirectory(swapDir);
+            var swapMount = leases.RequestMount(SpaceId.A, swapDir, ProjectAccessMode.ReadWrite);
+            Check(swapMount.Ok, "initial swapDir mount failed");
+            Directory.Delete(swapDir, false);
+            System.Threading.Thread.Sleep(25);
+            Directory.CreateDirectory(swapDir);
+            var swapRead = leases.RequestMount(SpaceId.B, swapDir, ProjectAccessMode.ReadOnly);
+            var swapHandoff = leases.ControlledHandoffWriter(swapDir, SpaceId.B, _ => true);
+            bool swapRegisterRejected = false;
+            try { leases.RegisterProject(swapDir); } catch (IOException) { swapRegisterRejected = true; }
+            Check(!swapRead.Ok && swapRead.Code == "IDENTITY_CHANGED", "directory swap not caught on RequestMount");
+            Check(!swapHandoff.Ok && swapHandoff.Code == "IDENTITY_CHANGED", "directory swap not caught on Handoff");
+            Check(swapRegisterRejected, "directory swap not caught on RegisterProject");
+
+            // 6. HandoffGenerator rejects junction project roots, .git junctions, and .git gitdir redirection files
+            string gitReal = Path.Combine(lab, "git-real");
+            string gitJuncRoot = Path.Combine(lab, "git-junc-root");
+            string gitWithJuncDotGit = Path.Combine(lab, "git-with-junc-dotgit");
+            string gitWithFileDotGit = Path.Combine(lab, "git-with-file-dotgit");
+            Directory.CreateDirectory(gitReal);
+            Directory.CreateDirectory(gitWithJuncDotGit);
+            Directory.CreateDirectory(gitWithFileDotGit);
+            RunCmd("git.exe", "-C \"" + gitReal + "\" init -q");
+            RunCmd("git.exe", "-C \"" + gitReal + "\" config user.name \"Synth\"");
+            RunCmd("git.exe", "-C \"" + gitReal + "\" config user.email \"synth@example.invalid\"");
+            File.WriteAllText(Path.Combine(gitReal, "a.txt"), "v0\n", new UTF8Encoding(false));
+            RunCmd("git.exe", "-C \"" + gitReal + "\" add a.txt");
+            RunCmd("git.exe", "-C \"" + gitReal + "\" commit -q -m \"sentinel-commit-xyz\"");
+            RunCmd("cmd.exe", "/c mklink /J \"" + gitJuncRoot + "\" \"" + gitReal + "\"");
+            RunCmd("cmd.exe", "/c mklink /J \"" + Path.Combine(gitWithJuncDotGit, ".git") + "\" \"" + Path.Combine(gitReal, ".git") + "\"");
+            File.WriteAllText(Path.Combine(gitWithFileDotGit, ".git"), "gitdir: " + Path.Combine(gitReal, ".git") + "\n", new UTF8Encoding(false));
+            try {
+                string okBrief = HandoffGenerator.BuildSanitizedBrief(gitReal, SpaceId.A, SpaceId.B, "s", "n");
+                string juncRootBrief = HandoffGenerator.BuildSanitizedBrief(gitJuncRoot, SpaceId.A, SpaceId.B, "s", "n");
+                string juncGitBrief = HandoffGenerator.BuildSanitizedBrief(gitWithJuncDotGit, SpaceId.A, SpaceId.B, "s", "n");
+                string fileGitBrief = HandoffGenerator.BuildSanitizedBrief(gitWithFileDotGit, SpaceId.A, SpaceId.B, "s", "n");
+                Check(okBrief.Contains("sentinel-commit-xyz"), "canonical git handoff missing expected commit");
+                Check(juncRootBrief.Contains("rejected unsafe project path") && !juncRootBrief.Contains("sentinel-commit-xyz"),
+                    "handoff followed junction project root");
+                Check(!juncGitBrief.Contains("sentinel-commit-xyz"), "handoff followed .git junction");
+                Check(!fileGitBrief.Contains("sentinel-commit-xyz"), "handoff followed .git gitdir file");
+            } finally {
+                SafeRemoveDirLink(gitJuncRoot);
+                SafeRemoveDirLink(Path.Combine(gitWithJuncDotGit, ".git"));
+                Check(Directory.Exists(Path.Combine(gitReal, ".git")), "git link cleanup damaged git-real");
+            }
+
+            // 7. Real session-scoped SUBST virtual drive rejection via DefineDosDeviceW (immediately removed & read back)
+            uint drives = GetLogicalDrives();
+            string substDev = null;
+            uint substBit = 0;
+            for (int idx = 25; idx >= 12; idx--) {
+                uint bit = 1U << idx;
+                if ((drives & bit) == 0) { substDev = ((char)('A' + idx)) + ":"; substBit = bit; break; }
+            }
+            Check(substDev != null, "no free drive letter available for session SUBST verification");
+            Check(DefineDosDeviceW(0, substDev, realParent), "DefineDosDeviceW(add) failed");
+            bool substVerified = false;
+            try {
+                string substSecret = substDev + @"\secret-target";
+                var substLease = leases.RequestMount(SpaceId.A, substSecret, ProjectAccessMode.ReadWrite);
+                bool substTreeRejected = false;
+                try { using (var t = new WindowsProjectAclTree(substSecret)) { } } catch (IOException) { substTreeRejected = true; }
+                string substBrief = HandoffGenerator.BuildSanitizedBrief(substSecret, SpaceId.A, SpaceId.B, "s", "n");
+                Check(!substLease.Ok && substLease.Code == "INVALID_PATH", "SUBST virtual drive was not rejected by ProjectLeaseManager");
+                Check(substTreeRejected, "SUBST virtual drive was not rejected by WindowsProjectAclTree");
+                Check(substBrief.Contains("rejected unsafe project path"), "SUBST virtual drive was not rejected by HandoffGenerator");
+                substVerified = true;
+            } finally {
+                Check(DefineDosDeviceW(2 | 4 /* DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE */, substDev, realParent),
+                    "DefineDosDeviceW(remove) failed");
+                Check((GetLogicalDrives() & substBit) == 0, "temporary SUBST drive remained after removal");
+            }
+
+            Console.WriteLine(string.Format("PASS path-guard-regression rejected={0} short83={1} customReparse=True symlinksTested={2} identitySwap=True handoffGuards=True substTested={3}",
+                rejectedPaths.Count, testedShort83, hasDirSymlink && hasFileSymlink, substVerified));
         } finally {
             // Safe cleanup: remove reparse points & hardlinks FIRST without following into targets!
             if (customRpSet) ClearCustomReparsePoint(customRp);
@@ -229,7 +309,12 @@ class ProjectAclTests {
                 "link cleanup damaged onlyA marker!");
             string copiedTpl = Path.Combine(tplDst, "CLAUDE.md");
             if (File.Exists(copiedTpl)) File.SetAttributes(copiedTpl, FileAttributes.Normal);
-            if (Directory.Exists(lab)) Directory.Delete(lab, true);
+            if (Directory.Exists(lab)) {
+                foreach (string f in Directory.GetFiles(lab, "*", SearchOption.AllDirectories)) {
+                    try { File.SetAttributes(f, FileAttributes.Normal); } catch { }
+                }
+                Directory.Delete(lab, true);
+            }
             Check(!Directory.Exists(lab), "path-guard-lab directory not cleaned");
         }
     }

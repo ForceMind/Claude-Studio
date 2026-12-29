@@ -122,7 +122,17 @@ namespace ClaudeStudio.ControlPlane {
             return finalPath;
         }
 
+        static string FormatFileIdentity(ByHandleFileInfo info) {
+            return string.Format("{0:X8}:{1:X8}{2:X8}:{3:X8}{4:X8}", info.Volume, info.IdHigh, info.IdLow,
+                info.Created.dwHighDateTime, info.Created.dwLowDateTime);
+        }
+
         public static string CanonicalizeDirectoryPath(string rawPath) {
+            string ignored;
+            return VerifyDirectoryWithIdentity(rawPath, out ignored);
+        }
+
+        internal static string VerifyDirectoryWithIdentity(string rawPath, out string identity) {
             string candidate = ValidateLocalPathSyntax(rawPath, true);
             IntPtr h = CreateFileW(candidate, 0, 7 /* R|W|D */, IntPtr.Zero, 3 /* OPEN_EXISTING */,
                 FileFlagBackupSemantics | FileFlagOpenReparsePoint, IntPtr.Zero);
@@ -140,7 +150,9 @@ namespace ClaudeStudio.ControlPlane {
                 if ((info.Attributes & DirectoryAttr) == 0) {
                     throw new IOException("Path is not a directory: " + candidate);
                 }
-                return VerifyKernelFinalPath(h, candidate);
+                string finalPath = VerifyKernelFinalPath(h, candidate);
+                identity = FormatFileIdentity(info);
+                return finalPath;
             } finally {
                 CloseHandle(h);
             }
@@ -191,13 +203,21 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         public ProjectMountRecord RegisterProject(string rawPath, string displayName = null) {
-            string canon = CanonicalizeDirectoryPath(rawPath);
+            string identity;
+            string canon = VerifyDirectoryWithIdentity(rawPath, out identity);
             lock (gate) {
                 ProjectMountRecord existing;
-                if (projects.TryGetValue(canon, out existing)) return Clone(existing);
+                if (projects.TryGetValue(canon, out existing)) {
+                    if (!string.IsNullOrEmpty(existing.VerifiedDirectoryId) &&
+                        !string.Equals(existing.VerifiedDirectoryId, identity, StringComparison.Ordinal)) {
+                        throw new IOException("Project directory identity changed on disk (fail-closed): " + canon);
+                    }
+                    return Clone(existing);
+                }
                 var rec = new ProjectMountRecord {
                     DisplayName = string.IsNullOrWhiteSpace(displayName) ? Path.GetFileName(canon) : displayName.Trim(),
                     CanonicalPath = canon,
+                    VerifiedDirectoryId = identity,
                     WriterSpace = SpaceId.None,
                     SpaceAReadOnly = false,
                     SpaceBReadOnly = false,
@@ -224,8 +244,8 @@ namespace ClaudeStudio.ControlPlane {
             if (space != SpaceId.A && space != SpaceId.B) {
                 return new LeaseOperationResult { Ok = false, Code = "INVALID_SPACE", Message = "Space must be A or B" };
             }
-            string canon;
-            try { canon = CanonicalizeDirectoryPath(candidatePath); }
+            string canon, identity;
+            try { canon = VerifyDirectoryWithIdentity(candidatePath, out identity); }
             catch (Exception ex) {
                 return new LeaseOperationResult { Ok = false, Code = "INVALID_PATH", Message = ex.Message };
             }
@@ -237,9 +257,23 @@ namespace ClaudeStudio.ControlPlane {
                     rec = new ProjectMountRecord {
                         DisplayName = Path.GetFileName(canon),
                         CanonicalPath = canon,
+                        VerifiedDirectoryId = identity,
                         WriterSpace = SpaceId.None
                     };
-                } else { rec = Clone(previous); }
+                } else {
+                    if (!string.IsNullOrEmpty(previous.VerifiedDirectoryId) &&
+                        !string.Equals(previous.VerifiedDirectoryId, identity, StringComparison.Ordinal)) {
+                        return new LeaseOperationResult {
+                            Ok = false,
+                            Code = "IDENTITY_CHANGED",
+                            Message = "Project directory identity changed since registration (fail-closed): " + canon,
+                            CanonicalPath = canon,
+                            Holder = previous.WriterSpace
+                        };
+                    }
+                    rec = Clone(previous);
+                    rec.VerifiedDirectoryId = identity;
+                }
 
                 if (mode == ProjectAccessMode.ReadWrite) {
                     if (rec.WriterSpace != SpaceId.None && rec.WriterSpace != space) {
@@ -298,8 +332,8 @@ namespace ClaudeStudio.ControlPlane {
             if (targetSpace != SpaceId.A && targetSpace != SpaceId.B) {
                 return new LeaseOperationResult { Ok = false, Code = "INVALID_SPACE", Message = "Target space must be A or B" };
             }
-            string canon;
-            try { canon = CanonicalizeDirectoryPath(candidatePath); }
+            string canon, identity;
+            try { canon = VerifyDirectoryWithIdentity(candidatePath, out identity); }
             catch (Exception ex) {
                 return new LeaseOperationResult { Ok = false, Code = "INVALID_PATH", Message = ex.Message };
             }
@@ -308,6 +342,16 @@ namespace ClaudeStudio.ControlPlane {
                 ProjectMountRecord rec;
                 if (!projects.TryGetValue(canon, out rec)) {
                     return new LeaseOperationResult { Ok = false, Code = "NOT_REGISTERED", Message = "Project not registered", CanonicalPath = canon };
+                }
+                if (!string.IsNullOrEmpty(rec.VerifiedDirectoryId) &&
+                    !string.Equals(rec.VerifiedDirectoryId, identity, StringComparison.Ordinal)) {
+                    return new LeaseOperationResult {
+                        Ok = false,
+                        Code = "IDENTITY_CHANGED",
+                        Message = "Project directory identity changed since registration (fail-closed): " + canon,
+                        CanonicalPath = canon,
+                        Holder = rec.WriterSpace
+                    };
                 }
                 var previous = rec;
                 rec = Clone(previous);
@@ -437,6 +481,7 @@ namespace ClaudeStudio.ControlPlane {
             return new ProjectMountRecord {
                 DisplayName = r.DisplayName,
                 CanonicalPath = r.CanonicalPath,
+                VerifiedDirectoryId = r.VerifiedDirectoryId,
                 WriterSpace = r.WriterSpace,
                 SpaceAReadOnly = r.SpaceAReadOnly,
                 SpaceBReadOnly = r.SpaceBReadOnly,

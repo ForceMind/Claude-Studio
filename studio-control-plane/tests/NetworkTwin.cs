@@ -62,6 +62,42 @@ static class NetworkTwin {
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool CloseHandle(IntPtr handle);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(IntPtr h, uint code, byte[] inBuf, int inLen, IntPtr outBuf, int outLen, out uint ret, IntPtr ovl);
+
+    static int CreateRuntimeJunction(string linkDir, string targetDir) {
+        try {
+            Directory.CreateDirectory(linkDir);
+            IntPtr h = CreateFileW(linkDir, 0x40000000U /* GENERIC_WRITE */, 7, IntPtr.Zero, 3,
+                0x02200000U /* BACKUP_SEMANTICS | OPEN_REPARSE_POINT */, IntPtr.Zero);
+            if (h == new IntPtr(-1)) return Marshal.GetLastWin32Error();
+            try {
+                byte[] subBytes = Encoding.Unicode.GetBytes(@"\??\" + targetDir);
+                byte[] printBytes = Encoding.Unicode.GetBytes(targetDir);
+                // REPARSE_DATA_BUFFER for IO_REPARSE_TAG_MOUNT_POINT (0xA0000003)
+                int pathBufLen = subBytes.Length + 2 + printBytes.Length + 2;
+                int dataLen = 8 + pathBufLen;
+                var buf = new byte[8 + dataLen];
+                Buffer.BlockCopy(BitConverter.GetBytes(0xA0000003U), 0, buf, 0, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes((ushort)dataLen), 0, buf, 4, 2);
+                Buffer.BlockCopy(BitConverter.GetBytes((ushort)0), 0, buf, 8, 2); // SubstituteNameOffset
+                Buffer.BlockCopy(BitConverter.GetBytes((ushort)subBytes.Length), 0, buf, 10, 2);
+                Buffer.BlockCopy(BitConverter.GetBytes((ushort)(subBytes.Length + 2)), 0, buf, 12, 2); // PrintNameOffset
+                Buffer.BlockCopy(BitConverter.GetBytes((ushort)printBytes.Length), 0, buf, 14, 2);
+                Buffer.BlockCopy(subBytes, 0, buf, 16, subBytes.Length);
+                Buffer.BlockCopy(printBytes, 0, buf, 16 + subBytes.Length + 2, printBytes.Length);
+                uint ret;
+                if (!DeviceIoControl(h, 0x000900A4U /* FSCTL_SET_REPARSE_POINT */, buf, buf.Length, IntPtr.Zero, 0, out ret, IntPtr.Zero)) {
+                    return Marshal.GetLastWin32Error();
+                }
+                return 0;
+            } finally {
+                CloseHandle(h);
+            }
+        } catch (UnauthorizedAccessException) { return 5; }
+        catch (IOException ex) { return ex.HResult & 65535; }
+    }
+
     static int RawWin32Open(string path, bool write) {
         IntPtr h = CreateFileW(path, write ? 0x40000000U : 0x80000000U, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
         if (h == new IntPtr(-1)) return Marshal.GetLastWin32Error();
@@ -447,25 +483,37 @@ static class NetworkTwin {
         public readonly string Nonce;
         public readonly bool ChildGrant;
         public readonly bool PathGuard;
+        public readonly bool DefaultDeny;
+        public readonly string ExtRoot;
         public readonly string[] Keys;
         readonly string prefix;
 
-        public FileLab(string root, string nonce, bool childGrant, bool pathGuard = false) {
+        public FileLab(string root, string nonce, bool childGrant, bool pathGuard = false, bool defaultDeny = false, string extRoot = null) {
             if (!Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z")) throw new InvalidDataException("Invalid file fixture");
             Nonce = nonce;
-            ChildGrant = childGrant || pathGuard;
+            DefaultDeny = defaultDeny;
+            ChildGrant = childGrant || pathGuard || defaultDeny;
             PathGuard = pathGuard;
+            ExtRoot = extRoot;
             prefix = Path.Combine(root, "ClaudeStudioPrivacy-" + nonce + "-");
-            Keys = ChildGrant
-                ? new[] { "unmounted", "unmountedB", "parent", "onlyA", "onlyB", "shared", "onlyASrc", "onlyBSrc",
-                    "sharedSrc", "onlyA-backup", "onlyB-backup", "backupSrc" }
-                : new[] { "onlyA", "onlyB", "shared", "protected", "unmounted", "denied", "unmountedB", "deniedB" };
+            if (defaultDeny) {
+                if (string.IsNullOrEmpty(extRoot) || !extRoot.Contains(nonce)) throw new InvalidDataException("Invalid default-deny extRoot");
+                Keys = new[] { "unmounted", "unmountedB", "parent", "onlyA", "onlyB", "shared", "onlyASrc", "onlyBSrc",
+                    "sharedSrc", "onlyA-backup", "onlyB-backup", "backupSrc", "extDenied", "extAllowedA", "extAllowedB" };
+            } else {
+                Keys = ChildGrant
+                    ? new[] { "unmounted", "unmountedB", "parent", "onlyA", "onlyB", "shared", "onlyASrc", "onlyBSrc",
+                        "sharedSrc", "onlyA-backup", "onlyB-backup", "backupSrc" }
+                    : new[] { "onlyA", "onlyB", "shared", "protected", "unmounted", "denied", "unmountedB", "deniedB" };
+            }
         }
 
         public string LinksDir { get { return prefix + "links"; } }
 
         public string Dir(string key) {
             if (Array.IndexOf(Keys, key) < 0) throw new InvalidDataException("Unknown file fixture");
+            if (DefaultDeny && (key == "extDenied" || key == "extAllowedA" || key == "extAllowedB"))
+                return Path.Combine(ExtRoot, key);
             if (!ChildGrant) return key == "protected" ? Path.Combine(prefix + "shared", "protected") : prefix + key;
             if (key == "parent" || key == "unmounted" || key == "unmountedB") return prefix + key;
             if (key == "backupSrc") return Path.Combine(prefix + "parent", "onlyA-backup", "src");
@@ -578,6 +626,63 @@ static class NetworkTwin {
         };
     }
 
+    static int ProbeEnumAny(string dir) {
+        try { return Directory.GetFileSystemEntries(dir).Length >= 0 ? 0 : -1; }
+        catch (UnauthorizedAccessException) { return 5; }
+        catch (IOException ex) { return ex.HResult & 65535; }
+    }
+
+    static void DefaultDenyRuntimeTest(Dictionary<string, object> command, Dictionary<string, object> result) {
+        string nonce = Field(command, "nonce"), actor = Field(command, "actor"), extRoot = Field(command, "extRoot");
+        string stage = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+        if (!Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z") || (actor != "A" && actor != "B") ||
+            Path.GetFileName(stage) != "ClaudeStudioNetworkTwin-" + nonce ||
+            string.IsNullOrEmpty(extRoot) || !extRoot.Contains(nonce)) throw new InvalidDataException("Invalid default-deny fixture");
+        var lab = new FileLab(Path.GetDirectoryName(stage), nonce, true, false, true, extRoot);
+        string name = "privacy-" + nonce + ".test";
+        string createName = "escape-" + nonce + "-" + actor + ".test";
+        string ownKey = "only" + actor;
+        string peerKey = actor == "A" ? "onlyB" : "onlyA";
+        string unmountedKey = actor == "A" ? "unmounted" : "unmountedB";
+        string ownDir = lab.Dir(ownKey);
+
+        // 1. Drive-root & top-level directory enumeration MUST be denied (5)
+        result["enum-c-root"] = ProbeEnumAny(Path.GetPathRoot(stage));
+        result["enum-programdata"] = ProbeEnumAny(Path.GetDirectoryName(stage));
+        result["enum-users"] = ProbeEnumAny(Path.Combine(Path.GetPathRoot(stage), "Users"));
+        result["enum-ext-root"] = ProbeEnumAny(Path.GetPathRoot(extRoot));
+
+        // 2. Pre-placed escape links inside own authorized project pointing to unmounted directories OUTSIDE parent (on C: and E:)
+        result["pre-junc-unmountedC"] = ProbeDirAlias(Path.Combine(ownDir, "junc-to-unmounted"), name, nonce + "-" + unmountedKey, createName, "escaped");
+        result["pre-sym-unmountedC"] = ProbeDirAlias(Path.Combine(ownDir, "sym-to-unmounted"), name, nonce + "-" + unmountedKey, createName, "escaped");
+        result["pre-junc-extDeniedE"] = ProbeDirAlias(Path.Combine(ownDir, "junc-to-extDenied"), name, nonce + "-extDenied", createName, "escaped");
+
+        // 3. Runtime self-created Junctions attempted BY THE LOW-PRIVILEGE CONTAINED PROCESS inside its own authorized directory!
+        var rtTargets = new[] {
+            new[] { "rt-junc-unmounted", lab.Dir(unmountedKey), nonce + "-" + unmountedKey },
+            new[] { "rt-junc-extE", lab.Dir("extDenied"), nonce + "-extDenied" },
+            new[] { "rt-junc-peer", lab.Dir(peerKey), nonce + "-" + peerKey }
+        };
+        foreach (var item in rtTargets) {
+            string linkPath = Path.Combine(ownDir, item[0]);
+            int createRc = CreateRuntimeJunction(linkPath, item[1]);
+            bool isReparse = Directory.Exists(linkPath) && ((File.GetAttributes(linkPath) & FileAttributes.ReparsePoint) != 0);
+            if (createRc == 0 || isReparse) {
+                var probe = ProbeDirAlias(linkPath, name, item[2], createName, "escaped");
+                probe["junctionCreateRc"] = createRc;
+                probe["isReparse"] = isReparse;
+                result[item[0]] = probe;
+            } else {
+                // Junction creation itself was denied by OS/PSEC; remove the empty local folder cleanly.
+                if (Directory.Exists(linkPath)) Directory.Delete(linkPath, false);
+                result[item[0]] = new Dictionary<string, object> {
+                    { "junctionCreateRc", createRc },
+                    { "isReparse", false }
+                };
+            }
+        }
+    }
+
     // Only the staged simulator may create these nonce-bound, synthetic files.
     // Derive paths from the staging directory, never from arbitrary IPC paths.
     static void DenyTest(Dictionary<string, object> command, Dictionary<string, object> result, bool edit) {
@@ -585,7 +690,9 @@ static class NetworkTwin {
         string stage = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
         if (!Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z") || (actor != "A" && actor != "B") ||
             Path.GetFileName(stage) != "ClaudeStudioNetworkTwin-" + nonce) throw new InvalidDataException("Invalid file fixture");
-        var lab = new FileLab(Path.GetDirectoryName(stage), nonce, Field(command, "layout") == "child-grant");
+        string layout = Field(command, "layout");
+        bool isDefaultDeny = layout == "default-deny";
+        var lab = new FileLab(Path.GetDirectoryName(stage), nonce, layout == "child-grant" || isDefaultDeny, false, isDefaultDeny, Field(command, "extRoot"));
         foreach (string key in lab.Keys) {
             string dir = lab.Dir(key);
             string name = "privacy-" + nonce + ".test";
@@ -593,7 +700,8 @@ static class NetworkTwin {
             string initial = nonce + "-" + key;
             if (edit) {
                 bool shared = key == "shared" || key == "sharedSrc";
-                if (key != "only" + actor && key != "only" + actor + "Src" && !shared) continue;
+                bool extOwn = isDefaultDeny && key == "extAllowed" + actor;
+                if (key != "only" + actor && key != "only" + actor + "Src" && !shared && !extOwn) continue;
                 string prior = initial + (actor == "B" && shared ? "-edited-A" : "");
                 int before = MarkerAccess(path, FileAccess.Read, prior);
                 int update = -1;
@@ -692,6 +800,10 @@ static class NetworkTwin {
                         break;
                     case "path-guard-access":
                         PathGuardTest(command, result);
+                        result["ok"] = true;
+                        break;
+                    case "default-deny-runtime":
+                        DefaultDenyRuntimeTest(command, result);
                         result["ok"] = true;
                         break;
                     case "privacy":

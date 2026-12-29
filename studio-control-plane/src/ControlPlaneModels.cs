@@ -78,6 +78,7 @@ namespace ClaudeStudio.ControlPlane {
     public sealed class ProjectMountRecord {
         public string DisplayName { get; set; }
         public string CanonicalPath { get; set; }
+        public string VerifiedDirectoryId { get; set; }
         public SpaceId WriterSpace { get; set; }
         public bool SpaceAReadOnly { get; set; }
         public bool SpaceBReadOnly { get; set; }

@@ -55,23 +55,44 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         public static string BuildSanitizedBrief(string projectDir, SpaceId fromSpace, SpaceId toSpace, string taskSummary, string nextSteps) {
-            string repoName = string.IsNullOrWhiteSpace(projectDir) ? "(unspecified)" : Path.GetFileName(projectDir.TrimEnd('\\'));
+            string verifiedDir = null;
+            string repoName = "(unspecified)";
             string branch = "(n/a)";
             string status = "(n/a)";
             string diffStat = "(n/a)";
             string recent = "(n/a)";
 
-            // Do not let git discover and report a parent repository outside the selection.
-            if (!string.IsNullOrWhiteSpace(projectDir) &&
-                (Directory.Exists(Path.Combine(projectDir, ".git")) || File.Exists(Path.Combine(projectDir, ".git")))) {
-                branch = RunGitReadOnly(projectDir, "branch --show-current");
-                if (string.IsNullOrWhiteSpace(branch)) branch = "(detached/initial)";
-                status = RunGitReadOnly(projectDir, "status --short");
-                if (string.IsNullOrWhiteSpace(status)) status = "(clean working tree)";
-                diffStat = RunGitReadOnly(projectDir, "diff --stat");
-                if (string.IsNullOrWhiteSpace(diffStat)) diffStat = "(no unstaged diff)";
-                recent = RunGitReadOnly(projectDir, "log -n 5 --oneline");
-                if (string.IsNullOrWhiteSpace(recent)) recent = "(no commits)";
+            if (!string.IsNullOrWhiteSpace(projectDir)) {
+                try {
+                    verifiedDir = ProjectLeaseManager.CanonicalizeDirectoryPath(projectDir);
+                    repoName = Path.GetFileName(verifiedDir);
+                } catch {
+                    repoName = "(rejected unsafe project path)";
+                }
+            }
+
+            // Do not let git discover a parent repo or follow a .git symlink/junction/gitdir file outside the selection.
+            if (verifiedDir != null) {
+                string gitDir = Path.Combine(verifiedDir, ".git");
+                bool safeGitDir = false;
+                try {
+                    if (Directory.Exists(gitDir)) {
+                        ProjectLeaseManager.CanonicalizeDirectoryPath(gitDir);
+                        safeGitDir = true;
+                    }
+                } catch {
+                    safeGitDir = false;
+                }
+                if (safeGitDir) {
+                    branch = RunGitReadOnly(verifiedDir, "branch --show-current");
+                    if (string.IsNullOrWhiteSpace(branch)) branch = "(detached/initial)";
+                    status = RunGitReadOnly(verifiedDir, "status --short");
+                    if (string.IsNullOrWhiteSpace(status)) status = "(clean working tree)";
+                    diffStat = RunGitReadOnly(verifiedDir, "diff --stat");
+                    if (string.IsNullOrWhiteSpace(diffStat)) diffStat = "(no unstaged diff)";
+                    recent = RunGitReadOnly(verifiedDir, "log -n 5 --oneline");
+                    if (string.IsNullOrWhiteSpace(recent)) recent = "(no commits)";
+                }
             }
 
             var sb = new StringBuilder();

@@ -9,6 +9,8 @@ namespace ClaudeStudio.ControlPlane {
     public sealed partial class RealDesktopPsecBackend {
         readonly string labManifestDirectory;
         string[] labDeniedDirectories;
+        string[] labDefaultDenyRoots;
+        string[] labExtraReadOnly;
 
         // Only the fixed, per-run fixtures can be selected. Never accept an arbitrary path.
         public void SetLabDenials(string nonce, bool childGrant = false) {
@@ -26,7 +28,32 @@ namespace ClaudeStudio.ControlPlane {
             labDeniedDirectories = paths;
         }
 
+        public void SetLabDriveRootDefaultDeny(string nonce, string[] denyRoots, string[] extraReadOnly) {
+            if (labManifestDirectory == null || !System.Text.RegularExpressions.Regex.IsMatch(nonce, @"\A[0-9a-f]{32}\z"))
+                throw new ArgumentException("Bad default-deny lab nonce.");
+            if (denyRoots == null || denyRoots.Length == 0) throw new ArgumentException("Expected drive roots to deny.");
+            foreach (string root in denyRoots) {
+                if (string.IsNullOrEmpty(root) || !System.Text.RegularExpressions.Regex.IsMatch(root, @"\A[A-Za-z]:\\\z") || !Directory.Exists(root))
+                    throw new InvalidDataException("Expected an existing local drive root: " + root);
+            }
+            if (extraReadOnly != null) {
+                foreach (string ro in extraReadOnly) ProjectLeaseManager.CanonicalizeDirectoryPath(ro);
+            }
+            labDefaultDenyRoots = denyRoots;
+            labExtraReadOnly = extraReadOnly;
+        }
+
         partial void GetLabDeniedDirectories(ref string[] directories) { directories = labDeniedDirectories; }
+
+        partial void ApplyLabPsecOverrides(ref System.Collections.Generic.List<string> roList,
+            ref System.Collections.Generic.List<string> enumAncestors, ref string[] denied) {
+            if (labDefaultDenyRoots == null) return;
+            if (labExtraReadOnly != null) {
+                foreach (string ro in labExtraReadOnly) roList.Add(ProjectLeaseManager.CanonicalizeDirectoryPath(ro));
+            }
+            enumAncestors = null;
+            denied = labDefaultDenyRoots;
+        }
 
         public static bool VerifyLabProjectAclRejected(string path, string hostSid, string writerSid, string readerSid) {
             var recovery = new ProjectAclRecovery(new RegistryAclReceipts(), p => new WindowsProjectAclTree(p));

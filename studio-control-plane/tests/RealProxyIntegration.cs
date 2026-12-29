@@ -61,7 +61,8 @@ public static partial class RealProxyIntegration {
         if (privacy != null) report["dnsBoundary"] = "Match per-phase results with the separate host ETW report.";
         if (files != null) {
             report["selectedFaults"] = new string[0];
-            report["scenario"] = files.PathGuard ? "path-alias-reparse-guard" :
+            report["scenario"] = files.DefaultDeny ? "drive-root-default-deny" :
+                files.PathGuard ? "path-alias-reparse-guard" :
                 (files.ChildGrant ? "denied-parent-child-grant" : "explicit-file-deny-cold");
             report.Remove("healthProbe");
             report.Remove("dnsBoundary");
@@ -95,6 +96,7 @@ public static partial class RealProxyIntegration {
         bool passed = failure == null && firstFailedCheck == null && matrix.CleanupErrors.Count == 0;
         report["outcome"] = (passed ? "passed-" : "failed-") +
             (files == null ? "real-psec-wfp-proxy-integration" :
+                files.DefaultDeny ? "real-psec-default-deny" :
                 files.PathGuard ? "real-psec-path-guard" :
                 files.ChildGrant ? "real-psec-child-grant" : "real-psec-file-deny");
         report["utcFinished"] = DateTime.UtcNow.ToString("o");
