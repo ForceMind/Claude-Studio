@@ -138,6 +138,33 @@ test('两组真实合成 launcher/app 进程经 ACK 退出后同卷换入，旧�
   }
 });
 
+async function shortDirectory(directory) {
+  const { stdout } = await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    '[Console]::OutputEncoding=[Text.Encoding]::UTF8; (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:FIXTURE_DIR).ShortPath'
+  ], { windowsHide: true, env: { ...process.env, FIXTURE_DIR: directory }, timeout: 15000 });
+  return stdout.trim();
+}
+
+test('portable 8.3 TEMP: short inner path completes native handoff and preserves backup', windows, async t => {
+  const fixture = await makeCase({ expiryMs: 60000 });
+  const folder = path.dirname(fixture.inner);
+  const alias = await shortDirectory(folder);
+  if (alias.toLowerCase() === folder.toLowerCase()) {
+    assert.notEqual(process.env.GITHUB_ACTIONS, 'true', 'Windows runner must exercise an actual 8.3 alias');
+    return t.skip('No 8.3 alias on this volume');
+  }
+  assert.match(alias, /~[0-9]/);
+  fixture.args[1] = path.join(alias, 'ClaudeBrowser.exe');
+  const id = async file => (await stat(file, { bigint: true })).ino;
+  assert.equal(await id(fixture.args[1]), await id(fixture.inner));
+  const run = launch(fixture, 'short-temp');
+  const installed = await commit(fixture, run);
+  assert.equal(installed.code, 'INSTALLED');
+  assert.equal(digest(await readFile(fixture.launcher)), nextHash);
+  assert.equal(digest(await readFile(path.join(fixture.job, 'previous.exe'))), currentHash);
+  assert.equal(await readFile(fixture.profile, 'utf8'), '{"accountA":"synthetic-a","accountB":"synthetic-b","tabs":["about:blank"]}');
+});
+
 test('EOF 与错误 nonce 不提交且保留当前程序和资料', windows, async () => {
   for (const message of [null, 'COMMIT ' + '0'.repeat(64) + '\n']) {
     const fixture = await makeCase(); const run = launch(fixture); await ready(run);

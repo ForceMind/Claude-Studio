@@ -25,7 +25,7 @@ internal static class InstallActor
         {
             // inner, helper, job, sha256, expiry, scenario, current, candidate
             using (var app = Child(args[1], Args("--app", Assembly.GetExecutingAssembly().Location,
-                args[2], args[3], args[4], args[5], args[6], Process.GetCurrentProcess().Id.ToString(), args[7], args[8])))
+                args[2], args[3], args[4], args[5], args[6], Process.GetCurrentProcess().Id.ToString(), args[7], args[8], args[1])))
             {
                 string first = app.StandardOutput.ReadLine(); Forward(first);
                 if (first != null && first.StartsWith("READY "))
@@ -43,7 +43,9 @@ internal static class InstallActor
         if (args[0] == "--app")
         {
             // launcher, helper, job, sha256, expiry, scenario, launcherPid, current, candidate
-            using (var helper = Child(args[2], Args("--install", args[3], args[1], Assembly.GetExecutingAssembly().Location,
+            // Pass the original NSIS spelling even when the CLR expands the assembly location.
+            string inner = args[6] == "short-temp" ? args[10] : Assembly.GetExecutingAssembly().Location;
+            using (var helper = Child(args[2], Args("--install", args[3], args[1], inner,
                 Process.GetCurrentProcess().Id.ToString(), args[7], args[8], args[9], args[4], args[5])))
             {
                 string first = helper.StandardOutput.ReadLine(); Forward(first);
