@@ -165,6 +165,31 @@ test('portable 8.3 TEMP: short inner path completes native handoff and preserves
   assert.equal(await readFile(fixture.profile, 'utf8'), '{"accountA":"synthetic-a","accountB":"synthetic-b","tabs":["about:blank"]}');
 });
 
+test('portable 8.3 TEMP: reject traversal, junctions and unrelated callers', windows, async t => {
+  const fixture = await makeCase();
+  const alias = await shortDirectory(path.dirname(fixture.inner));
+  if (alias.toLowerCase() === path.dirname(fixture.inner).toLowerCase()) {
+    assert.notEqual(process.env.GITHUB_ACTIONS, 'true');
+    return t.skip('No 8.3 alias on this volume');
+  }
+  const junction = path.join(fixture.installDir, 'inner-junction');
+  await symlink(path.dirname(fixture.inner), junction, 'junction');
+  const args = ['--install', fixture.job, fixture.launcher, fixture.inner, String(process.pid), String(process.ppid),
+    '1.0.0', '1.0.1', nextHash, String(Date.now() + 30000)];
+  for (const [input, expected] of [
+    [alias + '\\..\\inner\\ClaudeBrowser.exe', 'UNSAFE_PATH'],
+    [path.join(await shortDirectory(junction), 'ClaudeBrowser.exe'), 'REPARSE_PATH'],
+    [path.join(alias, 'ClaudeBrowser.exe'), 'PROCESS_IMAGE_MISMATCH']
+  ]) {
+    args[3] = input;
+    await assert.rejects(execute(fixture.helperFile, args, { windowsHide: true }), error => {
+      assert.equal(JSON.parse(error.stdout.trim().slice(7)).code, expected);
+      return true;
+    });
+    await oldPreserved(fixture);
+  }
+});
+
 test('EOF 与错误 nonce 不提交且保留当前程序和资料', windows, async () => {
   for (const message of [null, 'COMMIT ' + '0'.repeat(64) + '\n']) {
     const fixture = await makeCase(); const run = launch(fixture); await ready(run);

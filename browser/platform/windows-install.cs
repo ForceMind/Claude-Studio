@@ -40,6 +40,8 @@ internal static partial class WindowsAuthenticode
     private static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, uint size, uint flags);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern uint GetDriveType(string root);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint capacity);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint pid);
     [DllImport("kernel32.dll")]
@@ -68,20 +70,38 @@ internal static partial class WindowsAuthenticode
     {
         Require(NowMs() < expiry, "INSTALL_EXPIRED");
     }
-    private static string LocalPath(string input)
+    private static void CheckLocalSpelling(string input)
     {
         Require(input != null && input.Length >= 4 && input.Length < 260
             && Regex.IsMatch(input, @"\A[A-Za-z]:\\") && input.IndexOf('/') < 0
             && input.IndexOf(':', 2) < 0 && !Regex.IsMatch(input, @"[\x00-\x1F]"), "UNSAFE_PATH");
-        string full = Path.GetFullPath(input);
-        Require(SamePath(full, input) && GetDriveType(full.Substring(0, 3)) == 3, "UNSAFE_PATH");
-        string[] parts = full.Substring(3).Split('\\');
+        Require(GetDriveType(input.Substring(0, 3)) == 3, "UNSAFE_PATH");
+        string[] parts = input.Substring(3).Split('\\');
         foreach (string part in parts)
         {
             Require(part.Length > 0 && part != "." && part != ".." && !part.EndsWith(".") && !part.EndsWith(" ")
                 && !Regex.IsMatch(part, @"\A(?:\$Recycle\.Bin|RECYCLER|RECYCLED|CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?\z", RegexOptions.IgnoreCase), "UNSAFE_PATH");
         }
+    }
+    private static string LocalPath(string input)
+    {
+        CheckLocalSpelling(input);
+        string full = Path.GetFullPath(input);
+        Require(SamePath(full, input), "UNSAFE_PATH");
         return full;
+    }
+
+    // NSIS can inherit an 8.3 TEMP. Expand only existing directory aliases, never
+    // normalize traversal, resolve links or relax the launcher/job path checks.
+    private static string PortableInnerPath(string input)
+    {
+        if (input == null || !Regex.IsMatch(input, @"~[0-9]")) return LocalPath(input);
+        CheckLocalSpelling(input);
+        Require(SamePath(Path.GetFileName(input), "ClaudeBrowser.exe"), "UNSAFE_PATH");
+        var name = new StringBuilder(260);
+        uint length = GetLongPathName(input, name, (uint)name.Capacity);
+        Require(length > 0 && length < name.Capacity, "UNSAFE_PATH");
+        return LocalPath(name.ToString());
     }
     private static FileIdentity Identity(SafeFileHandle handle, bool directory)
     {
@@ -162,7 +182,7 @@ internal static partial class WindowsAuthenticode
         internal readonly IntPtr Handle;
         internal readonly uint Id, ParentId;
         internal readonly long Created;
-        internal PinnedProcess(uint id, string image)
+        internal PinnedProcess(uint id, string image, bool portableInner = false)
         {
             Id = id; Handle = OpenProcess(0x00101000, false, id); // SYNCHRONIZE | QUERY_LIMITED_INFORMATION
             Require(Handle != IntPtr.Zero, "PROCESS_UNAVAILABLE");
@@ -170,7 +190,9 @@ internal static partial class WindowsAuthenticode
             {
                 Require(WaitForSingleObject(Handle, 0) == 0x102, "PROCESS_ALREADY_EXITED");
                 var name = new StringBuilder(32768); uint size = (uint)name.Capacity;
-                Require(QueryFullProcessImageName(Handle, 0, name, ref size) && SamePath(LocalPath(name.ToString()), image), "PROCESS_IMAGE_MISMATCH");
+                Require(QueryFullProcessImageName(Handle, 0, name, ref size), "PROCESS_IMAGE_MISMATCH");
+                string actual = portableInner ? PortableInnerPath(name.ToString()) : LocalPath(name.ToString());
+                Require(SamePath(actual, image), "PROCESS_IMAGE_MISMATCH");
                 long exited, kernel, user, created;
                 Require(GetProcessTimes(Handle, out created, out exited, out kernel, out user), "PROCESS_UNAVAILABLE");
                 Created = created;
@@ -432,7 +454,7 @@ internal static partial class WindowsAuthenticode
         {
             Require(Environment.Is64BitProcess && EmbeddedInstallPins.Length > 0, "INSTALL_DISABLED");
             Require(args.Length == 10, "INVALID_ARGUMENTS");
-            string job = LocalPath(args[1]); launcher = LocalPath(args[2]); string innerImage = LocalPath(args[3]);
+            string job = LocalPath(args[1]); launcher = LocalPath(args[2]); string innerImage = PortableInnerPath(args[3]);
             string installDir = Path.GetDirectoryName(launcher), work = Path.Combine(installDir, ".browser-local", "update-install");
             Require(SamePath(Path.GetFileName(launcher), "ClaudeBrowser.exe") && SamePath(Path.GetFileName(innerImage), "ClaudeBrowser.exe")
                 && !SamePath(launcher, innerImage) && SamePath(Path.GetDirectoryName(job), work)
@@ -456,7 +478,7 @@ internal static partial class WindowsAuthenticode
             helperImage = new LockedFile(helper, false, 5, false);
             VerifySignature(helper, helperImage.Stream, pins);
 #endif
-            caller = new PinnedProcess(appPid, innerImage); launcherProcess = new PinnedProcess(launcherPid, launcher);
+            caller = new PinnedProcess(appPid, innerImage, portableInner: true); launcherProcess = new PinnedProcess(launcherPid, launcher);
             self = new PinnedProcess((uint)Process.GetCurrentProcess().Id, helper);
             Require(self.ParentId == appPid && caller.ParentId == launcherPid && launcherProcess.Created <= caller.Created
                 && caller.Created <= self.Created, "CALLER_PROCESS_MISMATCH");
