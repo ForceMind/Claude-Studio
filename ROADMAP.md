@@ -1,5 +1,11 @@
 # Windows 同桌面双空间路线图
 
+## Windows 正式更新源验收
+
+- 目标为安装版和便携版从 0.12.0 原包更新到 0.12.1。已核对 GitHub 发布附件摘要、更新分支 `93499b5` 和两版清单序号 4。
+- 使用两个独立的 GitHub 托管 Windows 运行器，分别验证启动自动检查、确认下载和安装、实际替换、无人补启动的新进程、再次启动后的合成 A/B 登录、账号设置及四个标签。不接入个人资料，不更换本机程序。
+- 待运行。工作流保留在浏览器分支，推送验收脚本或测试版本清单会触发。
+
 ## Windows 0.12.1 项目签名版发布
 
 - [v0.12.1](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.12.1) 绑定 `1c41332`。[Windows CI](https://github.com/ForceMind/Claude-Studio/actions/runs/52476236503) 通过。安装版、便携版和 [SHA256SUMS.txt](https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.1/SHA256SUMS.txt) 已公开，GitHub 附件大小和摘要与本地一致。

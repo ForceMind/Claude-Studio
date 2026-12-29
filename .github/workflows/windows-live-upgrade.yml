@@ -1,0 +1,33 @@
+name: Windows live upgrade
+on:
+  push:
+    branches: [claude-browser]
+    paths:
+      - .github/workflows/windows-live-upgrade.yml
+      - tools/windows-upgrade/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    if: github.repository == 'ForceMind/Claude-Studio' && github.ref == 'refs/heads/claude-browser'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [setup, portable]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6.1.0
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+      - name: Exercise signed release and live updater
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: node tools/windows-upgrade/live-upgrade.mjs ${{ matrix.edition }}
