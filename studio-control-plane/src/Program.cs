@@ -341,7 +341,11 @@ namespace ClaudeStudio.ControlPlane {
                     bool rejScheme = !engine.DeliverOAuthCallback(SpaceId.B, "https://evil.example/cb?code=1", out cbPid, out cbMsg);
                     bool rejQuote = !engine.DeliverOAuthCallback(SpaceId.B, "claude://auth?code=a\"b", out cbPid, out cbMsg);
                     bool rejStoppedA = !engine.DeliverOAuthCallback(SpaceId.A, "claude://auth/callback?code=SECRET_A_999&state=STATE_A", out cbPid, out cbMsg);
-                    bool okLiveB = engine.DeliverOAuthCallback(SpaceId.B, "claude://auth/callback?code=SECRET_B_777&state=STATE_B", out cbPid, out cbMsg);
+                    string validUrl = "claude://auth/callback?code=SECRET_B_777&state=STATE_B";
+                    string normalized;
+                    bool validSyntax = OAuthCallbackRouter.ValidateAndSanitizeCallbackUrl(validUrl, out normalized, out cbMsg);
+                    string sanitized = OAuthCallbackRouter.BuildRedactedPreview(normalized);
+                    bool rejectUnbound = !engine.DeliverOAuthCallback(SpaceId.B, validUrl, out cbPid, out cbMsg) && cbPid == 0;
                     bool auditSecretLeaked = false;
                     foreach (var logItem in engine.GetAuditLog()) {
                         if (logItem.Message.IndexOf("SECRET_B_777", StringComparison.Ordinal) >= 0 ||
@@ -349,7 +353,8 @@ namespace ClaudeStudio.ControlPlane {
                             auditSecretLeaked = true;
                         }
                     }
-                    checks["oauthCallbackValidationAndSecretRedaction"] = rejScheme && rejQuote && rejStoppedA && okLiveB && !auditSecretLeaked;
+                    checks["oauthCallbackValidationAndSecretRedaction"] = rejScheme && rejQuote && rejStoppedA && validSyntax &&
+                        rejectUnbound && !sanitized.Contains("SECRET_B_777") && !sanitized.Contains("STATE_B") && !auditSecretLeaked;
 
                     string cfgTempPath = Path.Combine(tempRoot, "studio-config.json");
                     string cfgErr;

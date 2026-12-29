@@ -12,7 +12,7 @@ namespace ClaudeStudio.Twin {
     // High-fidelity synthetic Claude Desktop Twin (Electron-style multi-process GUI client).
     // Mirrors official Claude Desktop flags, directory structure, OAuth PKCE flow, SSE streaming,
     // MCP helper child process, and integrated Claude Code CLI spawning — with ZERO official binaries.
-    public static class ClaudeDesktopTwinProgram {
+    public static partial class ClaudeDesktopTwinProgram {
         [DllImport("user32.dll")]
         static extern bool IsWindowVisible(IntPtr hWnd);
 
@@ -30,6 +30,7 @@ namespace ClaudeStudio.Twin {
             public string ProcessType = "main";
             public string ReceiptPath = "";
             public string AutomationDir = "";
+            public bool PreviewMail;
             public int SentinelTcp;
             public int SentinelUdp;
             public int PeerProxy;
@@ -84,6 +85,7 @@ namespace ClaudeStudio.Twin {
                     case "--type": opt.ProcessType = v; break;
                     case "--receipt": opt.ReceiptPath = v; break;
                     case "--automation-dir": opt.AutomationDir = v; break;
+                    case "--preview-mail": opt.PreviewMail = v == "1"; break;
                     case "--sentinel-tcp": int.TryParse(v, out opt.SentinelTcp); break;
                     case "--sentinel-udp": int.TryParse(v, out opt.SentinelUdp); break;
                     case "--peer-proxy": int.TryParse(v, out opt.PeerProxy); break;
@@ -304,6 +306,9 @@ namespace ClaudeStudio.Twin {
                 int proxyPort = TwinUtil.ParseProxyPort(opt.ProxyServer);
                 string acceptLang = AcceptLanguageFor(opt.Lang);
                 var session = LoadSession(opt.UserDataDir);
+                if (opt.PreviewMail && !string.IsNullOrEmpty(session.AccessToken) &&
+                    !Preview.PreviewLogin.Identity(opt.Space).Matches(session.Email, session.AccountUuid, session.OrgUuid))
+                    return 3;
                 StreamHandle activeStream = null;
 
                 bool isSpaceA = string.Equals(opt.Space, "A", StringComparison.OrdinalIgnoreCase);
@@ -418,6 +423,13 @@ namespace ClaudeStudio.Twin {
                     Application.DoEvents();
 
                     if (string.IsNullOrEmpty(opt.AutomationDir)) {
+                        if (opt.PreviewMail) {
+                            StartMailbox(form, opt, () => session, updated => {
+                                session = updated;
+                                refreshHeader();
+                                appendUi("模拟登录成功 · " + session.Email);
+                            });
+                        }
                         appendUi("Interactive Claude Desktop Twin ready. (No official binary touched)");
                         Application.Run(form);
                         if (activeStream != null) activeStream.Dispose();

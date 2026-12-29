@@ -45,12 +45,14 @@ namespace ClaudeStudio.ControlPlane {
         public string CustomClaudeExePath { get { return customClaudeExePath; } set { customClaudeExePath = value ?? ""; } }
 
         public bool LaunchTwinPreviewForSpace(SpaceId id, string projectDir, out string message) {
+            if (IsLiveBackend) { message = "仅可在安全预览模式打开模拟窗口。"; return false; }
             var cfg = GetConfig(id);
             bool ok = twinLauncher.LaunchPreviewWindow(clientAdapter, cfg, projectDir, out message);
             AddAudit("TWIN_LAUNCH", id.ToString(), message);
             Notify();
             return ok;
         }
+        internal PreviewMailbox Mailbox(SpaceId id) { return twinLauncher.Mailbox(id); }
         public bool IsLiveBackend { get { return liveBackend != null; } }
         public string UpstreamHost { get { return upstreamHost; } }
         public int UpstreamPort { get { return upstreamPort; } }
@@ -66,6 +68,7 @@ namespace ClaudeStudio.ControlPlane {
 
         public StudioEngine(ISpaceRuntimeBackend backend = null, LiveSessionMode mode = LiveSessionMode.PreviewOnly) {
             liveBackend = backend;
+            twinLauncher.MailAudit = (id, result) => AddAudit("PREVIEW_MAIL", id.ToString(), result);
             sessionMode = mode;
             if (liveBackend != null) {
                 if (mode == LiveSessionMode.EphemeralLab) modeLabel = "临时实机双空间模式 (关窗全清 · 零残留)";
@@ -217,6 +220,12 @@ namespace ClaudeStudio.ControlPlane {
             if (!OAuthCallbackRouter.ValidateAndSanitizeCallbackUrl(rawCallbackUrl, out normalized, out valErr)) {
                 message = valErr;
                 AddAudit("OAUTH_REJECT", id.ToString(), "Rejected OAuth callback: " + valErr);
+                Notify();
+                return false;
+            }
+            if (liveBackend == null) {
+                message = "模拟登录仅接受对应独立邮箱的本次确认。";
+                AddAudit("OAUTH_REJECT", id.ToString(), message);
                 Notify();
                 return false;
             }
@@ -590,6 +599,14 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         public SpaceRuntimeSnapshot DisconnectSpaceNetworkOnly(SpaceId id) {
+            var mailbox = Mailbox(id);
+            if (mailbox != null) {
+                mailbox.SetOffline(true);
+                if (IsSpaceStopped(id)) {
+                    Notify();
+                    return GetSnapshot(id);
+                }
+            }
             if (liveBackend != null && !IsSpaceStopped(id)) {
                 string note;
                 liveBackend.RevokeProxyException(id, out note);
@@ -618,6 +635,12 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         public SpaceRuntimeSnapshot ReconnectSpaceNetwork(SpaceId id) {
+            var mailbox = Mailbox(id);
+            if (mailbox != null && IsSpaceStopped(id)) {
+                mailbox.SetOffline(false);
+                Notify();
+                return GetSnapshot(id);
+            }
             if (liveBackend != null && !IsSpaceStopped(id)) {
                 int ownerPid; string openNote;
                 if (liveBackend.OpenProxyException(id, out ownerPid, out openNote)) {
@@ -658,6 +681,7 @@ namespace ClaudeStudio.ControlPlane {
                     AddAudit("RECONNECT", id.ToString(), "Reopened dynamic exception E for Space " + id + " on port " + st.ProxyPort);
                 }
             }
+            if (healthyNow && mailbox != null) mailbox.SetOffline(false);
             Notify();
             return GetSnapshot(id);
         }

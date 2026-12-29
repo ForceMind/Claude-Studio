@@ -17,7 +17,7 @@ $deskExe = Join-Path $OutDir 'ClaudeDesktopTwin.exe'
 $o1 = & $csc /nologo /platform:x64 /target:exe /optimize+ /warn:4 /reference:System.Web.Extensions.dll "/out:$cliExe" $shared (Join-Path $srcDir 'ClaudeCliTwin.cs') 2>&1
 if ($LASTEXITCODE -ne 0) { throw ("ClaudeCliTwin build failed:`n" + ($o1 -join "`n")) }
 
-$o2 = & $csc /nologo /platform:x64 /target:winexe /optimize+ /warn:4 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "/out:$deskExe" $shared (Join-Path $srcDir 'ClaudeDesktopTwin.cs') 2>&1
+$o2 = & $csc /nologo /platform:x64 /target:winexe /optimize+ /warn:4 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "/out:$deskExe" $shared (Join-Path $srcDir 'PreviewLogin.cs') (Join-Path $srcDir 'DesktopMailbox.cs') (Join-Path $srcDir 'ClaudeDesktopTwin.cs') 2>&1
 if ($LASTEXITCODE -ne 0) { throw ("ClaudeDesktopTwin build failed:`n" + ($o2 -join "`n")) }
 
 [pscustomobject]@{

@@ -102,6 +102,19 @@ namespace ClaudeStudio.ControlPlane {
     // (never touches official clients, never modifies system accounts/WFP/port 10810).
     public sealed class InteractiveTwinLauncher : IDisposable {
         readonly Dictionary<SpaceId, Process> activeWindows = new Dictionary<SpaceId, Process>();
+        readonly Dictionary<SpaceId, PreviewMailbox> mailboxes = new Dictionary<SpaceId, PreviewMailbox>();
+        internal Action<SpaceId, string> MailAudit;
+        internal PreviewMailbox Mailbox(SpaceId id) {
+            PreviewMailbox mailbox;
+            return mailboxes.TryGetValue(id, out mailbox) ? mailbox : null;
+        }
+
+        void Forget(SpaceId id, Process process) {
+            mailboxes[id].Stop();
+            mailboxes.Remove(id);
+            activeWindows.Remove(id);
+            process.Dispose();
+        }
         readonly string sandboxTempRoot;
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -121,8 +134,7 @@ namespace ClaudeStudio.ControlPlane {
             message = null;
             if (!activeWindows.TryGetValue(id, out process)) return null;
             if (process.HasExited) {
-                activeWindows.Remove(id);
-                process.Dispose();
+                Forget(id, process);
                 return null;
             }
             message = "空间 " + id + " 的模拟窗口尚未就绪或未能切到前台，未重复启动。";
@@ -169,7 +181,9 @@ namespace ClaudeStudio.ControlPlane {
             string args = adapter.BuildDesktopLaunchArgs(cfg, userDataDir, cliCfgDir, projectDir, "api.claude-twin.test", "");
             var psi = new ProcessStartInfo {
                 FileName = adapter.DesktopExecutablePath,
-                Arguments = args,
+                Arguments = args + " --preview-mail=1",
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
                 UseShellExecute = false
             };
             foreach (var kv in adapter.BuildIsolatedCliEnvironment(cfg, cliCfgDir, "api.claude-twin.test", "")) {
@@ -177,6 +191,12 @@ namespace ClaudeStudio.ControlPlane {
             }
             var proc = Process.Start(psi);
             activeWindows[cfg.Id] = proc;
+            SpaceId id = cfg.Id;
+            var mailbox = new PreviewMailbox(proc, id, result => {
+                if (MailAudit != null) MailAudit(id, result);
+            });
+            mailboxes[id] = mailbox;
+            mailbox.Check();
             message = string.Format("已启动 Space {0} 合成模拟窗口 (PID={1}, user-data-dir={2})", cfg.Id, proc.Id, userDataDir);
             return true;
         }
@@ -192,8 +212,7 @@ namespace ClaudeStudio.ControlPlane {
                 }
             } catch (InvalidOperationException) { if (!process.HasExited) return false; }
             catch (System.ComponentModel.Win32Exception) { return false; }
-            activeWindows.Remove(id);
-            process.Dispose();
+            Forget(id, process);
             return true;
         }
 

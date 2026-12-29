@@ -36,6 +36,8 @@ try {
         (Join-Path $srcDir 'PersistentAccountPair.cs'),
         (Join-Path $srcDir 'LiveSessionHost.cs'),
         (Join-Path $srcDir 'ClientAdapter.cs'),
+        (Join-Path $repoRoot 'studio-twin-clients\src\PreviewLogin.cs'),
+        (Join-Path $srcDir 'PreviewMailbox.cs'),
         (Join-Path $srcDir 'UpstreamProtocolProbe.cs'),
         (Join-Path $srcDir 'EmbeddedProxyRelay.cs'),
         (Join-Path $srcDir 'NtfsSingleWriterEnforcer.cs'),

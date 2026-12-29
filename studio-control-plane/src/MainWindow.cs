@@ -16,7 +16,7 @@ using MediaColor = System.Windows.Media.Color;
 using MediaBrush = System.Windows.Media.SolidColorBrush;
 
 namespace ClaudeStudio.ControlPlane {
-    public sealed class MainWindow : Window {
+    public sealed partial class MainWindow : Window {
         [DllImport("user32.dll", SetLastError = true)]
         static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
         [DllImport("user32.dll", SetLastError = true)]
@@ -53,6 +53,12 @@ namespace ClaudeStudio.ControlPlane {
             public TextBlock WfpText;
             public TextBlock PortDnsText;
             public TextBlock NoteText;
+            public Button Twin;
+            public TextBlock MailStatus;
+            public TextBlock NetworkState;
+            public Button Cut;
+            public Button Recover;
+            public bool NetworkBlocked;
         }
         readonly Dictionary<SpaceId, SpaceCardUi> cardUi = new Dictionary<SpaceId, SpaceCardUi>();
 
@@ -465,7 +471,7 @@ namespace ClaudeStudio.ControlPlane {
             var subTitleText = new TextBlock { FontSize = 11.5, Foreground = HexBrush("#94A3B8"), Margin = new Thickness(0, 2, 0, 0) };
             var titleStack = new StackPanel();
             titleStack.Children.Add(titleText);
-            titleStack.Children.Add(subTitleText);
+            if (engine.IsLiveBackend) titleStack.Children.Add(subTitleText);
             header.Children.Add(titleStack);
             body.Children.Add(header);
 
@@ -473,10 +479,11 @@ namespace ClaudeStudio.ControlPlane {
             var wfpText = new TextBlock { FontSize = 11.5, Foreground = HexBrush("#CBD5E1"), Margin = new Thickness(0, 2, 0, 2) };
             var portDnsText = new TextBlock { FontSize = 11.5, Foreground = HexBrush("#CBD5E1"), Margin = new Thickness(0, 2, 0, 2) };
             var noteText = new TextBlock { FontSize = 11, Foreground = HexBrush("#94A3B8"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 8), MinHeight = 26 };
-            body.Children.Add(sidText);
-            body.Children.Add(wfpText);
-            body.Children.Add(portDnsText);
-            body.Children.Add(noteText);
+            var details = engine.IsLiveBackend ? body : new StackPanel();
+            details.Children.Add(sidText);
+            details.Children.Add(wfpText);
+            details.Children.Add(portDnsText);
+            details.Children.Add(noteText);
 
             var actions = new WrapPanel();
             string startLabel = engine.IsLiveBackend ? "▶ 启动 / 聚焦真实 Claude" : "启动 / 聚焦";
@@ -490,15 +497,38 @@ namespace ClaudeStudio.ControlPlane {
             cutBtn.Click += (s, e) => engine.DisconnectSpaceNetworkOnly(id);
             var recBtn = MakeButton("恢复代理", "#047857", "#FFFFFF");
             recBtn.Click += (s, e) => engine.ReconnectSpaceNetwork(id);
-            var stopBtn = MakeButton("停止并回收", "#475569", "#FFFFFF");
+            var stopBtn = engine.IsLiveBackend ? MakeButton("停止并回收", "#475569", "#FFFFFF")
+                : MailButton("Stop" + id, "停止", SpaceId.None);
             stopBtn.Click += (s, e) => engine.StopSpaceAndRollback(id);
 
-            actions.Children.Add(startBtn);
-            actions.Children.Add(cutBtn);
-            actions.Children.Add(recBtn);
-            actions.Children.Add(stopBtn);
-            if (!engine.IsLiveBackend) {
-                var twinBtn = MakeButton("模拟桌面预览", "#1D4ED8", "#FFFFFF");
+            Button twinBtn = null;
+            TextBlock mailStatus = null, networkState = null;
+            if (engine.IsLiveBackend) {
+                actions.Children.Add(startBtn);
+                actions.Children.Add(cutBtn);
+                actions.Children.Add(recBtn);
+                actions.Children.Add(stopBtn);
+            } else {
+                titleText.FontSize = 19;
+                pillBorder.VerticalAlignment = VerticalAlignment.Center;
+                mailStatus = MailText("", 17, "#F8FAFC");
+                body.Children.Add(mailStatus);
+                var locale = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
+                subTitleText.FontSize = 14;
+                subTitleText.VerticalAlignment = VerticalAlignment.Center;
+                subTitleText.Foreground = HexBrush("#B6C5D8");
+                foreach (Button control in new[] { cutBtn, recBtn }) {
+                    DockPanel.SetDock(control, Dock.Right);
+                    control.Background = HexBrush("#1E293B");
+                    control.Foreground = HexBrush("#CBD5E1");
+                    control.BorderBrush = HexBrush("#64748B");
+                    control.BorderThickness = new Thickness(1);
+                    control.Template = MailButtonTemplate;
+                    locale.Children.Add(control);
+                }
+                locale.Children.Add(subTitleText);
+                body.Children.Add(locale);
+                twinBtn = MailButton("Launch" + id, "启动模拟窗口 " + id, id);
                 twinBtn.Click += (s, e) => {
                     string msg;
                     if (!engine.LaunchTwinPreviewForSpace(id, projectPathBox != null ? projectPathBox.Text : "", out msg)) {
@@ -506,14 +536,29 @@ namespace ClaudeStudio.ControlPlane {
                     }
                 };
                 actions.Children.Add(twinBtn);
+                var open = MailButton("OpenMail" + id, "打开邮箱", SpaceId.None);
+                open.Click += (s, e) => SelectMailbox(id);
+                actions.Children.Add(open);
+                actions.Children.Add(stopBtn);
+                foreach (Button action in actions.Children) action.Width = 127;
+                cutBtn.Name = "Cut" + id;
+                recBtn.Name = "Recover" + id;
+                networkState = MailText("", 12, "#CBD5E1");
+                startBtn.Content = "启动网络演练";
+                details.Children.Insert(0, startBtn);
             }
             body.Children.Add(actions);
+            if (!engine.IsLiveBackend)
+                body.Children.Add(new Expander { Header = networkState, Foreground = MediaBrushes.White,
+                    Content = new ScrollViewer { Content = details, MaxHeight = 145, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } });
 
             outer.Children.Add(body);
             card.Child = outer;
             cardUi[id] = new SpaceCardUi {
                 TitleText = titleText, SubTitleText = subTitleText,
                 StatePill = pillText, StatePillBorder = pillBorder,
+                Twin = twinBtn, MailStatus = mailStatus, NetworkState = networkState,
+                Cut = cutBtn, Recover = recBtn,
                 SidText = sidText, WfpText = wfpText, PortDnsText = portDnsText, NoteText = noteText
             };
             return card;
@@ -523,10 +568,16 @@ namespace ClaudeStudio.ControlPlane {
             var tabs = new TabControl { Background = HexBrush("#1E293B"), BorderBrush = HexBrush("#334155"), Foreground = MediaBrushes.White };
             tabs.Items.Add(new TabItem { Header = "空间与代理设置", Content = BuildSettingsTab() });
             tabs.Items.Add(new TabItem { Header = "项目单写者 & 静态模板", Content = BuildProjectsTab() });
-            tabs.Items.Add(new TabItem { Header = "OAuth 回调定向路由", Content = BuildOAuthCallbackTab() });
+            if (engine.IsLiveBackend) {
+                tabs.Items.Add(new TabItem { Header = "OAuth 回调定向路由", Content = BuildOAuthCallbackTab() });
+            } else {
+                mailboxTab = new TabItem { Header = "邮箱与登录", Content = BuildMailboxPanel() };
+                tabs.Items.Add(mailboxTab);
+            }
             tabs.Items.Add(new TabItem { Header = "纯文本 Handoff 抽屉", Content = BuildHandoffTab() });
             tabs.Items.Add(new TabItem { Header = "5 项语言/时区 & 脱敏诊断", Content = BuildDiagnosticsTab() });
             tabs.Items.Add(new TabItem { Header = "审计与回滚日志", Content = BuildAuditTab() });
+            if (!engine.IsLiveBackend) StylePreviewTabs(tabs);
             return tabs;
         }
 
@@ -976,7 +1027,12 @@ namespace ClaudeStudio.ControlPlane {
                 ui.PortDnsText.Text = string.Format("专用入口: {0}{1} | 系统 DNS 代发: {2} | PID: {3}",
                     snap.ProxyPort > 0 ? ("127.0.0.1:" + snap.ProxyPort) : "(未分配)", proxyExtra, snap.DnsSendCount, snap.Pid);
                 ui.NoteText.Text = snap.LastNote;
+                if (!engine.IsLiveBackend) {
+                    ui.NetworkState.Text = "网络演练 · " + pillLabel;
+                    ui.NetworkBlocked = snap.State == SpaceNetworkState.FaultCutoff || snap.State == SpaceNetworkState.ColdBlocked;
+                }
             }
+            if (!engine.IsLiveBackend) RefreshMailbox();
         }
 
         public void RefreshAllUi() {
