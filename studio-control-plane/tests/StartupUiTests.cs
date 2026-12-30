@@ -21,7 +21,7 @@ using SplitPolicyReview;
 using Forms = System.Windows.Forms;
 using IO = System.IO;
 
-static class StartupUiTests {
+static partial class StartupUiTests {
     static readonly string Bin = AppDomain.CurrentDomain.BaseDirectory;
     static readonly string Twin = IO.Path.Combine(Bin, "ClaudeDesktopTwin.exe");
     static readonly List<object> Results = new List<object>();
@@ -224,65 +224,85 @@ static class StartupUiTests {
         Console.Error.WriteLine("Returned " + entry + " " + id);
     }
 
+    static SpaceRuntimeSnapshot StartB(StudioEngine engine, Twins twins, MainWindow window, Dialogs dialogs) {
+        Invoke(window, SpaceId.B, "button");
+        var b = engine.GetSnapshot(SpaceId.B);
+        Check(dialogs.Count == 0 && b.State == SpaceNetworkState.ColdBlocked && StartupCalls.Current.Complete &&
+            Responds(twins.B, b), "B baseline");
+        dialogs.CheckB = () => {
+            var current = engine.GetSnapshot(SpaceId.B);
+            return current.Pid == b.Pid && current.WindowHandle == b.WindowHandle &&
+                current.State == b.State && current.LastTransitionUtc == b.LastTransitionUtc &&
+                twins.AttemptsB == 1 && twins.StopsB == 0 && Responds(twins.B, b);
+        };
+        return b;
+    }
+
+    static void ExerciseEntry(StudioEngine engine, Twins twins, SpaceRuntimeSnapshot b, Dialogs dialogs,
+        string entry, Action start) {
+        foreach (string op in new[] { "enumerate", "attributes" }) {
+            int before = dialogs.Count, attempts = twins.AttemptsA;
+            dialogs.BWhileOpen = false;
+            twins.Fault = op;
+            start();
+            string expected = "空间 A 启动失败。" + (op == "enumerate" ? "无法枚举上级目录" : "无法读取目录属性") +
+                "，已中止构建文件隔离策略。请检查目录是否存在及读取权限后重试。";
+            Check(dialogs.Count == before + 1 && dialogs.Title == "启动异常" && dialogs.Body == expected,
+                entry + "/" + op + " expected one matching visible warning");
+            var failed = engine.GetSnapshot(SpaceId.A);
+            Check(twins.AttemptsA == attempts + 1 && twins.FailedOperation == op && Metadata.Hits == 1 &&
+                !Metadata.UnexpectedCall && StartupCalls.Current.None && twins.A == null &&
+                failed.State == SpaceNetworkState.Stopped && failed.Pid == 0 && failed.WindowHandle == 0,
+                entry + "/" + op + " A was not stopped");
+            Check(dialogs.BWhileOpen && dialogs.CheckB(), entry + "/" + op + " B continuity during failure");
+            Results.Add(new { entry, op, outcome = "blocked", title = dialogs.Title, message = dialogs.Body,
+                calls = StartupCalls.Current, bPid = b.Pid, bHwnd = b.WindowHandle, bDuringDialog = dialogs.BWhileOpen,
+                bResponsive = true, aPid = failed.Pid, aState = failed.State.ToString() });
+        }
+
+        // Remove only the injected fault. Retry through the same entry, keeping B alive.
+        int count = dialogs.Count, prior = twins.AttemptsA;
+        twins.Fault = null;
+        start();
+        var a = engine.GetSnapshot(SpaceId.A);
+        Check(twins.AttemptsA == prior + 1 && twins.FailedOperation == null && Metadata.Hits == 0 &&
+            !Metadata.UnexpectedCall && StartupCalls.Current.Complete && dialogs.Count == count &&
+            a.State == SpaceNetworkState.ColdBlocked && a.Pid != b.Pid && a.WindowHandle != b.WindowHandle &&
+            Responds(twins.A, a) && dialogs.CheckB(), entry + " retry");
+        Results.Add(new { entry, outcome = "retried", calls = StartupCalls.Current,
+            bPid = b.Pid, bHwnd = b.WindowHandle, bResponsive = true, aPid = a.Pid,
+            aHwnd = a.WindowHandle, aState = a.State.ToString(), aResponsive = true });
+        engine.StopSpaceAndRollback(SpaceId.A);
+        Check(engine.IsSpaceStopped(SpaceId.A) && twins.A == null && dialogs.CheckB(), entry + " A only stop");
+    }
+
     static void Exercise(StudioEngine engine, Twins twins, MainWindow window) {
         using (var dialogs = new Dialogs()) {
-            Invoke(window, SpaceId.B, "button");
-            var b = engine.GetSnapshot(SpaceId.B);
-            Check(dialogs.Count == 0 && b.State == SpaceNetworkState.ColdBlocked && StartupCalls.Current.Complete &&
-                Responds(twins.B, b), "B baseline");
-            dialogs.CheckB = () => {
-                var current = engine.GetSnapshot(SpaceId.B);
-                return current.Pid == b.Pid && current.WindowHandle == b.WindowHandle &&
-                    current.State == b.State && current.LastTransitionUtc == b.LastTransitionUtc &&
-                    twins.AttemptsB == 1 && twins.StopsB == 0 && Responds(twins.B, b);
-            };
-            foreach (string entry in new[] { "button", "hotkey", "tray" }) {
-                foreach (string op in new[] { "enumerate", "attributes" }) {
-                    int before = dialogs.Count, attempts = twins.AttemptsA;
-                    dialogs.BWhileOpen = false;
-                    twins.Fault = op;
-                    Invoke(window, SpaceId.A, entry);
-                    string expected = "空间 A 启动失败。" + (op == "enumerate" ? "无法枚举上级目录" : "无法读取目录属性") +
-                        "，已中止构建文件隔离策略。请检查目录是否存在及读取权限后重试。";
-                    Check(dialogs.Count == before + 1 && dialogs.Title == "启动异常" && dialogs.Body == expected,
-                        entry + "/" + op + " expected one matching visible warning");
-                    var failed = engine.GetSnapshot(SpaceId.A);
-                    Check(twins.AttemptsA == attempts + 1 && twins.FailedOperation == op && Metadata.Hits == 1 &&
-                        !Metadata.UnexpectedCall && StartupCalls.Current.None && twins.A == null &&
-                        failed.State == SpaceNetworkState.Stopped && failed.Pid == 0 && failed.WindowHandle == 0,
-                        entry + "/" + op + " A was not stopped");
-                    Check(dialogs.BWhileOpen && dialogs.CheckB(), entry + "/" + op + " B continuity during failure");
-                    Results.Add(new { entry, op, outcome = "blocked", title = dialogs.Title, message = dialogs.Body,
-                        calls = StartupCalls.Current, bPid = b.Pid, bHwnd = b.WindowHandle, bDuringDialog = dialogs.BWhileOpen,
-                        bResponsive = true, aPid = failed.Pid, aState = failed.State.ToString() });
-                }
-
-                // Remove only the injected fault. Retry through the same entry, keeping B alive.
-                int count = dialogs.Count, prior = twins.AttemptsA;
-                twins.Fault = null;
-                Invoke(window, SpaceId.A, entry);
-                var a = engine.GetSnapshot(SpaceId.A);
-                Check(twins.AttemptsA == prior + 1 && twins.FailedOperation == null && Metadata.Hits == 0 &&
-                    !Metadata.UnexpectedCall && StartupCalls.Current.Complete && dialogs.Count == count &&
-                    a.State == SpaceNetworkState.ColdBlocked && a.Pid != b.Pid && a.WindowHandle != b.WindowHandle &&
-                    Responds(twins.A, a) && dialogs.CheckB(), entry + " retry");
-                Results.Add(new { entry, outcome = "retried", calls = StartupCalls.Current,
-                    bPid = b.Pid, bHwnd = b.WindowHandle, bResponsive = true, aPid = a.Pid,
-                    aHwnd = a.WindowHandle, aState = a.State.ToString(), aResponsive = true });
-                engine.StopSpaceAndRollback(SpaceId.A);
-                Check(engine.IsSpaceStopped(SpaceId.A) && twins.A == null && dialogs.CheckB(), entry + " A only stop");
-            }
+            var b = StartB(engine, twins, window, dialogs);
+            foreach (string entry in new[] { "button", "hotkey", "tray" })
+                ExerciseEntry(engine, twins, b, dialogs, entry, () => Invoke(window, SpaceId.A, entry));
             Check(dialogs.Count == 6 && twins.AttemptsA == 9 && twins.AttemptsB == 1 &&
                 !engine.EnableDriveRootDefaultDeny && engine.UpstreamPort == 0, "Unexpected side effects");
         }
     }
 
+    static MainWindow CreateWindow(StudioEngine engine) {
+        var window = new MainWindow(engine);
+        // Dispose the synthetic windows directly, skipping the normal exit's host DNS probe.
+        typeof(MainWindow).GetField("allowExit", Hidden).SetValue(window, true);
+        return window;
+    }
+
     [STAThread]
-    static int Main() {
+    static int Main(string[] args) {
         try {
             using (var user = WindowsIdentity.GetCurrent())
                 Check(!user.IsSystem && !new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator),
                     "Use an ordinary Windows desktop token");
+            if (args.SequenceEqual(new[] { "--reserve-a" })) return ReserveA();
+            if (args.SequenceEqual(new[] { "--keys-free" })) { CheckKeysFree(); return 0; }
+            bool desktop = args.SequenceEqual(new[] { "--desktop-input" });
+            Check(desktop || args.Length == 0, "Unknown startup test mode");
             var dir = IO.Directory.GetParent(Bin.TrimEnd('\\')).FullName;
             string temp = IO.Path.Combine(dir, "temp");
             Check(Environment.UserInteractive && IO.Path.GetTempPath().TrimEnd('\\') == temp &&
@@ -291,19 +311,20 @@ static class StartupUiTests {
             using (var engine = new StudioEngine(twins)) {
                 Check(IO.File.Exists(Twin) && !engine.EnableDriveRootDefaultDeny, "Expected twin and unchanged defaults");
                 engine.CustomClaudeExePath = Twin; // In memory only. Bypass real installation discovery.
-                var window = new MainWindow(engine);
-                // Dispose the two synthetic windows directly, skipping the normal exit's host DNS probe.
-                typeof(MainWindow).GetField("allowExit", Hidden).SetValue(window, true);
-                try {
-                    window.Show();
-                    window.UpdateLayout();
-                    Exercise(engine, twins, window);
-                } finally { window.Close(); }
+                if (desktop) ExerciseDesktop(engine, twins);
+                else {
+                    var window = CreateWindow(engine);
+                    try {
+                        window.Show();
+                        window.UpdateLayout();
+                        Exercise(engine, twins, window);
+                    } finally { window.Close(); }
+                }
             }
             Check(!IO.Directory.Exists(IO.Path.Combine(temp, "ClaudeStudioTwinPreview-" + Process.GetCurrentProcess().Id)),
                 "Preview directory left over");
             var json = new JavaScriptSerializer().Serialize(new {
-                nonElevated = true, defaultDeny = false, twinPids = TwinPids, results = Results
+                nonElevated = true, defaultDeny = false, twinPids = TwinPids, results = Results, desktopInput = DesktopResult
             });
             IO.File.WriteAllText(IO.Path.Combine(dir, "report.json"), json, new UTF8Encoding(false));
             return 0;

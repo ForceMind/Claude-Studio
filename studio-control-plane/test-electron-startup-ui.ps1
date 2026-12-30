@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$DesktopInput)
 $ErrorActionPreference = 'Stop'
 $user = [Security.Principal.WindowsIdentity]::GetCurrent()
 try {
@@ -33,7 +33,8 @@ try {
         '/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll','/reference:System.Xaml.dll',
         "/reference:$wpf\WindowsBase.dll","/reference:$wpf\PresentationCore.dll",
         "/reference:$wpf\PresentationFramework.dll","/reference:$wpf\UIAutomationProvider.dll",
-        "/reference:$wpf\UIAutomationTypes.dll","$PSScriptRoot\src\PsecDefaultDenyPolicy.cs",
+        "/reference:$wpf\UIAutomationTypes.dll","/reference:$wpf\UIAutomationClient.dll",
+        "$PSScriptRoot\tests\StartupDesktopInput.cs","$PSScriptRoot\src\PsecDefaultDenyPolicy.cs",
         "$PSScriptRoot\src\PsecPolicyStartup.cs","$PSScriptRoot\tests\ElectronSplitPolicyReview.cs",
         "$PSScriptRoot\tests\StartupUiTests.cs")
     & "$fx\csc.exe" @options
@@ -47,6 +48,7 @@ try {
     $start.WorkingDirectory = $bin
     $start.EnvironmentVariables['TEMP'] = $temp
     $start.EnvironmentVariables['TMP'] = $temp
+    if ($DesktopInput) { $start.Arguments = '--desktop-input' }
     $process = [Diagnostics.Process]::Start($start)
     $progress = $process.StandardError.ReadToEndAsync()
     try {
@@ -60,15 +62,30 @@ try {
             if ($progress.Wait(1000)) { Write-Output $progress.Result }
             throw "Startup UI test failed ($($process.ExitCode))."
         }
-    } finally { $process.Dispose() }
+    } finally {
+        $process.Dispose()
+        if ($DesktopInput) {
+            # Check from a fresh process after the controller and test owner have exited.
+            & $test --keys-free
+            if ($LASTEXITCODE -ne 0) { throw 'Shortcut registration unavailable after the run.' }
+        }
+    }
     $data = Get-Content -LiteralPath $report -Raw -Encoding utf8 | ConvertFrom-Json
-    if (!$data.nonElevated -or $data.defaultDeny -or $data.twinPids.Count -ne 4 -or $data.results.Count -ne 9) {
+    $entries = if ($DesktopInput) { 'mouseTray','globalHotkey' } else { 'button','hotkey','tray' }
+    if (!$data.nonElevated -or $data.defaultDeny -or $data.twinPids.Count -ne (1 + $entries.Count) -or
+        $data.results.Count -ne (3 * $entries.Count)) {
         throw 'Unexpected startup UI report.'
+    }
+    if ($DesktopInput) {
+        $d = $data.desktopInput
+        if ($d.conflict -ne 1409 -or !$d.holderReceivedA -or !$d.bHotkeyReceived -or $d.trayMouseSequences -ne 3 -or
+            $d.bLaunches -ne 1 -or $d.bStopsBeforeCleanup -ne 0 -or !$d.aRegisteredAfterWindowRecreation -or
+            (Get-Process -Id $d.holderPid -ErrorAction SilentlyContinue)) { throw 'Unexpected shortcut or tray result.' }
     }
     foreach ($childId in $data.twinPids) {
         if (Get-Process -Id $childId -ErrorAction SilentlyContinue) { throw 'A test process is still running.' }
     }
-    foreach ($entry in 'button','hotkey','tray') {
+    foreach ($entry in $entries) {
         $rows = @($data.results | Where-Object { $_.entry -eq $entry })
         if ($rows.Count -ne 3 -or $rows[0].op -ne 'enumerate' -or $rows[1].op -ne 'attributes' -or
             $rows[2].outcome -ne 'retried' -or !$rows[2].aResponsive) { throw "Incomplete $entry sequence" }
@@ -101,5 +118,5 @@ try {
 if ([IO.Directory]::GetFileSystemEntries($run).Length -ne 1 -or ![IO.File]::Exists($report)) {
     throw 'Test files remain alongside the report.'
 }
-Write-Output "Warnings=6 Retries=3 BContinuous=True TwinsExited=True FixtureRemoved=True"
+Write-Output "Warnings=$(2 * $entries.Count) Retries=$($entries.Count) BContinuous=True TwinsExited=True FixtureRemoved=True"
 Write-Output "Report=$relative\report.json"
