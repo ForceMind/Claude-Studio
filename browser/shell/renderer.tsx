@@ -8,7 +8,7 @@ import {
 import {
   generateDeviceFingerprint, resolveDeviceFingerprint, sameDeviceFingerprint, shortGpuName
 } from '../fingerprint.mjs';
-import { compareEnvironment, effectiveProxyPort, environmentWidth, home, profileName, sameAccountEnvironment, webURL } from './model';
+import { compareEnvironment, effectiveProxyTarget, environmentWidth, home, profileName, redactProxyUrl, sameAccountEnvironment, webURL } from './model';
 import type { Account, AccountEnvironment, Bridge, Command, Profile, ShellState } from './model';
 import { visibleTabs } from './tab-layout';
 import './renderer.css';
@@ -93,12 +93,13 @@ function accountSettingsForm(profile: Profile | undefined, id: Account) {
   const localFontsOrigin = profile?.fingerprint?.localFontsOrigin ?? '';
   return {
     name: profile ? profileName(id, profile) : '',
+    group: profile?.group ?? '',
     autoLocale: profile?.autoLocale ?? false,
     restoreSession: profile?.restoreSession ?? false,
     language: profile?.language ?? 'en-US',
     zone: profile?.zone ?? 'system',
     mail: effectiveMailbox(profile?.mail ?? ''),
-    proxyPort: profile?.proxyPort ? String(profile.proxyPort) : '',
+    proxyPort: profile?.proxyUrl ?? (profile?.proxyPort ? String(profile.proxyPort) : ''),
     fontAccess: localFontsOrigin ? 'site' : 'blocked',
     localFontsOrigin,
     limitClientHints: profile?.fingerprint?.limitClientHints ?? false,
@@ -112,11 +113,13 @@ function SettingsPanel({ state, send }: {
 }) {
   const adding = state.panel === 'add-account';
   const [id, setId] = useState<Account>(state.account);
+  const [filter, setFilter] = useState('');
   const [zones] = useState(() => timeZoneOptions());
   const stored = accountSettingsForm(adding ? undefined : state.settings.profiles[id], id);
   const [form, setForm] = useState(stored);
   const match = form.autoLocale && !adding ? state.settings.profiles[id]?.matchedLocale : undefined;
   const [port, setPort] = useState(state.settings.port?.toString() ?? '');
+  const [idleMinutes, setIdleMinutes] = useState(String(state.settings.idleHibernateMinutes ?? 30));
   const [saving, setSaving] = useState(false);
   const [managing, setManaging] = useState(false);
   const [detecting, setDetecting] = useState(false);
@@ -131,12 +134,19 @@ function SettingsPanel({ state, send }: {
     catch { originError = '请填写完整的 HTTPS 来源，不含路径或参数。'; }
   }
   const dirty = port !== (state.settings.port?.toString() ?? '') ||
+    idleMinutes !== String(state.settings.idleHibernateMinutes ?? 30) ||
     form.autoLocale !== stored.autoLocale || form.restoreSession !== stored.restoreSession ||
-    form.name !== stored.name || form.language !== stored.language || form.zone !== stored.zone ||
+    form.name !== stored.name || form.group !== stored.group || form.language !== stored.language || form.zone !== stored.zone ||
     form.mail !== stored.mail || form.proxyPort !== stored.proxyPort || form.fontAccess !== stored.fontAccess || form.limitClientHints !== stored.limitClientHints ||
     !sameDeviceFingerprint(form.device, stored.device) ||
     (form.fontAccess === 'site' && form.localFontsOrigin !== stored.localFontsOrigin);
   const profileIds = Object.keys(state.settings.profiles);
+  const normalizedFilter = filter.trim().toLowerCase();
+  const filteredProfiles = Object.entries(state.settings.profiles).filter(([option, profile]) => {
+    if (!normalizedFilter || option === id) return true;
+    const label = (profileName(option, profile) + ' ' + (profile.group ?? '')).toLowerCase();
+    return label.includes(normalizedFilter);
+  });
   const position = profileIds.indexOf(id);
 
   useLayoutEffect(() => {
@@ -195,15 +205,21 @@ function SettingsPanel({ state, send }: {
       }
     }
     const trimmedProxy = form.proxyPort.trim();
+    const numericProxy = /^\d+$/.test(trimmedProxy);
+    const trimmedGroup = form.group.trim();
     const profile: Profile = {
       autoLocale: form.autoLocale, restoreSession: form.restoreSession,
-      name: form.name.trim(), language: form.language.trim(), zone: form.zone.trim(), mail: form.mail.trim(),
-      ...(trimmedProxy ? { proxyPort: Number(trimmedProxy) } : {}),
+      name: form.name.trim(),
+      ...(trimmedGroup ? { group: trimmedGroup } : {}),
+      language: form.language.trim(), zone: form.zone.trim(), mail: form.mail.trim(),
+      ...(trimmedProxy ? (numericProxy ? { proxyPort: Number(trimmedProxy) } : { proxyUrl: trimmedProxy }) : {}),
       fingerprint: { version: 1, localFontsOrigin, limitClientHints: form.limitClientHints, device: form.device }
     };
     setSaving(true);
     try {
-      await send(adding ? { type: 'create-account', profile } : { type: 'save', id, port: Number(port), profile }, setSaveError);
+      await send(adding
+        ? { type: 'create-account', profile }
+        : { type: 'save', id, port: Number(port), profile, idleHibernateMinutes: Number(idleMinutes) }, setSaveError);
     } finally {
       setSaving(false);
     }
@@ -236,14 +252,20 @@ function SettingsPanel({ state, send }: {
       <div className="profile-picker">
         <label>要编辑的账号
           <select value={id} disabled={busy} onChange={event => void choose(event.target.value)}>
-            {Object.entries(state.settings.profiles).map(([option, profile]) =>
-              <option key={option} value={option}>{profileName(option, profile)}</option>)}
+            {filteredProfiles.map(([option, profile]) =>
+              <option key={option} value={option}>
+                {profile.group ? `[${profile.group}] ` : ''}{profileName(option, profile)}
+              </option>)}
           </select>
         </label>
         <button className="secondary" type="button" disabled={busy} onClick={() => void manage({ type: 'add-account' })}>
           添加账号
         </button>
       </div>
+      {profileIds.length > 2 && <label>筛选账号（按名称或分组）
+        <input type="search" value={filter} placeholder="输入关键词过滤上方账号列表" disabled={busy}
+          onChange={e => setFilter(e.target.value)}/>
+      </label>}
       <div className="profile-actions" role="group" aria-label="管理当前选中的账号">
         <button className="secondary" type="button" disabled={busy || position <= 0}
           onClick={() => void manage({ type: 'account-order', id, direction: -1 })}>上移</button>
@@ -255,12 +277,19 @@ function SettingsPanel({ state, send }: {
           onClick={() => void manage({ type: 'account-remove', id })}>移除账号</button>
       </div>
     </>}
-    <label>账号名称
-      <input autoFocus={adding} required maxLength={40} value={form.name} placeholder="例如：个人、工作"
-        disabled={busy} onChange={e => setForm({ ...form, name: e.target.value })}/>
-    </label>
-    <label>此账号独立代理端口（可选）
-      <input type="number" min="1" max="65535" step="1" value={form.proxyPort} placeholder="留空则使用上方共用代理端口"
+    <div className="field-pair">
+      <label>账号名称
+        <input autoFocus={adding} required maxLength={40} value={form.name} placeholder="例如：个人、工作"
+          disabled={busy} onChange={e => setForm({ ...form, name: e.target.value })}/>
+      </label>
+      <label>账号分组（可选）
+        <input maxLength={24} value={form.group} placeholder="例如：工作、测试"
+          disabled={busy} onChange={e => setForm({ ...form, group: e.target.value })}/>
+      </label>
+    </div>
+    <label>此账号独立代理（可选，支持端口或 http/socks5 IPv4 地址）
+      <input type="text" spellCheck={false} autoComplete="off" value={form.proxyPort}
+        placeholder="留空用共用端口；例如 10808 或 socks5://user:pass@127.0.0.1:1080"
         disabled={busy} onChange={e => setForm({ ...form, proxyPort: e.target.value })}/>
     </label>
     <fieldset className="font-access-settings" disabled={busy}>
@@ -331,6 +360,24 @@ function SettingsPanel({ state, send }: {
       </label>
       <p className="hint">仅在本机加密保存，优先保留网页已有草稿。不保存邮箱、登录表单或附件。关闭并保存会清除此账号的本机恢复记录。</p>
     </fieldset>
+    {!adding && <fieldset className="font-access-settings" disabled={busy}>
+      <legend>资源管理与脱敏诊断</legend>
+      <label>后台空闲账号自动休眠
+        <select value={idleMinutes} onChange={e => setIdleMinutes(e.target.value)}>
+          <option value="0">关闭（保持后台运行）</option>
+          <option value="10">10 分钟后休眠</option>
+          <option value="30">30 分钟后休眠（默认）</option>
+          <option value="60">60 分钟后休眠</option>
+        </select>
+      </label>
+      <p className="hint">仅休眠隐藏且无在途请求的后台账号进程以释放内存，切回时自动恢复。</p>
+      <div className="profile-actions">
+        <button className="secondary" type="button" disabled={busy}
+          onClick={() => void manage({ type: 'export-backup' })}>导出脱敏配置备份</button>
+        <button className="secondary" type="button" disabled={busy}
+          onClick={() => void manage({ type: 'export-diagnostics' })}>导出诊断报告</button>
+      </div>
+    </fieldset>}
     <PreferenceField key={id + '-mail'} label="此账号的旧邮箱" presets={mailboxOptions} discouraged={chineseMailbox}
       value={form.mail} change={mail => setForm({ ...form, mail })} customLabel="自定义 HTTPS 邮箱主页"
       placeholder="https://" inputType="url" disabled={busy}/>
@@ -518,17 +565,18 @@ function EnvironmentCard({ state, environment, send }: {
     <dl className="environment-fields">
       <div>
         <dt>资料归属</dt>
-        <dd>{name}<small>账号网页的会话与站点资料按账号保存</small></dd>
+        <dd>{name}{profile.group ? ` · ${profile.group}` : ''}<small>账号网页的会话与站点资料按账号保存{environment.hibernations ? ` · 已休眠唤醒 ${environment.hibernations} 次` : ''}</small></dd>
       </div>
       <div>
         <dt>代理状态</dt>
         <dd>
           <span className="proxy-status" data-status={status}>{statusText[status]}</span>
           {(() => {
-            const activePort = effectiveProxyPort(mailbox ? undefined : profile, state.settings.port);
-            if (!activePort) return null;
-            const dedicated = !mailbox && Boolean(profile.proxyPort);
-            return <small>127.0.0.1:{activePort}{dedicated ? '（账号独立）' : ''}</small>;
+            const activeTarget = effectiveProxyTarget(mailbox ? undefined : profile, state.settings.port);
+            if (!activeTarget) return null;
+            const dedicated = !mailbox && Boolean(profile.proxyUrl || profile.proxyPort);
+            const display = typeof activeTarget === 'string' ? redactProxyUrl(activeTarget) : `127.0.0.1:${activeTarget}`;
+            return <small>{display}{dedicated ? '（账号独立）' : ''}</small>;
           })()}
         </dd>
       </div>

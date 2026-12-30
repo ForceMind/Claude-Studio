@@ -1,5 +1,15 @@
 # Windows 同桌面双空间路线图
 
+## Windows 0.12.2 后续增强与全离线指纹浏览器模拟实验室
+
+- 以 `33cd174` 为基线，完成剩余工程与指纹隔离能力补齐（未变更公开下载包、更新清单或本机 0.12.2 安装）：
+  - **Worker / Audio / MediaDevices 指纹一致性补齐**（`browser/fingerprint.mjs`）：Worker 侧补齐 `WebGLRenderingContext` / `WebGL2RenderingContext` 及 `OffscreenCanvasRenderingContext2D.getImageData` / `OffscreenCanvas.convertToBlob`（与主文档共享账号种子 PRNG），消除主文档与 Worker 的 GPU/Canvas 交叉检验差异；主文档补齐 `AudioBuffer.copyFromChannel`、`AnalyserNode.getFloatFrequencyData`、`navigator.mediaDevices.enumerateDevices` 拓扑隔离与 `navigator.webdriver` 标准化。
+  - **带认证 HTTP 与 SOCKS5 零 DNS 泄漏代理中继**（`browser/relay.mjs`、`browser/settings.mjs`、`browser/shell/network.ts`）：在保持原有本机端口零开销 TCP 转发的同时，支持按账号配置 `http://[user:pass@]ip:port` 与 `socks5://[user:pass@]ip:port`；严格限制仅允许数字 IPv4 上游（杜绝宿主系统 DNS 泄漏），SOCKS5 握手遵循 RFC 1928/1929 并强制使用 `ATYP=0x03` 将目标域名交由上游远端解析。
+  - **`settings.json` 备份自愈、账号分组筛选、休眠设置与脱敏诊断**（`browser/settings.mjs`、`browser/shell/diagnostics.ts`、`browser/shell/main.ts`、`browser/shell/renderer.tsx`）：`settings.json` 写入前保留 `.bak` 并在损坏时隔离 `.corrupt` 自动恢复；设置页新增账号分组、关键词筛选、后台空闲休眠时长（关闭 / 10 / 30 / 60 分钟，支持运行期实时生效）以及脱敏配置备份/诊断报告导出（严格隐藏密码、邮箱地址与凭据）；移除最后一个引用共享邮箱的账号时给出保留提示。
+- **全离线、零联网、零泄露指纹浏览器模拟实验室**（`browser/tests/check-offline-fingerprint-lab.mjs`，已接入 `.github/workflows/windows-ci.yml`）：
+  - 全程仅在 `127.0.0.1` 回环运行临时自签 SAN HTTPS 虚拟站（`fp-main.test` / `fp-cross.test` / `mail-sim.test` / `oauth-idp.test`），账号 A 走带认证 SOCKS5 上游、账号 B 走带认证 HTTP 上游、共享邮箱走独立代理，零公网请求。
+  - 本机实测结果：`npm.cmd run typecheck` 通过；`npm.cmd test` **148 通过 / 0 失败 / 1 跳过**；离线指纹实验室 16 项对标维度在官方 Electron 45.4.1（`clientHintsScope=page`）与预编译实验内核 Electron 45.4.1（`clientHintsScope=native`）均 **16/16 PASS**，SOCKS5 `ATYP=0x03` 远程域名解析 3/3、WebRTC IPv4 泄漏 0、断网失败关闭 0 直连逃逸、休眠唤醒进程切换（`50508 -> 55688`）后指纹与 4 层存储 100% 确定性复现。
+
 ## Windows 0.12.2 项目签名版发布
 
 - [v0.12.2](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.12.2) 绑定 `6b0a832`（预编译实验内核 Electron 45.4.1）。使用 `tools/windows-release/run.mjs --publish v0.12.2` 完成项目自签双包核验、GitHub Release 附件上传、公开下载 SHA-256 回检与 `windows-updates` 原子提交。

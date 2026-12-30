@@ -27,6 +27,7 @@ export type AccountSpec = {
   accountId: Account;
   profile: Profile;
   proxyPort?: number;
+  proxyTarget?: number | string;
   initialUrl: string;
   initialTabId?: string;
 };
@@ -120,7 +121,7 @@ export class InstanceManager {
   private readonly onNavigate?: (event: { spaceKey: Account; tabId: string; url: string; sameDocument: boolean }) => void;
   private readonly onRecoveryWarning?: (id: Account) => void;
   private readonly onShortcut?: (action: ShortcutAction) => void;
-  private readonly idleTimeoutMs: number;
+  private idleTimeoutMs: number;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
   private activeId: Account | null = null;
   private pendingClaudeLink: PendingClaudeLink | null = null;
@@ -163,7 +164,16 @@ export class InstanceManager {
       this.registerAccount(spec);
     }
     this.activeId = options.accounts[0]?.accountId ?? null;
-    if (this.idleTimeoutMs > 0) {
+    this.setIdleTimeout(this.idleTimeoutMs);
+  }
+
+  setIdleTimeout(ms: number): void {
+    this.idleTimeoutMs = Number.isFinite(ms) ? Math.max(0, ms) : 30 * 60 * 1000;
+    if (this.idleTimer) {
+      clearInterval(this.idleTimer);
+      this.idleTimer = null;
+    }
+    if (!this.shuttingDown && this.idleTimeoutMs > 0) {
       const interval = Math.min(60_000, Math.max(50, Math.floor(this.idleTimeoutMs / 2)));
       this.idleTimer = setInterval(() => { void this.hibernateIdle(); }, interval);
       this.idleTimer.unref();
@@ -331,10 +341,12 @@ export class InstanceManager {
     entry.visible = false;
 
     const effectivePort = entry.spec.proxyPort ?? entry.spec.profile.proxyPort ?? this.proxyPort;
+    const effectiveTarget = entry.spec.proxyTarget ?? entry.spec.profile.proxyUrl ?? effectivePort;
     const child = this.spawnWorker({
       accountId: entry.spec.accountId,
       userDataDir: entry.userDataDir,
       proxyPort: effectivePort,
+      ...(typeof effectiveTarget === 'string' ? { proxyTarget: effectiveTarget } : {}),
       profile: entry.spec.profile,
       recoveryRoot: entry.spec.profile.restoreSession && !isMailboxSpace(accountId) ? this.dataRoot : undefined,
       initialUrl: firstTab?.url ?? (entry.url || entry.spec.initialUrl),

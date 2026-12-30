@@ -20,7 +20,9 @@ export type Profile = {
   zone: string;
   mail: string;
   name?: string;
+  group?: string;
   proxyPort?: number | null;
+  proxyUrl?: string | null;
   autoLocale?: boolean;
   matchedLocale?: PageEnvironment;
   restoreSession?: boolean;
@@ -29,6 +31,22 @@ export type Profile = {
 
 export function effectiveProxyPort(profile: Profile | undefined, sharedPort: number | null): number | null {
   return profile?.proxyPort ?? sharedPort;
+}
+
+export function effectiveProxyTarget(profile: Profile | undefined, sharedPort: number | null): number | string | null {
+  if (profile?.proxyUrl) return profile.proxyUrl;
+  return profile?.proxyPort ?? sharedPort;
+}
+
+export function redactProxyUrl(value: string | null | undefined): string {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  try {
+    const url = new URL(value.trim().replace(/^socks5h:\/\//i, 'socks5://'));
+    const hasAuth = Boolean(url.username || url.password);
+    return `${url.protocol}//${hasAuth ? '***@' : ''}${url.hostname}:${url.port}`;
+  } catch {
+    return '***';
+  }
 }
 
 // Resolve legacy settings without rewriting the user's profile on startup.
@@ -48,7 +66,7 @@ export function sameAccountEnvironment(a: Profile, b: Profile): boolean {
   const sameDevice = (!devA && !devB) || (!!devA && !!devB && sameDeviceFingerprint(devA, devB));
   return left.language === right.language && left.zone === right.zone &&
     left.localFontsOrigin === right.localFontsOrigin && left.limitClientHints === right.limitClientHints &&
-    (a.proxyPort ?? null) === (b.proxyPort ?? null) && sameDevice;
+    (a.proxyPort ?? null) === (b.proxyPort ?? null) && (a.proxyUrl ?? null) === (b.proxyUrl ?? null) && sameDevice;
 }
 
 export type SettingsPanelKind = 'settings' | 'add-account' | 'mailboxes' | null;
@@ -58,7 +76,12 @@ export type ClaudeLinkChoice = { id: string; source: Account };
 export function profileName(id: Account, profile: Profile): string {
   return profile.name ?? '账户 ' + id;
 }
-export type Settings = { port: number | null; profiles: Record<Account, Profile>; mailboxes: Record<string, Mailbox> };
+export type Settings = {
+  port: number | null;
+  idleHibernateMinutes?: number;
+  profiles: Record<Account, Profile>;
+  mailboxes: Record<string, Mailbox>;
+};
 export const home = 'https://claude.ai/';
 export const maxTabs = 48;
 export const environmentWidth = 320;
@@ -110,6 +133,7 @@ export type AccountEnvironment = {
   exit: ExitState;
   localeRegion?: string;
   localePending?: boolean;
+  hibernations?: number;
 };
 export function compareEnvironment(profile: Profile, env: AccountEnvironment) {
   const reading = env.page.state === 'checked' && env.application === 'applied' ? env.page.reading : undefined;
@@ -145,7 +169,8 @@ export type Command =
   | { type: 'create-account'; profile: Profile }
   | { type: 'settings' | 'environment'; open: boolean }
   | { type: 'check-exit'; id: Account; tabId: string }
-  | { type: 'save'; id: Account; port: number; profile: Profile }
+  | { type: 'save'; id: Account; port: number; profile: Profile; idleHibernateMinutes?: number }
+  | { type: 'export-backup' | 'export-diagnostics' }
   | { type: 'open'; destination: Destination }
   | { type: 'mail-picker' | 'mailboxes'; open: boolean }
   | { type: 'mailbox-add'; owner: Account; mailbox: Mailbox }

@@ -507,7 +507,7 @@ async function start(): Promise<void> {
   );
 
   network = new AccountNetwork(() => publishState());
-  space = await network.connect(config.accountId, config.proxyPort, config.profile);
+  space = await network.connect(config.accountId, config.proxyTarget ?? config.proxyPort, config.profile);
 
   if (config.trustedCertPemPath && config.trustedHosts?.length) {
     const trustedFingerprint = new X509Certificate(readFileSync(config.trustedCertPemPath, 'utf8')).fingerprint256;

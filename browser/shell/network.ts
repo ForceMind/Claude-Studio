@@ -180,8 +180,8 @@ export class AccountNetwork {
     this.exits = new ExitChecks(changed);
   }
 
-  status(id: Account, port: number | null): ShellState['status'] {
-    if (!port) return 'unset';
+  status(id: Account, target: number | string | null): ShellState['status'] {
+    if (!target) return 'unset';
     const entry = this.entries.get(id);
     if (entry?.space) return entry.space.relay.online ? 'online' : 'offline';
     return entry?.status ?? 'connecting';
@@ -191,10 +191,10 @@ export class AccountNetwork {
     return this.entries.get(id)?.space === space && space.relay.online;
   }
 
-  connect(id: Account, port: number, profile: Profile): Promise<Space> {
+  connect(id: Account, target: number | string, profile: Profile): Promise<Space> {
     const existing = this.entries.get(id);
     if (existing && existing.status !== 'offline') return existing.pending;
-    const pending = this.configure(id, port, profile);
+    const pending = this.configure(id, target, profile);
     const entry: Connection = { status: 'connecting', pending };
     this.entries.set(id, entry);
     void pending.then(space => {
@@ -208,8 +208,8 @@ export class AccountNetwork {
     return pending;
   }
 
-  private async configure(id: Account, port: number, profile: Profile): Promise<Space> {
-    const relay = await startRelay(port, online => {
+  private async configure(id: Account, target: number | string, profile: Profile): Promise<Space> {
+    const relay = await startRelay(target, online => {
       if (this.entries.get(id)?.space?.relay !== relay) return;
       if (!online) this.exits.invalidate(id);
       this.changed();

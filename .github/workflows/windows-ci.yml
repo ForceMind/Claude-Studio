@@ -136,8 +136,10 @@ jobs:
         run: |
           if ($env:NATIVE_EXE) {
             node browser/tests/check-client-hint-runtime.mjs --native-privacy "--electron=$env:NATIVE_EXE"
+            node browser/tests/check-offline-fingerprint-lab.mjs "--electron=$env:NATIVE_EXE"
           } else {
             node browser/tests/check-client-hint-runtime.mjs
+            node browser/tests/check-offline-fingerprint-lab.mjs
           }
 
       - name: Upload verified Windows check packages

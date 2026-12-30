@@ -334,20 +334,24 @@ export function buildFingerprintInitScript(fp, { nativeCpu = false } = {}) {
     }
   }
 
-  // 4. Deterministic AudioBuffer micro-perturbation
+  // 4. Deterministic AudioBuffer & AnalyserNode micro-perturbation
   if (cfg.audioNoise && globalThis.AudioBuffer && typeof AudioBuffer.prototype.getChannelData === 'function') {
     const origGetChannelData = AudioBuffer.prototype.getChannelData;
     const touched = new WeakSet();
+    const perturbSamples = (data, salt) => {
+      if (!data || data.length < 16) return;
+      const rand = nextRand(salt);
+      for (let i = 0; i < 4; i++) {
+        const idx = Math.floor(rand() * data.length);
+        const delta = (rand() - 0.5) * 2e-7;
+        data[idx] = data[idx] + delta;
+      }
+    };
     const wrappedGetChannelData = markNative(function getChannelData(channel) {
       const data = origGetChannelData.apply(this, arguments);
       if (data && data.length >= 16 && !touched.has(data)) {
         touched.add(data);
-        const rand = nextRand((data.length * 83492791) ^ ((channel | 0) * 2654435761));
-        for (let i = 0; i < 4; i++) {
-          const idx = Math.floor(rand() * data.length);
-          const delta = (rand() - 0.5) * 2e-7;
-          data[idx] = data[idx] + delta;
-        }
+        perturbSamples(data, (data.length * 83492791) ^ ((channel | 0) * 2654435761));
       }
       return data;
     }, 'getChannelData');
@@ -356,22 +360,99 @@ export function buildFingerprintInitScript(fp, { nativeCpu = false } = {}) {
         value: wrappedGetChannelData, writable: true, configurable: true
       });
     } catch {}
+    if (typeof AudioBuffer.prototype.copyFromChannel === 'function') {
+      const origCopyFromChannel = AudioBuffer.prototype.copyFromChannel;
+      const wrappedCopy = markNative(function copyFromChannel(destination, channelNumber, bufferOffset) {
+        origCopyFromChannel.apply(this, arguments);
+        try {
+          const offset = (bufferOffset | 0) || 0;
+          perturbSamples(destination, (destination.length * 83492791) ^ ((channelNumber | 0) * 2654435761) ^ offset);
+        } catch {}
+      }, 'copyFromChannel');
+      try {
+        Object.defineProperty(AudioBuffer.prototype, 'copyFromChannel', {
+          value: wrappedCopy, writable: true, configurable: true
+        });
+      } catch {}
+    }
+    if (globalThis.AnalyserNode && typeof AnalyserNode.prototype.getFloatFrequencyData === 'function') {
+      const origGetFloat = AnalyserNode.prototype.getFloatFrequencyData;
+      const wrappedGetFloat = markNative(function getFloatFrequencyData(array) {
+        origGetFloat.apply(this, arguments);
+        try {
+          if (array && array.length >= 16) {
+            const rand = nextRand(array.length * 2246822519);
+            const idx = Math.floor(rand() * array.length);
+            if (Number.isFinite(array[idx])) array[idx] = array[idx] + (rand() - 0.5) * 1e-4;
+          }
+        } catch {}
+      }, 'getFloatFrequencyData');
+      try {
+        Object.defineProperty(AnalyserNode.prototype, 'getFloatFrequencyData', {
+          value: wrappedGetFloat, writable: true, configurable: true
+        });
+      } catch {}
+    }
   }
+
+  // 5. MediaDevices topology normalization (prevent exposing host hardware count when ungranted)
+  if (globalThis.navigator && navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === 'function') {
+    const origEnumerate = navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices);
+    const makeId = (tag) => {
+      const r = nextRand(tag);
+      let hex = '';
+      for (let i = 0; i < 16; i++) hex += Math.floor(r() * 0x10000).toString(16).padStart(4, '0');
+      return hex;
+    };
+    const syntheticGroup = makeId(0x6d656431);
+    const wrappedEnumerate = markNative(function enumerateDevices() {
+      return origEnumerate().then(list => {
+        if (Array.isArray(list) && list.some(d => d && typeof d.label === 'string' && d.label.length > 0)) {
+          return list;
+        }
+        const stub = (kind, deviceId) => Object.freeze({
+          deviceId,
+          kind,
+          label: '',
+          groupId: syntheticGroup,
+          toJSON() { return { deviceId, kind, label: '', groupId: syntheticGroup }; }
+        });
+        return [
+          stub('audioinput', 'default'),
+          stub('audiooutput', 'default')
+        ];
+      });
+    }, 'enumerateDevices');
+    try {
+      Object.defineProperty(MediaDevices.prototype, 'enumerateDevices', {
+        value: wrappedEnumerate, writable: true, configurable: true
+      });
+    } catch {}
+  }
+
+  // 6. Standardize webdriver flag
+  try {
+    if (navigator.webdriver === true) {
+      defineGetter(Navigator.prototype, 'webdriver', function() { return false; });
+    }
+  } catch {}
 })();`;
 }
 
 export function buildWorkerFingerprintScript(fp) {
   const payload = JSON.stringify({
+    seed: fp.seed,
     hardwareConcurrency: fp.hardwareConcurrency,
-    deviceMemory: fp.deviceMemory
+    deviceMemory: fp.deviceMemory,
+    webglVendor: fp.webglVendor,
+    webglRenderer: fp.webglRenderer,
+    canvasNoise: fp.canvasNoise
   });
   return `(() => {
   const FLAG = Symbol.for('__cb_wfp_v1__');
   if (globalThis[FLAG]) return;
   Object.defineProperty(globalThis, FLAG, { value: true, configurable: false, enumerable: false, writable: false });
   const cfg = ${payload};
-  const proto = globalThis.WorkerNavigator && globalThis.WorkerNavigator.prototype;
-  if (!proto) return;
   const nativeStrings = new WeakMap();
   const origToString = Function.prototype.toString;
   const patchedToString = function toString() {
@@ -384,12 +465,107 @@ export function buildWorkerFingerprintScript(fp) {
       value: patchedToString, writable: true, configurable: true
     });
   } catch {}
-  for (const [prop, val] of [['hardwareConcurrency', cfg.hardwareConcurrency], ['deviceMemory', cfg.deviceMemory]]) {
+  const markNative = (fn, name) => {
+    nativeStrings.set(fn, 'function ' + name + '() { [native code] }');
+    return fn;
+  };
+
+  // 1. WorkerNavigator hardwareConcurrency & deviceMemory
+  const proto = globalThis.WorkerNavigator && globalThis.WorkerNavigator.prototype;
+  if (proto) {
+    for (const [prop, val] of [['hardwareConcurrency', cfg.hardwareConcurrency], ['deviceMemory', cfg.deviceMemory]]) {
+      try {
+        const getter = markNative(function() { return val; }, 'get ' + prop);
+        Object.defineProperty(proto, prop, { get: getter, configurable: true, enumerable: true });
+      } catch {}
+    }
+  }
+
+  // 2. Worker WebGL Vendor & Renderer (matches main document)
+  const patchWebGL = (Ctor) => {
+    if (!Ctor || !Ctor.prototype || typeof Ctor.prototype.getParameter !== 'function') return;
+    const origGetParameter = Ctor.prototype.getParameter;
+    const wrapped = markNative(function getParameter(pname) {
+      if (pname === 37445) return cfg.webglVendor;
+      if (pname === 37446) return cfg.webglRenderer;
+      return origGetParameter.apply(this, arguments);
+    }, 'getParameter');
     try {
-      const getter = function() { return val; };
-      nativeStrings.set(getter, 'function get ' + prop + '() { [native code] }');
-      Object.defineProperty(proto, prop, { get: getter, configurable: true, enumerable: true });
+      Object.defineProperty(Ctor.prototype, 'getParameter', {
+        value: wrapped, writable: true, configurable: true
+      });
     } catch {}
+  };
+  patchWebGL(globalThis.WebGLRenderingContext);
+  patchWebGL(globalThis.WebGL2RenderingContext);
+
+  // 3. Deterministic OffscreenCanvas 2D micro-perturbation (same seed PRNG as main document)
+  if (cfg.canvasNoise && cfg.seed && globalThis.OffscreenCanvasRenderingContext2D) {
+    let baseSeed = 0x811c9dc5;
+    for (let i = 0; i < cfg.seed.length; i++) {
+      baseSeed ^= cfg.seed.charCodeAt(i);
+      baseSeed = Math.imul(baseSeed, 0x01000193) >>> 0;
+    }
+    const nextRand = (salt) => {
+      let a = (baseSeed ^ (salt >>> 0)) >>> 0;
+      return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+    const perturbImageData = (imageData, width, height) => {
+      const data = imageData && imageData.data;
+      if (!data || data.length < 16 || width <= 0 || height <= 0) return;
+      const rand = nextRand((width * 73856093) ^ (height * 19349663));
+      const pixelCount = Math.floor(data.length / 4);
+      const taps = Math.min(4, pixelCount);
+      for (let i = 0; i < taps; i++) {
+        const idx = Math.floor(rand() * pixelCount) * 4;
+        const channel = Math.floor(rand() * 3);
+        const delta = rand() < 0.5 ? -1 : 1;
+        const cur = data[idx + channel];
+        data[idx + channel] = cur === 0 ? 1 : cur === 255 ? 254 : cur + delta;
+      }
+    };
+    const origGetImageData = OffscreenCanvasRenderingContext2D.prototype.getImageData;
+    if (typeof origGetImageData === 'function') {
+      const wrappedGetImageData = markNative(function getImageData(sx, sy, sw, sh) {
+        const result = origGetImageData.apply(this, arguments);
+        try { perturbImageData(result, result.width, result.height); } catch {}
+        return result;
+      }, 'getImageData');
+      try {
+        Object.defineProperty(OffscreenCanvasRenderingContext2D.prototype, 'getImageData', {
+          value: wrappedGetImageData, writable: true, configurable: true
+        });
+      } catch {}
+    }
+    if (globalThis.OffscreenCanvas && typeof OffscreenCanvas.prototype.convertToBlob === 'function') {
+      const origConvertToBlob = OffscreenCanvas.prototype.convertToBlob;
+      const wrappedConvert = markNative(function convertToBlob() {
+        try {
+          if (this.width > 0 && this.height > 0 && typeof origGetImageData === 'function') {
+            const copy = new OffscreenCanvas(this.width, this.height);
+            const ctx = copy.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(this, 0, 0);
+              const img = origGetImageData.call(ctx, 0, 0, copy.width, copy.height);
+              perturbImageData(img, copy.width, copy.height);
+              ctx.putImageData(img, 0, 0);
+              return origConvertToBlob.apply(copy, arguments);
+            }
+          }
+        } catch {}
+        return origConvertToBlob.apply(this, arguments);
+      }, 'convertToBlob');
+      try {
+        Object.defineProperty(OffscreenCanvas.prototype, 'convertToBlob', {
+          value: wrappedConvert, writable: true, configurable: true
+        });
+      } catch {}
+    }
   }
 })();`;
 }

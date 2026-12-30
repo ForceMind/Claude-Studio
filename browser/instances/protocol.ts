@@ -63,6 +63,7 @@ export type InstanceLaunchConfig = {
   accountId: Account;
   userDataDir: string;
   proxyPort: number;
+  proxyTarget?: number | string;
   profile: Profile;
   recoveryRoot?: string;
   initialUrl: string;

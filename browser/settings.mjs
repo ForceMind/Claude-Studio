@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { checkLocalFontsOrigin } from './preferences.mjs';
 import { checkDeviceFingerprint, generateDeviceFingerprint } from './fingerprint.mjs';
@@ -31,12 +31,72 @@ export function checkPort(value) {
   return value;
 }
 
+const ipv4Pattern = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+export function isNumericIPv4(host) {
+  const match = ipv4Pattern.exec(host);
+  if (!match) return false;
+  return match.slice(1).every(part => {
+    const num = Number(part);
+    return num >= 0 && num <= 255 && String(num) === part;
+  });
+}
+
+// Upstream proxy URL strictly requires numeric IPv4 so dialing never triggers Windows system DNS.
+export function checkProxyUrl(value) {
+  if (typeof value !== 'string') throw new Error('上游代理地址格式错误。');
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 256 || /[\u0000-\u001f\u007f\s]/.test(trimmed)) {
+    throw new Error('请输入有效的 http:// 或 socks5:// 上游代理地址。');
+  }
+  const normalizedInput = trimmed.replace(/^socks5h:\/\//i, 'socks5://');
+  let url;
+  try { url = new URL(normalizedInput); } catch {
+    throw new Error('请输入有效的 http:// 或 socks5:// 上游代理地址。');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'socks5:') {
+    throw new Error('上游代理仅支持 http:// 或 socks5:// 协议。');
+  }
+  if (!isNumericIPv4(url.hostname)) {
+    throw new Error('为避免本机 DNS 泄漏，上游代理主机必须使用 IPv4 地址（如 127.0.0.1）。');
+  }
+  if (!url.port) throw new Error('上游代理地址缺少端口号。');
+  checkPort(Number(url.port));
+  if ((url.pathname && url.pathname !== '/') || url.search || url.hash) {
+    throw new Error('上游代理地址不能包含路径、查询参数或片段。');
+  }
+  const auth = url.username || url.password ? `${url.username}:${url.password}@` : '';
+  return `${url.protocol}//${auth}${url.hostname}:${url.port}`;
+}
+
+export function redactProxyUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  try {
+    const url = new URL(value.trim().replace(/^socks5h:\/\//i, 'socks5://'));
+    const hasAuth = Boolean(url.username || url.password);
+    return `${url.protocol}//${hasAuth ? '***@' : ''}${url.hostname}:${url.port}`;
+  } catch {
+    return '***';
+  }
+}
+
+export function checkIdleHibernateMinutes(value) {
+  if (value === 0) return 0;
+  if (!Number.isInteger(value) || value < 5 || value > 1440) {
+    throw new Error('后台休眠时间应为 0（关闭）或 5–1440 分钟。');
+  }
+  return value;
+}
+
 export function checkProfile(profile) {
   if (!profile || typeof profile !== 'object') throw new Error('账户设置格式错误。');
-  const { language, zone, mail, name, proxyPort } = profile;
+  const { language, zone, mail, name, group, proxyPort, proxyUrl } = profile;
   if (typeof language !== 'string' || typeof zone !== 'string' || typeof mail !== 'string')
     throw new Error('账户设置格式错误。');
   if (proxyPort !== undefined && proxyPort !== null) checkPort(proxyPort);
+  const cleanProxyUrl = proxyUrl !== undefined && proxyUrl !== null && String(proxyUrl).trim() !== ''
+    ? checkProxyUrl(String(proxyUrl))
+    : undefined;
   try {
     if (language !== 'system') Intl.getCanonicalLocales(language);
     if (zone !== 'system') new Intl.DateTimeFormat('en', { timeZone: zone });
@@ -49,6 +109,13 @@ export function checkProfile(profile) {
   }
   if (name !== undefined && (typeof name !== 'string' || !name.trim() || name.length > 40 || /[\u0000-\u001f\u007f]/.test(name))) {
     throw new Error('请输入 1–40 个字符的账号名称。');
+  }
+  let cleanGroup;
+  if (group !== undefined && group !== null) {
+    if (typeof group !== 'string' || group.length > 24 || /[\u0000-\u001f\u007f]/.test(group)) {
+      throw new Error('账号分组名称不能超过 24 个字符。');
+    }
+    if (group.trim()) cleanGroup = group.trim();
   }
   for (const flag of [profile.autoLocale, profile.restoreSession]) {
     if (flag !== undefined && typeof flag !== 'boolean') throw new Error('账号恢复或地区设置无效。');
@@ -68,7 +135,9 @@ export function checkProfile(profile) {
     ...(profile.autoLocale ? { autoLocale: true } : {}), ...(matchedLocale ? { matchedLocale } : {}),
     ...(profile.restoreSession ? { restoreSession: true } : {}),
     ...(name !== undefined ? { name: name.trim() } : {}),
-    ...(proxyPort !== undefined && proxyPort !== null ? { proxyPort } : {})
+    ...(cleanGroup !== undefined ? { group: cleanGroup } : {}),
+    ...(proxyPort !== undefined && proxyPort !== null ? { proxyPort } : {}),
+    ...(cleanProxyUrl !== undefined ? { proxyUrl: cleanProxyUrl } : {})
   };
   if (fingerprint === undefined) return checked;
   if (fingerprint?.version !== 1) throw new Error('指纹隐私配置版本无效。');
@@ -121,12 +190,13 @@ export function profilePath(root, id) {
   return path.join(root, 'profiles', checkAccount(id));
 }
 
-export async function loadSettings(root) {
-  let raw;
-  try { raw = await readFile(path.join(root, 'settings.json'), 'utf8'); }
-  catch (error) { if (error.code === 'ENOENT') return structuredClone(defaults); throw error; }
+function parseSettingsRaw(raw) {
   const data = JSON.parse(raw);
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('账号配置格式错误。');
   if (data.port !== null) checkPort(data.port);
+  const idleHibernateMinutes = data.idleHibernateMinutes === undefined
+    ? undefined
+    : checkIdleHibernateMinutes(data.idleHibernateMinutes);
   if (!data.profiles || typeof data.profiles !== 'object' || Array.isArray(data.profiles)) {
     throw new Error('账号配置格式错误。');
   }
@@ -147,7 +217,35 @@ export async function loadSettings(root) {
     if (!validMailboxId(id)) throw new Error('邮箱空间标识无效。');
     return [id, checkMailbox(value)];
   }));
-  return { port: data.port, profiles, mailboxes };
+  return {
+    port: data.port,
+    ...(idleHibernateMinutes !== undefined ? { idleHibernateMinutes } : {}),
+    profiles,
+    mailboxes
+  };
+}
+
+export async function loadSettings(root) {
+  const file = path.join(root, 'settings.json');
+  const backup = file + '.bak';
+  let raw;
+  try { raw = await readFile(file, 'utf8'); }
+  catch (error) { if (error.code === 'ENOENT') return structuredClone(defaults); throw error; }
+  try {
+    return parseSettingsRaw(raw);
+  } catch (primaryError) {
+    // Only recover from backup if a valid backup exists; preserve original error if backup is missing/corrupt.
+    let backupRaw;
+    try { backupRaw = await readFile(backup, 'utf8'); }
+    catch { throw primaryError; }
+    try {
+      const recovered = parseSettingsRaw(backupRaw);
+      try { await rename(file, file + '.corrupt'); } catch { /* best-effort quarantine */ }
+      return recovered;
+    } catch {
+      throw primaryError;
+    }
+  }
 }
 
 export function addProfile(settings, draft) {
@@ -181,10 +279,12 @@ export function removeProfile(settings, id) {
 
 export async function saveSettings(root, settings) {
   await mkdir(root, { recursive: true });
+  const file = path.join(root, 'settings.json');
   const temp = path.join(root, randomUUID() + '.tmp');
   try {
     await writeFile(temp, JSON.stringify(settings, null, 2), { flag: 'wx', flush: true });
-    await rename(temp, path.join(root, 'settings.json'));
+    try { await copyFile(file, file + '.bak'); } catch { /* best-effort backup before atomic replace */ }
+    await rename(temp, file);
   } finally {
     await rm(temp, { force: true });
   }
