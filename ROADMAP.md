@@ -9,6 +9,7 @@
 - **全离线、零联网、零泄露指纹浏览器模拟实验室**（`browser/tests/check-offline-fingerprint-lab.mjs`，已接入 `.github/workflows/windows-ci.yml`）：
   - 全程仅在 `127.0.0.1` 回环运行临时自签 SAN HTTPS 虚拟站（`fp-main.test` / `fp-cross.test` / `mail-sim.test` / `oauth-idp.test`），账号 A 走带认证 SOCKS5 上游、账号 B 走带认证 HTTP 上游、共享邮箱走独立代理，零公网请求。
   - 本机实测结果：`npm.cmd run typecheck` 通过；`npm.cmd test` **148 通过 / 0 失败 / 1 跳过**；离线指纹实验室 16 项对标维度在官方 Electron 45.4.1（`clientHintsScope=page`）与预编译实验内核 Electron 45.4.1（`clientHintsScope=native`）均 **16/16 PASS**，SOCKS5 `ATYP=0x03` 远程域名解析 3/3、WebRTC IPv4 泄漏 0、断网失败关闭 0 直连逃逸、休眠唤醒进程切换（`50508 -> 55688`）后指纹与 4 层存储 100% 确定性复现。
+  - [Windows CI 52704026622](https://github.com/ForceMind/Claude-Studio/actions/runs/52704026622) 在 `28a4d26` 全绿通过（4m40s），云端干净 Windows 节点同样完整通过 148 项单元测试、双包构建校验、旧资料迁移重启、`check-windows-p1.cjs`、`check-client-hint-runtime.mjs` 及新建的 16 维全离线指纹实验室。
 
 ## Windows 0.12.2 项目签名版发布
 
