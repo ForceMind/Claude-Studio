@@ -12,7 +12,7 @@
   - [Windows CI 52704026622](https://github.com/ForceMind/Claude-Studio/actions/runs/52704026622) 在 `28a4d26` 全绿通过（4m40s），云端干净 Windows 节点同样完整通过 148 项单元测试、双包构建校验、旧资料迁移重启、`check-windows-p1.cjs`、`check-client-hint-runtime.mjs` 及新建的 16 维全离线指纹实验室。
   - **“同网双机”深度硬件指纹隔离升级（24 维全离线实验室双内核通过）**：
     - 在 `browser/fingerprint.mjs`、`browser/shell/page-preload.ts`、`browser/shell/network.ts` 新增 `deriveHardwareProfile(fp, language)`，基于账号种子确定性派生 10 项深层硬件/系统差异：WebGL 按 NVIDIA/AMD/Intel 显卡族生成真实硬件参数表（`MAX_VIEWPORT_DIMS` / `MAX_VARYING_VECTORS` 等）与主文档/Worker 同步的 3D `readPixels` 微扰；`Canvas.measureText` + Worker `OffscreenCanvas.measureText` + `Range.getBoundingClientRect` 亚像素字体渲染隔离；`window.matchMedia`（`resolution`/`device-pixel-ratio`/`device-width`）与 `outerWidth/outerHeight` 自洽校验；独立电源画像 `navigator.getBattery()`；主文档与 Worker 一致的独立硬盘配额 `navigator.storage.estimate().quota`；按账号语言匹配的 `speechSynthesis.getVoices()`；独立声卡 `AudioContext.baseLatency` / `AudioDestinationNode.maxChannelCount` 与 `AnalyserNode` 频域隔离；`maxTouchPoints` / `screen.orientation` 及标准模式下的 Windows Build `platformVersion`（JS 与 HTTP `Sec-CH-UA-Platform-Version` 同步，开启限制模式时仍严格置空）。
-    - 本机在官方 Electron 45.4.1 与预编译实验内核 Electron 45.4.1 复跑 24 维离线实验室均 **24/24 PASS**（含 `Object.keys(navigator).length === 0` 与 `Function.prototype.toString` 原生签名反穿帮自检）。
+    - 本机在官方 Electron 45.4.1 与预编译实验内核 Electron 45.4.1 复跑 24 维离线实验室均 **24/24 PASS**（含 `Object.keys(navigator).length === 0` 与 `Function.prototype.toString` 原生签名反穿帮自检）；[Windows CI 52718717048](https://github.com/ForceMind/Claude-Studio/actions/runs/52718717048) 在 `9edc519` 全绿通过（5m31s）。
 
 ## Windows 0.12.2 项目签名版发布
 
