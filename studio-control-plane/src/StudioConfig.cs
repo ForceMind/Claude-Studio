@@ -14,12 +14,17 @@ namespace ClaudeStudio.ControlPlane {
 
     // Sanitized user preference store (ZERO credentials, ZERO passwords, ZERO OAuth tokens, ZERO private proxy auth).
     public sealed class StudioUserConfig {
+        public const string DefaultStrictDomainAllowlistCsv = "claude.ai,anthropic.com,claude.com,claudeusercontent.com";
+
         public string Schema { get; set; }
         public string UpstreamHost { get; set; }
         public int UpstreamPort { get; set; }
         public bool LiveForwardUpstream { get; set; }
         public bool StaticTemplateSyncOptIn { get; set; }
         public bool EnableDriveRootDefaultDeny { get; set; }
+        public bool BlockThirdPartyTelemetry { get; set; }
+        public bool EnableStrictDomainAllowlist { get; set; }
+        public string StrictDomainAllowlistCsv { get; set; }
         public string CustomClaudeExePath { get; set; }
         public string SpaceAAccountName { get; set; }
         public string SpaceALanguage { get; set; }
@@ -41,6 +46,9 @@ namespace ClaudeStudio.ControlPlane {
             LiveForwardUpstream = false;
             StaticTemplateSyncOptIn = false;
             EnableDriveRootDefaultDeny = false;
+            BlockThirdPartyTelemetry = true;
+            EnableStrictDomainAllowlist = false;
+            StrictDomainAllowlistCsv = DefaultStrictDomainAllowlistCsv;
             CustomClaudeExePath = "";
             SpaceAAccountName = "ClaudeSpaceA";
             SpaceALanguage = "zh-CN";
@@ -61,6 +69,28 @@ namespace ClaudeStudio.ControlPlane {
         internal static bool IsPlainProxyHost(string host) {
             if (string.IsNullOrWhiteSpace(host) || host.IndexOfAny(new[] { '@', '/', '\\', '?', '#', '%' }) >= 0) return false;
             return Uri.CheckHostName(host.Trim()) != UriHostNameType.Unknown;
+        }
+
+        public static string[] ParseDomainAllowlistCsv(string csv, out string invalidToken) {
+            invalidToken = null;
+            var list = new List<string>();
+            if (string.IsNullOrWhiteSpace(csv)) return list.ToArray();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string raw in csv.Split(new[] { ',', ';', '\r', '\n', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)) {
+                string t = raw.Trim();
+                if (t.Length == 0) continue;
+                if (t.IndexOfAny(new[] { '/', '\\', '@', '?', '#', '%', '*', ':' }) >= 0 || !IsPlainProxyHost(t)) {
+                    invalidToken = t;
+                    return null;
+                }
+                string norm = t.TrimEnd('.').ToLowerInvariant();
+                if (norm.Length == 0 || norm.Length > 253) {
+                    invalidToken = t;
+                    return null;
+                }
+                if (seen.Add(norm)) list.Add(norm);
+            }
+            return list.ToArray();
         }
 
         public static string DefaultConfigPath {
@@ -87,6 +117,14 @@ namespace ClaudeStudio.ControlPlane {
                 if (string.IsNullOrWhiteSpace(cfg.SpaceBLanguage)) cfg.SpaceBLanguage = "en-US";
                 if (string.IsNullOrWhiteSpace(cfg.SpaceBTimezone)) cfg.SpaceBTimezone = "America/Los_Angeles";
                 if (string.IsNullOrWhiteSpace(cfg.SpaceBChildLang)) cfg.SpaceBChildLang = "en_US.UTF-8";
+                string badAllow;
+                var parsedAllow = ParseDomainAllowlistCsv(cfg.StrictDomainAllowlistCsv, out badAllow);
+                if (parsedAllow == null || parsedAllow.Length == 0) {
+                    cfg.StrictDomainAllowlistCsv = StudioUserConfig.DefaultStrictDomainAllowlistCsv;
+                    if (badAllow != null) cfg.EnableStrictDomainAllowlist = false;
+                } else {
+                    cfg.StrictDomainAllowlistCsv = string.Join(",", parsedAllow);
+                }
                 if (!IsPlainProxyHost(cfg.UpstreamHost)) {
                     cfg.UpstreamHost = "127.0.0.1";
                     cfg.UpstreamPort = 0;

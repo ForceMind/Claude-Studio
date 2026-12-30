@@ -343,13 +343,24 @@ class ProjectAclTests {
                 new[] { onlyB },
                 new string[0],
                 new string[0],
-                new string[0]);
+                new string[0],
+                maxDenyEntries: 65536);
             Check(ePlan.DenyDirs.Contains(@"Z:\", StringComparer.OrdinalIgnoreCase), "ePlan must whole-drive deny non-target drive Z:\\");
             Check(ePlan.DenyDirs.Contains(splitSibling, StringComparer.OrdinalIgnoreCase), "ePlan must deny non-ancestor sibling dir");
             Check(!ePlan.DenyDirs.Contains(splitAllowed, StringComparer.OrdinalIgnoreCase), "ePlan must not deny allowed target dir");
             Check(ePlan.EnumerateDirs.Contains(Path.GetPathRoot(winDir).ToUpperInvariant(), StringComparer.OrdinalIgnoreCase), "ePlan must enumerate system drive root for Node lstat");
             Check(ePlan.EnumerateDirs.Contains(splitParent, StringComparer.OrdinalIgnoreCase), "ePlan must enumerate strict parent of allowed target");
             Check(!ePlan.EnumerateDirs.Contains(splitAllowed, StringComparer.OrdinalIgnoreCase), "ePlan must not enumerate allowed target itself");
+            // Fail-closed rule cap guard: exceeding maxDenyEntries must throw IOException rather than silently dropping denied siblings.
+            Fails(() => PsecDefaultDenyPolicy.BuildElectronCompatibleDefaultDenyPlan(
+                new[] { @"C:\", Path.GetPathRoot(lab).ToUpperInvariant(), @"Z:\" },
+                winDir,
+                new[] { splitAllowed },
+                new[] { onlyB },
+                new string[0],
+                new string[0],
+                new string[0],
+                maxDenyEntries: 1));
             Console.WriteLine("PASS default-deny-policy drives=" + string.Join(",", detectedDrives) + " ePlanDeny=" + ePlan.DenyDirs.Length + " ePlanEnum=" + ePlan.EnumerateDirs.Length);
         } finally {
             // Safe cleanup: remove reparse points & hardlinks FIRST without following into targets!

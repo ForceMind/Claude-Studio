@@ -205,11 +205,15 @@ static class PrivacyTests {
                 Check(telStats.BlockedTelemetryConnections == 3 && telStats.LastTarget == "BLOCKED_TELEMETRY",
                     "telemetry block counter and sanitized stats on " + id);
             }
-            // Verify strict allowlist mode rejects unlisted domains while permitting listed domains.
+            // Verify strict allowlist mode rejects unlisted domains (including redirector.gvt1.com) with distinct counter/header while permitting listed domains.
             relay.ConfigureStrictDomainAllowlist(new[] { "anthropic.com", "claude.ai" });
-            string deniedOther = SendRawProxyRequest(relay.PortA, "CONNECT example.org:443 HTTP/1.1\r\nHost: example.org:443\r\n\r\n");
+            string deniedOther = SendRawProxyRequest(relay.PortA, "CONNECT redirector.gvt1.com:443 HTTP/1.1\r\nHost: redirector.gvt1.com:443\r\n\r\n");
             string allowedCore = SendRawProxyRequest(relay.PortA, "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n");
-            Check(deniedOther.StartsWith("HTTP/1.1 403", StringComparison.Ordinal), "strict allowlist blocks unlisted host");
+            var allowStatsA = relay.GetStats(SpaceId.A);
+            Check(deniedOther.StartsWith("HTTP/1.1 403", StringComparison.Ordinal) && deniedOther.Contains("strict-domain-allowlist"),
+                "strict allowlist blocks unlisted host with distinct policy header");
+            Check(allowStatsA.BlockedAllowlistConnections == 1 && allowStatsA.BlockedTelemetryConnections == 3,
+                "strict allowlist counter tracked separately from telemetry counter");
             Check(allowedCore.StartsWith("HTTP/1.1 502", StringComparison.Ordinal), "strict allowlist permits core host");
         }
     }

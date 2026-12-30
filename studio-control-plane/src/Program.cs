@@ -367,14 +367,36 @@ namespace ClaudeStudio.ControlPlane {
                     var exportedCfg = engine.ExportUserConfig(false);
                     bool savedOk = StudioConfigStore.Save(exportedCfg, out cfgErr, cfgTempPath);
                     var loadedCfg = StudioConfigStore.Load(cfgTempPath);
-                    // Verify EnableDriveRootDefaultDeny defaults to false and round-trips cleanly when opted in.
+                    // Verify privacy & default-deny switches default cleanly and round-trip when opted in.
                     bool defaultOffDeny = !engine.EnableDriveRootDefaultDeny && !exportedCfg.EnableDriveRootDefaultDeny && !loadedCfg.EnableDriveRootDefaultDeny;
+                    bool defaultProxyPrivacy = engine.BlockThirdPartyTelemetry && exportedCfg.BlockThirdPartyTelemetry && loadedCfg.BlockThirdPartyTelemetry &&
+                        !engine.EnableStrictDomainAllowlist && !exportedCfg.EnableStrictDomainAllowlist && !loadedCfg.EnableStrictDomainAllowlist &&
+                        loadedCfg.StrictDomainAllowlistCsv == StudioUserConfig.DefaultStrictDomainAllowlistCsv;
+                    string badTok;
+                    bool badCsvUrl = StudioConfigStore.ParseDomainAllowlistCsv("https://evil.example/path", out badTok) == null && badTok != null;
+                    bool badCsvCred = StudioConfigStore.ParseDomainAllowlistCsv("user@host.example", out badTok) == null && badTok != null;
+                    bool badCsvWild = StudioConfigStore.ParseDomainAllowlistCsv("*.anthropic.com", out badTok) == null && badTok != null;
                     engine.EnableDriveRootDefaultDeny = true;
+                    engine.BlockThirdPartyTelemetry = false;
+                    engine.StrictDomainAllowlistCsv = "claude.ai, canary-private-corp.invalid";
+                    engine.EnableStrictDomainAllowlist = true;
                     var optedCfg = engine.ExportUserConfig(false);
                     string optPath = Path.Combine(tempRoot, "studio-config-opt.json");
-                    bool optSaved = StudioConfigStore.Save(optedCfg, out cfgErr, optPath) && StudioConfigStore.Load(optPath).EnableDriveRootDefaultDeny;
+                    bool optSaved = StudioConfigStore.Save(optedCfg, out cfgErr, optPath);
+                    var optLoaded = StudioConfigStore.Load(optPath);
+                    bool optRoundTrip = optSaved && optLoaded.EnableDriveRootDefaultDeny &&
+                        !optLoaded.BlockThirdPartyTelemetry && optLoaded.EnableStrictDomainAllowlist &&
+                        optLoaded.StrictDomainAllowlistCsv == "claude.ai,canary-private-corp.invalid";
+                    string optDiag = engine.BuildSanitizedDiagnosticJson();
+                    bool diagNoCustomDomainLeak = optDiag.Contains("\"strictDomainAllowlistEnabled\":true") &&
+                        optDiag.Contains("\"strictDomainAllowlistCount\":2") &&
+                        optDiag.IndexOf("canary-private-corp.invalid", StringComparison.OrdinalIgnoreCase) < 0;
                     engine.EnableDriveRootDefaultDeny = false;
-                    checks["sanitizedConfigPersistenceRoundTrip"] = blockedSave10810 && savedOk && defaultOffDeny && optSaved &&
+                    engine.BlockThirdPartyTelemetry = true;
+                    engine.EnableStrictDomainAllowlist = false;
+                    engine.StrictDomainAllowlistCsv = StudioUserConfig.DefaultStrictDomainAllowlistCsv;
+                    checks["sanitizedConfigPersistenceRoundTrip"] = blockedSave10810 && savedOk && defaultOffDeny &&
+                        defaultProxyPrivacy && badCsvUrl && badCsvCred && badCsvWild && optRoundTrip && diagNoCustomDomainLeak &&
                         (loadedCfg.UpstreamPort == upPort) && (loadedCfg.Projects.Count == 1) && !loadedCfg.StaticTemplateSyncOptIn;
 
                     // 8. Phase 10 Pure-C# Official Locator & DPAPI Vault Round-Trip & Account Name Validation

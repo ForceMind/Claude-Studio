@@ -19,6 +19,7 @@ namespace ClaudeStudio.ControlPlane {
         public int ActiveTunnels { get; set; }
         public long TotalConnections { get; set; }
         public long BlockedTelemetryConnections { get; set; }
+        public long BlockedAllowlistConnections { get; set; }
         public long Generation { get; set; }
         public string LastTarget { get; set; }
         public string HaltReason { get; set; }
@@ -63,6 +64,7 @@ namespace ClaudeStudio.ControlPlane {
             public int OwnerPid;
             public long TotalConnections;
             public long BlockedTelemetryConnections;
+            public long BlockedAllowlistConnections;
             public string LastTarget = "";
             public string HaltReason = "cold-blocked";
             public long LastHaltTimestamp;
@@ -120,7 +122,7 @@ namespace ClaudeStudio.ControlPlane {
         UpstreamProbeResult lastProbeResult = new UpstreamProbeResult { Ok = false, Mode = "uninitialized", Reason = "not-probed" };
 
         public event Action<SpaceId, string> SpaceHalted;
-        internal Action<SpaceId, string, bool> TargetHostObserver;
+        internal Action<SpaceId, string, string> TargetHostObserver;
 
         public int PortA { get { return entries[SpaceId.A].Port; } }
         public int PortB { get { return entries[SpaceId.B].Port; } }
@@ -129,6 +131,9 @@ namespace ClaudeStudio.ControlPlane {
         public bool BlockTelemetryDomains {
             get { lock (cfgGate) return blockTelemetryDomains; }
             set { lock (cfgGate) blockTelemetryDomains = value; }
+        }
+        public int StrictDomainAllowlistCount {
+            get { lock (cfgGate) return strictAllowedDomains != null ? strictAllowedDomains.Length : 0; }
         }
         public UpstreamProbeResult LastProbeResult { get { lock (cfgGate) return lastProbeResult; } }
 
@@ -205,22 +210,28 @@ namespace ClaudeStudio.ControlPlane {
             return false;
         }
 
-        bool ShouldBlockTargetHost(string targetHost) {
+        enum TargetBlockKind {
+            None = 0,
+            Telemetry = 1,
+            Allowlist = 2
+        }
+
+        TargetBlockKind EvaluateTargetHostPolicy(string targetHost) {
             bool blockTel;
             string[] allowlist;
             lock (cfgGate) {
                 blockTel = blockTelemetryDomains;
                 allowlist = strictAllowedDomains;
             }
-            if (blockTel && !string.IsNullOrEmpty(targetHost) && IsKnownTelemetryDomain(targetHost)) return true;
+            if (blockTel && !string.IsNullOrEmpty(targetHost) && IsKnownTelemetryDomain(targetHost)) return TargetBlockKind.Telemetry;
             if (allowlist != null) {
-                if (string.IsNullOrEmpty(targetHost)) return true;
+                if (string.IsNullOrEmpty(targetHost)) return TargetBlockKind.Allowlist;
                 foreach (string allowed in allowlist) {
-                    if (HostMatchesSuffix(targetHost, allowed)) return false;
+                    if (HostMatchesSuffix(targetHost, allowed)) return TargetBlockKind.None;
                 }
-                return true;
+                return TargetBlockKind.Allowlist;
             }
-            return false;
+            return TargetBlockKind.None;
         }
 
         public EmbeddedDualProxyRelay(int portA, int portB) {
@@ -351,6 +362,7 @@ namespace ClaudeStudio.ControlPlane {
                     ActiveTunnels = e.Active.Count,
                     TotalConnections = e.TotalConnections,
                     BlockedTelemetryConnections = e.BlockedTelemetryConnections,
+                    BlockedAllowlistConnections = e.BlockedAllowlistConnections,
                     Generation = e.Generation,
                     LastTarget = e.LastTarget,
                     HaltReason = e.HaltReason,
@@ -491,9 +503,11 @@ namespace ClaudeStudio.ControlPlane {
                     string firstLine = head.Split(new[] { "\r\n" }, StringSplitOptions.None)[0];
                     string[] parts = firstLine.Split(' ');
                     string targetHost = ExtractTargetHost(firstLine, head);
-                    bool policyBlocked = ShouldBlockTargetHost(targetHost);
+                    TargetBlockKind blockKind = EvaluateTargetHostPolicy(targetHost);
+                    string blockReason = blockKind == TargetBlockKind.Telemetry ? "telemetry"
+                        : (blockKind == TargetBlockKind.Allowlist ? "allowlist" : "none");
                     var observer = TargetHostObserver;
-                    if (observer != null) { try { observer(e.Space, targetHost ?? "(unknown)", policyBlocked); } catch { } }
+                    if (observer != null) { try { observer(e.Space, targetHost ?? "(unknown)", blockReason); } catch { } }
 
                     lock (e.Gate) {
                         if (!e.Admitting || e.Generation != gen) {
@@ -502,17 +516,25 @@ namespace ClaudeStudio.ControlPlane {
                             return;
                         }
                         e.TotalConnections++;
-                        if (policyBlocked) {
+                        if (blockKind == TargetBlockKind.Telemetry) {
                             e.BlockedTelemetryConnections++;
                             e.LastTarget = "BLOCKED_TELEMETRY";
+                        } else if (blockKind == TargetBlockKind.Allowlist) {
+                            e.BlockedAllowlistConnections++;
+                            e.LastTarget = "BLOCKED_ALLOWLIST";
                         } else {
                             // A request target can contain credentials, paths and query strings.
                             e.LastTarget = string.Equals(parts[0], "CONNECT", StringComparison.OrdinalIgnoreCase) ? "CONNECT" : "HTTP";
                         }
                     }
 
-                    if (policyBlocked) {
+                    if (blockKind == TargetBlockKind.Telemetry) {
                         SendQuickReply(client, "HTTP/1.1 403 Telemetry Domain Blocked\r\nX-Claude-Studio-Policy: telemetry-domain-blocked\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        client.Dispose();
+                        return;
+                    }
+                    if (blockKind == TargetBlockKind.Allowlist) {
+                        SendQuickReply(client, "HTTP/1.1 403 Domain Not In Allowlist\r\nX-Claude-Studio-Policy: strict-domain-allowlist\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                         client.Dispose();
                         return;
                     }

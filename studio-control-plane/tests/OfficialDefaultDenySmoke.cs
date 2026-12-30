@@ -220,10 +220,11 @@ static class OfficialDefaultDenySmoke {
 
     static int Main(string[] args) {
         if (args.Length < 1) {
-            Console.Error.WriteLine("Usage: OfficialDefaultDenySmoke.exe <reportPath>");
+            Console.Error.WriteLine("Usage: OfficialDefaultDenySmoke.exe <reportPath> [--strict-allowlist]");
             return 2;
         }
         string reportPath = args[0];
+        bool strictAllowlist = args.Any(a => string.Equals(a, "--strict-allowlist", StringComparison.OrdinalIgnoreCase));
         if (!SpaceAccountProvisioner.IsCurrentProcessElevated()) {
             Console.Error.WriteLine("Must run elevated.");
             return 3;
@@ -244,12 +245,15 @@ static class OfficialDefaultDenySmoke {
             var cfg = new StudioUserConfig {
                 LiveForwardUpstream = false,
                 UpstreamPort = 0,
-                EnableDriveRootDefaultDeny = true
+                EnableDriveRootDefaultDeny = true,
+                BlockThirdPartyTelemetry = true,
+                EnableStrictDomainAllowlist = strictAllowlist
             };
 
             string[] expectedDrives = PsecDefaultDenyPolicy.EnumerateLocalDriveRoots();
             string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
             details["policyMode"] = "production-electron-ancestor-split-default-deny";
+            details["strictAllowlistEnabled"] = strictAllowlist;
             details["expectedLocalDrives"] = expectedDrives;
 
             using (var host = LiveSessionHost.Start(LiveSessionMode.EphemeralLab, cfg)) {
@@ -259,14 +263,14 @@ static class OfficialDefaultDenySmoke {
                 details["claudeSource"] = host.ClaudeInfo.SourceNote;
                 details["zeroEgressTestMode"] = host.Backend.Relay.ZeroEgressTestMode;
 
-                host.Backend.Relay.TargetHostObserver = (space, bareHost, blocked) => {
+                host.Backend.Relay.TargetHostObserver = (space, bareHost, blockReason) => {
                     lock (hostGate) {
                         string key = bareHost ?? "(unknown)";
                         Dictionary<string, object> row;
                         if (!hostCounts.TryGetValue(key, out row)) {
                             row = new Dictionary<string, object> {
                                 { "host", key },
-                                { "blockedByTelemetryPolicy", blocked },
+                                { "blockedReason", blockReason ?? "none" },
                                 { "countA", 0 },
                                 { "countB", 0 }
                             };
@@ -334,6 +338,7 @@ static class OfficialDefaultDenySmoke {
                     windows = winA,
                     relayTotalConnections = statsA.TotalConnections,
                     relayBlockedTelemetry = statsA.BlockedTelemetryConnections,
+                    relayBlockedAllowlist = statsA.BlockedAllowlistConnections,
                     userDataEntries = udEntriesA,
                     roamingClaudeEntries = ListRelativeEntries(@"C:\Users\ClaudeStudioLabA\AppData\Roaming\Claude"),
                     localClaudeEntries = ListRelativeEntries(@"C:\Users\ClaudeStudioLabA\AppData\Local\Claude"),
@@ -347,6 +352,7 @@ static class OfficialDefaultDenySmoke {
                     windows = winB,
                     relayTotalConnections = statsB.TotalConnections,
                     relayBlockedTelemetry = statsB.BlockedTelemetryConnections,
+                    relayBlockedAllowlist = statsB.BlockedAllowlistConnections,
                     userDataEntries = udEntriesB,
                     roamingClaudeEntries = ListRelativeEntries(@"C:\Users\ClaudeStudioLabB\AppData\Roaming\Claude"),
                     localClaudeEntries = ListRelativeEntries(@"C:\Users\ClaudeStudioLabB\AppData\Local\Claude"),
@@ -358,6 +364,22 @@ static class OfficialDefaultDenySmoke {
                     snapB.ProxyPort != StudioEngine.ReservedHostProxyPort &&
                     snapA.ContainerSid != snapB.ContainerSid;
                 checks["dualOfficialClaudeAliveUnder4DriveDeny"] = pidsA.Count > 0 && pidsB.Count > 0 && !errDlgA && !errDlgB && udEntriesA.Count > 0 && udEntriesB.Count > 0;
+                if (strictAllowlist) {
+                    bool coreAllowed = false, nonAnthropicBlocked = true;
+                    lock (hostGate) {
+                        foreach (var row in hostCounts.Values) {
+                            string h = (string)row["host"];
+                            string r = (string)row["blockedReason"];
+                            if (string.Equals(h, "claude.ai", StringComparison.OrdinalIgnoreCase) && r == "none") coreAllowed = true;
+                            if (!h.EndsWith("anthropic.com", StringComparison.OrdinalIgnoreCase) &&
+                                !h.EndsWith("claude.ai", StringComparison.OrdinalIgnoreCase) &&
+                                !h.EndsWith("claude.com", StringComparison.OrdinalIgnoreCase) &&
+                                !h.EndsWith("claudeusercontent.com", StringComparison.OrdinalIgnoreCase) &&
+                                r == "none") nonAnthropicBlocked = false;
+                        }
+                    }
+                    checks["strictAllowlistPolicyVerifiedOnOfficial"] = coreAllowed && nonAnthropicBlocked;
+                }
 
                 observedContainerSids = host.Backend.GetAllObservedContainerSids();
             }

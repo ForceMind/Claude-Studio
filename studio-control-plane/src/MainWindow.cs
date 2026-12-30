@@ -66,6 +66,9 @@ namespace ClaudeStudio.ControlPlane {
         TextBox claudeExeBox;
         TextBlock claudeDetectStatus;
         CheckBox defaultDenyCheck;
+        CheckBox blockTelemetryCheck;
+        CheckBox strictAllowlistCheck;
+        TextBox allowlistBox;
         TextBox acctABox;
         ComboBox langACombo;
         ComboBox tzACombo;
@@ -650,9 +653,41 @@ namespace ClaudeStudio.ControlPlane {
             };
             denyStack.Children.Add(defaultDenyCheck);
             denyStack.Children.Add(new TextBlock {
-                Text = "开启后仅对容器私有策略拒绝全部本地盘符并白名单放行 Windows 只读目录、本空间资料与已挂载项目。官方客户端动态依赖尚未验收前请保持关闭。",
-                Foreground = HexBrush("#94A3B8"), FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(20, 4, 0, 0)
+                Text = "开启后非系统盘整盘拒访，系统盘仅放行最小祖先链及 Windows 只读、本空间资料与已挂载项目，其余同级目录拒访（官方客户端已通过零外网冒烟，默认仍保持关闭）。",
+                Foreground = HexBrush("#94A3B8"), FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(20, 4, 0, 8)
             });
+
+            blockTelemetryCheck = new CheckBox {
+                Content = "代理层拦截已知第三方遥测 / 崩溃上报域名（默认开启，命中直接返回 403，不建立上游连接）",
+                IsChecked = engine.BlockThirdPartyTelemetry,
+                Foreground = HexBrush("#E2E8F0"),
+                FontSize = 12
+            };
+            denyStack.Children.Add(blockTelemetryCheck);
+            denyStack.Children.Add(new TextBlock {
+                Text = "覆盖 Sentry / Statsig / Segment / Datadog / Amplitude / PostHog 等第三方域名；不引入 TLS MITM，无法剥离 claude.ai 同源加密隧道内的第一方事件。",
+                Foreground = HexBrush("#94A3B8"), FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(20, 4, 0, 8)
+            });
+
+            strictAllowlistCheck = new CheckBox {
+                Content = "可选：启用严格域名白名单（默认关闭；开启后仅放行下方域名后缀，拦截其余如 Chromium 组件更新等外连）",
+                IsChecked = engine.EnableStrictDomainAllowlist,
+                Foreground = HexBrush("#E2E8F0"),
+                FontSize = 12
+            };
+            denyStack.Children.Add(strictAllowlistCheck);
+            allowlistBox = new TextBox {
+                Text = engine.StrictDomainAllowlistCsv,
+                Padding = new Thickness(6, 4, 6, 4),
+                Margin = new Thickness(20, 4, 0, 0),
+                Background = HexBrush("#1E293B"),
+                Foreground = MediaBrushes.White,
+                BorderBrush = HexBrush("#475569"),
+                FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+                FontSize = 11.5,
+                ToolTip = "逗号分隔的裸域名后缀（如 claude.ai,anthropic.com,claude.com,claudeusercontent.com）；禁止填 URL、端口或凭据。"
+            };
+            denyStack.Children.Add(allowlistBox);
             denyGroup.Child = denyStack;
             stack.Children.Add(denyGroup);
 
@@ -741,6 +776,26 @@ namespace ClaudeStudio.ControlPlane {
             }
             if (claudeExeBox != null) engine.CustomClaudeExePath = claudeExeBox.Text.Trim();
             if (defaultDenyCheck != null) engine.EnableDriveRootDefaultDeny = defaultDenyCheck.IsChecked == true;
+            if (blockTelemetryCheck != null) engine.BlockThirdPartyTelemetry = blockTelemetryCheck.IsChecked == true;
+            if (allowlistBox != null) {
+                string badDomain;
+                var parsed = StudioConfigStore.ParseDomainAllowlistCsv(allowlistBox.Text, out badDomain);
+                if (badDomain != null) {
+                    MessageBox.Show("严格域名白名单包含非法项（请只填裸域名后缀，不能含网址、端口、通配符或凭据）：" + badDomain, "设置检查", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return false;
+                }
+                bool strictOn = strictAllowlistCheck != null && strictAllowlistCheck.IsChecked == true;
+                if (strictOn && (parsed == null || parsed.Length == 0)) {
+                    MessageBox.Show("启用严格域名白名单时，至少需要保留一个合法域名后缀。", "设置检查", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return false;
+                }
+                engine.StrictDomainAllowlistCsv = parsed != null && parsed.Length > 0
+                    ? string.Join(",", parsed)
+                    : StudioUserConfig.DefaultStrictDomainAllowlistCsv;
+                engine.EnableStrictDomainAllowlist = strictOn;
+            } else if (strictAllowlistCheck != null) {
+                engine.EnableStrictDomainAllowlist = strictAllowlistCheck.IsChecked == true;
+            }
             if (acctABox != null && langACombo != null && tzACombo != null) {
                 engine.UpdateSpacePreferences(SpaceId.A, acctABox.Text, langACombo.Text, tzACombo.Text);
             }

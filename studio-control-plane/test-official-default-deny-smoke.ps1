@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$OutDir,
+    [switch]$StrictAllowlist,
     [switch]$Elevated,
     [Parameter(DontShow)][string]$RunId = ''
 )
@@ -20,7 +21,8 @@ $hostReport = Join-Path $OutDir "official-smoke-host-$RunId.json"
 if (!$Elevated -and !$isAdmin) {
     [void][IO.Directory]::CreateDirectory($OutDir)
     $psExe = Join-Path $PSHOME 'powershell.exe'
-    $argLine = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -OutDir "{1}" -Elevated -RunId {2}' -f $PSCommandPath, $OutDir.TrimEnd('\'), $RunId
+    $strictArg = if ($StrictAllowlist) { ' -StrictAllowlist' } else { '' }
+    $argLine = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -OutDir "{1}"{2} -Elevated -RunId {3}' -f $PSCommandPath, $OutDir.TrimEnd('\'), $strictArg, $RunId
     $child = Start-Process -FilePath $psExe -ArgumentList $argLine -Verb RunAs -WindowStyle Hidden -PassThru
     try { $child.WaitForExit(); $ec = $child.ExitCode } finally { $child.Dispose() }
     if (!(Test-Path -LiteralPath $hostReport -PathType Leaf)) { throw "Elevated official smoke exited $ec without host report." }
@@ -130,7 +132,7 @@ function Read-HostCheck([byte]$m) {
 $hostBefore = Read-HostCheck 41
 $smokeExit = -1
 try {
-    & $smokeExe $innerReport
+    if ($StrictAllowlist) { & $smokeExe $innerReport '--strict-allowlist' } else { & $smokeExe $innerReport }
     $smokeExit = $LASTEXITCODE
 } finally {
     $hostAfter = Read-HostCheck 91

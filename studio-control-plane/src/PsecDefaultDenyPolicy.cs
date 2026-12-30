@@ -203,6 +203,8 @@ namespace ClaudeStudio.ControlPlane {
         // This policy keeps whole-drive fs_deny on every local drive without allowed targets (e.g. D:\, E:\, F:\),
         // and on drives with allowed targets places only the exact strict ancestor chain in fs_enumerate while
         // denying all non-ancestor sibling directories at each ancestor level (skipping reparse points and OS Hidden+System dirs).
+        public const int MaxSplitDenyEntries = 4096;
+
         public static PsecFilesystemPlan BuildElectronCompatibleDefaultDenyPlan(
             string[] denyDriveRoots,
             string windowsDir,
@@ -210,7 +212,8 @@ namespace ClaudeStudio.ControlPlane {
             string[] spaceSystemRoDirs,
             string[] projectRwDirs,
             string[] projectRoDirs,
-            string[] spaceProtectedRoots) {
+            string[] spaceProtectedRoots,
+            int maxDenyEntries = MaxSplitDenyEntries) {
 
             var basePlan = BuildDriveRootDefaultDenyPlan(
                 denyDriveRoots, windowsDir, spaceWorkRwDirs, spaceSystemRoDirs,
@@ -274,7 +277,12 @@ namespace ClaudeStudio.ControlPlane {
                         if ((attrs & FileAttributes.ReparsePoint) != 0) continue;
                         if ((attrs & (FileAttributes.System | FileAttributes.Hidden)) == (FileAttributes.System | FileAttributes.Hidden)) continue;
                     } catch { continue; }
-                    if (denySeen.Add(normSub)) splitDeny.Add(normSub);
+                    if (denySeen.Add(normSub)) {
+                        if (maxDenyEntries > 0 && splitDeny.Count >= maxDenyEntries) {
+                            throw new IOException("Ancestor-split default-deny exceeded safe rule limit (" + maxDenyEntries + ") under: " + parentPath);
+                        }
+                        splitDeny.Add(normSub);
+                    }
                 }
             }
             splitDeny.Sort(StringComparer.OrdinalIgnoreCase);

@@ -1,5 +1,19 @@
 # Windows 同桌面双空间路线图
 
+## 2026.12.30 · 代理隐私策略界面化配置、规则上限默认拒绝保护与严格白名单官方离线实证
+
+**通过并已回滚。** 从 `aad117f` 接续，将「第三方遥测域名拦截（默认开启）」与「严格域名白名单（默认关闭，默认后缀 `claude.ai,anthropic.com,claude.com,claudeusercontent.com`）」完整接入控制平面配置、热同步、脱敏诊断和 WPF 设置界面；同步为 Electron 祖先链拆分默认拒绝补齐 `MaxSplitDenyEntries = 4096` 超限默认拒绝保护，并在零外网官方 `claude.exe`（`v6.6395.0.0`）冒烟中实证开启严格白名单后主动拦截 `redirector.gvt1.com`（`403`）且双空间正常启动。
+
+- **配置、引擎与界面接线。** [StudioConfig.cs](studio-control-plane/src/StudioConfig.cs) 新增 `BlockThirdPartyTelemetry`（默认 `true`）、`EnableStrictDomainAllowlist`（默认 `false`）、`StrictDomainAllowlistCsv` 及 `ParseDomainAllowlistCsv`（拒绝含 URL、端口、通配符或凭据的非法项）；[EmbeddedProxyRelay.cs](studio-control-plane/src/EmbeddedProxyRelay.cs) 将遥测拦截与白名单拦截拆分为独立计数与响应头（`BlockedTelemetryConnections` / `telemetry-domain-blocked` 与 `BlockedAllowlistConnections` / `strict-domain-allowlist`）；[StudioEngine.cs](studio-control-plane/src/StudioEngine.cs) 在加载、修改与导出脱敏诊断时实时同步中继策略，诊断仅输出开关与条目/拦截计数，**绝不导出用户自定义域名**；[MainWindow.cs](studio-control-plane/src/MainWindow.cs) 在「空间与代理设置」页提供对应开关与白名单输入框；[PsecDefaultDenyPolicy.cs](studio-control-plane/src/PsecDefaultDenyPolicy.cs) 对祖先链拆分拒绝新增 `MaxSplitDenyEntries = 4096` 超限抛 `IOException` 默认拒绝保护。
+- **非提权回归。** [test-project-acl.ps1](studio-control-plane/test-project-acl.ps1) 全通过（新增超限默认拒绝断言）；[test-privacy.ps1](studio-control-plane/test-privacy.ps1) **184/184** 通过（验证 `redirector.gvt1.com` 在白名单模式下返回 `403` 且独立计入 `BlockedAllowlistConnections`）；[test-proxy-health.ps1](studio-control-plane/test-proxy-health.ps1) **8/8** 通过；[Program.cs](studio-control-plane/src/Program.cs) `--self-test` **12/12** 通过（验证配置默认值/持久化往返、非法域名项拦截、脱敏诊断零自定义域名泄漏与 WPF 设置窗渲染）。
+- **官方 `claude.exe`（`v6.6395.0.0`）开启 `-StrictAllowlist` 零外网实测（`runId=2283c06a68404466`）。** 在生产 `EnableDriveRootDefaultDeny = true`（每空间 52 条 `fs_deny` + 8 条 `fs_enumerate`）叠加 `BlockThirdPartyTelemetry = true` + `EnableStrictDomainAllowlist = true`（零外网 `zeroEgressTestMode=true`）下观测 20 秒：
+  - `claude.ai`（A 11 次 / B 11 次）与 `assets-proxy.anthropic.com`（A 4 次 / B 4 次）：策略放行（`blockedReason="none"`，止步于本地零外网 `502`，零字节出网）；
+  - `redirector.gvt1.com`（A 1 次 / B 1 次）：被严格白名单直接返回 `403` 拦截（`blockedReason="allowlist"`，`relayBlockedAllowlist=1` on A & B）；
+  - A、B 均稳定保持 6 个 `claude.exe` 进程、各 1 个可见 `"Claude"` 主窗、零报错弹窗、全部日志 `eacces=0, enoent=0`。
+- **独立回滚与宿主复测。** 退出后独立回读：`labUsers=0`、`labProfiles=0`、`tempStages=0`、`stagedClaudeProcs=0`、`residualWfp=0`、`HKLM\SOFTWARE\ClaudeStudioSandbox\ProjectAcl` 不存在、`desktopUnchanged=true`、`winAppsUnchanged=true`、`cRootUnchanged=true`、`reservedPort10810Touched=false`、`BFE=Running`、`Dnscache=Running`、`SbieSvc`/`SbieDrv=Stopped/Disabled` 且零进程、宿主旧/新回环 TCP 与公网 DNS 全正常。
+- **本机证据。** 原始报告仅留在本工作树 `.prototype/official-smoke-strict-1798605366504/official-smoke-host-2283c06a68404466.json`（SHA-256 `5CE2CD2C68DFBABE8815CBE3F82169B49015E85A92A8FF24F06EAA23BDAEF7D7`）。
+- **接手。** 无虚拟机路线下的文件边界与代理隐私控制（全本地盘符/祖先链拆分默认拒绝可选开关、第三方遥测默认拦截、可选严格域名白名单及界面/脱敏诊断）均已完成零外网闭环实证。如需进一步推进真实在线测试账号登录态联调、将默认拒绝改为默认开启，或构建新日期版本安装候选包，均须按用户另行批准的具体场景开展。
+
 ## 2026.12.30 · 代理层遥测域名阻断、Electron 祖先链拆分默认拒绝与官方离线零外网冒烟实证
 
 **完成并已回滚。** 从 `c2d6024` 接续，按用户确认方案完成两项实证：（1）在纯 C# 内嵌代理 [EmbeddedProxyRelay.cs](studio-control-plane/src/EmbeddedProxyRelay.cs) 新增第三方遥测/崩溃上报域名 `CONNECT`/HTTP 阻断（默认开启）与可选严格域名白名单，并在 [test-privacy.ps1](studio-control-plane/test-privacy.ps1) 通过 **183/183** 回归；（2）在**严格零外网（`zeroEgressTestMode=true`、零字节出网、零真实账号/邮箱、零触碰 `10810`、零改动 `WindowsApps` 与 `app.asar`）**条件下，通过一次性脚本 [test-official-default-deny-smoke.ps1](studio-control-plane/test-official-default-deny-smoke.ps1)（[OfficialDefaultDenySmoke.cs](studio-control-plane/tests/OfficialDefaultDenySmoke.cs)）实测双份官方只读暂存 `claude.exe`（`v6.6395.0.0`）开启生产 `EnableDriveRootDefaultDeny=true` 时的真实行为，发现了关键的 Electron `lstat 'C:\'` 兼容性问题并完成策略适配与实机通过，同时如实记录了官方客户端冷启动发出的全部域名及遥测边界。

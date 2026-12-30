@@ -28,6 +28,9 @@ namespace ClaudeStudio.ControlPlane {
         int upstreamPort = 0; // Ephemeral synthetic upstream (never touches 10810 by default)
         bool liveForwardUpstream = false;
         bool enableDriveRootDefaultDeny = false;
+        bool blockThirdPartyTelemetry = true;
+        bool enableStrictDomainAllowlist = false;
+        string strictDomainAllowlistCsv = StudioUserConfig.DefaultStrictDomainAllowlistCsv;
         string customClaudeExePath = "";
         bool upstreamHealthy = false;
         UpstreamHealthProbeConfig healthProbeConfig;
@@ -50,6 +53,58 @@ namespace ClaudeStudio.ControlPlane {
                 var realBk = liveBackend as RealDesktopPsecBackend;
                 if (realBk != null) realBk.SetDriveRootDefaultDenyEnabled(value);
                 Notify();
+            }
+        }
+        public bool BlockThirdPartyTelemetry {
+            get { lock (gate) return blockThirdPartyTelemetry; }
+            set {
+                lock (gate) blockThirdPartyTelemetry = value;
+                SyncRelayPrivacyPolicy();
+                Notify();
+            }
+        }
+        public bool EnableStrictDomainAllowlist {
+            get { lock (gate) return enableStrictDomainAllowlist; }
+            set {
+                lock (gate) enableStrictDomainAllowlist = value;
+                SyncRelayPrivacyPolicy();
+                Notify();
+            }
+        }
+        public string StrictDomainAllowlistCsv {
+            get { lock (gate) return strictDomainAllowlistCsv; }
+            set {
+                string bad;
+                var parsed = StudioConfigStore.ParseDomainAllowlistCsv(value, out bad);
+                if (bad != null) throw new ArgumentException("域名白名单包含非法项：" + bad);
+                lock (gate) {
+                    strictDomainAllowlistCsv = (parsed != null && parsed.Length > 0)
+                        ? string.Join(",", parsed)
+                        : StudioUserConfig.DefaultStrictDomainAllowlistCsv;
+                }
+                SyncRelayPrivacyPolicy();
+                Notify();
+            }
+        }
+
+        void SyncRelayPrivacyPolicy() {
+            var relayBk = liveBackend as IEmbeddedRelayBackend;
+            if (relayBk == null || relayBk.Relay == null) return;
+            bool blockTel;
+            bool strictOn;
+            string csv;
+            lock (gate) {
+                blockTel = blockThirdPartyTelemetry;
+                strictOn = enableStrictDomainAllowlist;
+                csv = strictDomainAllowlistCsv;
+            }
+            relayBk.Relay.BlockTelemetryDomains = blockTel;
+            if (strictOn) {
+                string bad;
+                var domains = StudioConfigStore.ParseDomainAllowlistCsv(csv, out bad);
+                relayBk.Relay.ConfigureStrictDomainAllowlist(bad == null && domains != null && domains.Length > 0 ? domains : null);
+            } else {
+                relayBk.Relay.ConfigureStrictDomainAllowlist(null);
             }
         }
         public string CustomClaudeExePath { get { return customClaudeExePath; } set { customClaudeExePath = value ?? ""; } }
@@ -306,6 +361,9 @@ namespace ClaudeStudio.ControlPlane {
                     LiveForwardUpstream = liveForwardUpstream,
                     StaticTemplateSyncOptIn = staticTemplateOptIn,
                     EnableDriveRootDefaultDeny = enableDriveRootDefaultDeny,
+                    BlockThirdPartyTelemetry = blockThirdPartyTelemetry,
+                    EnableStrictDomainAllowlist = enableStrictDomainAllowlist,
+                    StrictDomainAllowlistCsv = strictDomainAllowlistCsv,
                     CustomClaudeExePath = customClaudeExePath ?? "",
                     SpaceAAccountName = configs[SpaceId.A].LocalAccountName,
                     SpaceALanguage = configs[SpaceId.A].UiLanguage,
@@ -369,9 +427,20 @@ namespace ClaudeStudio.ControlPlane {
                 customClaudeExePath = cfg.CustomClaudeExePath ?? "";
                 liveForwardUpstream = cfg.LiveForwardUpstream;
                 enableDriveRootDefaultDeny = cfg.EnableDriveRootDefaultDeny;
+                blockThirdPartyTelemetry = cfg.BlockThirdPartyTelemetry;
+                string badAllow;
+                var parsedAllow = StudioConfigStore.ParseDomainAllowlistCsv(cfg.StrictDomainAllowlistCsv, out badAllow);
+                if (badAllow == null && parsedAllow != null && parsedAllow.Length > 0) {
+                    strictDomainAllowlistCsv = string.Join(",", parsedAllow);
+                    enableStrictDomainAllowlist = cfg.EnableStrictDomainAllowlist;
+                } else {
+                    strictDomainAllowlistCsv = StudioUserConfig.DefaultStrictDomainAllowlistCsv;
+                    enableStrictDomainAllowlist = false;
+                }
             }
             var realBkCfg = liveBackend as RealDesktopPsecBackend;
             if (realBkCfg != null) realBkCfg.SetDriveRootDefaultDenyEnabled(cfg.EnableDriveRootDefaultDeny);
+            SyncRelayPrivacyPolicy();
             UpdateSpacePreferences(SpaceId.A, cfg.SpaceAAccountName, cfg.SpaceALanguage, cfg.SpaceATimezone);
             UpdateSpacePreferences(SpaceId.B, cfg.SpaceBAccountName, cfg.SpaceBLanguage, cfg.SpaceBTimezone);
 
@@ -804,6 +873,13 @@ namespace ClaudeStudio.ControlPlane {
                 });
             }
 
+            var relayBkDiag = liveBackend as IEmbeddedRelayBackend;
+            var relayStatsA = relayBkDiag != null && relayBkDiag.Relay != null ? relayBkDiag.Relay.GetStats(SpaceId.A) : null;
+            var relayStatsB = relayBkDiag != null && relayBkDiag.Relay != null ? relayBkDiag.Relay.GetStats(SpaceId.B) : null;
+            string ignoredBadAllow;
+            var parsedDiagAllow = StudioConfigStore.ParseDomainAllowlistCsv(strictDomainAllowlistCsv, out ignoredBadAllow);
+            int configuredAllowlistCount = enableStrictDomainAllowlist && parsedDiagAllow != null ? parsedDiagAllow.Length : 0;
+
             var payload = new Dictionary<string, object> {
                 { "schema", "claude-studio-sanitized-diagnostics-v1" },
                 { "utcExported", DateTime.UtcNow.ToString("o") },
@@ -811,6 +887,13 @@ namespace ClaudeStudio.ControlPlane {
                 { "reservedPort10810Touched", false },
                 { "desktopAclModified", false },
                 { "driveRootDefaultDenyEnabled", enableDriveRootDefaultDeny },
+                { "blockThirdPartyTelemetry", blockThirdPartyTelemetry },
+                { "strictDomainAllowlistEnabled", enableStrictDomainAllowlist },
+                { "strictDomainAllowlistCount", configuredAllowlistCount },
+                { "blockedTelemetryConnectionsA", relayStatsA != null ? relayStatsA.BlockedTelemetryConnections : 0L },
+                { "blockedTelemetryConnectionsB", relayStatsB != null ? relayStatsB.BlockedTelemetryConnections : 0L },
+                { "blockedAllowlistConnectionsA", relayStatsA != null ? relayStatsA.BlockedAllowlistConnections : 0L },
+                { "blockedAllowlistConnectionsB", relayStatsB != null ? relayStatsB.BlockedAllowlistConnections : 0L },
                 { "upstreamHealthy", upstreamHealthy },
                 { "upstreamProbeSanitized", new Dictionary<string, object> {
                     { "ok", lastUpstreamProbe != null && lastUpstreamProbe.Ok },
