@@ -268,15 +268,19 @@ namespace ClaudeStudio.ControlPlane {
                 string parentPath = anc.Length == 2 && anc[1] == ':' ? anc + "\\" : anc;
                 string[] children;
                 try { children = Directory.GetDirectories(parentPath); }
-                catch { continue; }
+                catch (Exception ex) {
+                    throw new IOException("无法枚举上级目录，已中止构建文件隔离策略。请检查目录是否存在及读取权限后重试。", ex);
+                }
                 foreach (string sub in children) {
                     string normSub = NormalizeNoTrailingSlash(sub);
                     if (enumSet.Contains(normSub) || targetSet.Contains(normSub)) continue;
-                    try {
-                        var attrs = File.GetAttributes(sub);
-                        if ((attrs & FileAttributes.ReparsePoint) != 0) continue;
-                        if ((attrs & (FileAttributes.System | FileAttributes.Hidden)) == (FileAttributes.System | FileAttributes.Hidden)) continue;
-                    } catch { continue; }
+                    FileAttributes attrs;
+                    try { attrs = File.GetAttributes(sub); }
+                    catch (Exception ex) {
+                        throw new IOException("无法读取目录属性，已中止构建文件隔离策略。请检查目录是否存在及读取权限后重试。", ex);
+                    }
+                    if ((attrs & FileAttributes.ReparsePoint) != 0) continue;
+                    if ((attrs & (FileAttributes.System | FileAttributes.Hidden)) == (FileAttributes.System | FileAttributes.Hidden)) continue;
                     if (denySeen.Add(normSub)) {
                         if (maxDenyEntries > 0 && splitDeny.Count >= maxDenyEntries) {
                             throw new IOException("Ancestor-split default-deny exceeded safe rule limit (" + maxDenyEntries + ") under: " + parentPath);

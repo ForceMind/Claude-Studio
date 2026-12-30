@@ -252,74 +252,82 @@ namespace ClaudeStudio.ControlPlane {
                 }
 
                 string psecBin = Path.Combine(sealedDir, "psec-" + id + ".bin");
-                string[] denied = null;
-                GetLabDeniedDirectories(ref denied);
-                if (denied != null && denied.Length > 0) {
-                    var verifiedDenied = new string[denied.Length];
-                    for (int i = 0; i < denied.Length; i++) verifiedDenied[i] = ProjectLeaseManager.CanonicalizeDirectoryPath(denied[i]);
-                    denied = verifiedDenied;
-                }
+                Func<PsecFilesystemPlan> buildPlan = () => {
+                    string[] denied = null;
+                    GetLabDeniedDirectories(ref denied);
+                    if (denied != null && denied.Length > 0) {
+                        var verifiedDenied = new string[denied.Length];
+                        for (int i = 0; i < denied.Length; i++) verifiedDenied[i] = ProjectLeaseManager.CanonicalizeDirectoryPath(denied[i]);
+                        denied = verifiedDenied;
+                    }
 
-                List<string> rwList;
-                List<string> roList;
-                List<string> enumAncestors;
-                if (sp.EnableDriveRootDefaultDeny && denied == null) {
-                    var peerSpec = slots[id == SpaceId.A ? SpaceId.B : SpaceId.A].Spec;
-                    var protectedRoots = new[] { sp.UserHomeDir, sp.WorkRootDir, peerSpec.UserHomeDir, peerSpec.WorkRootDir };
-                    var plan = sp.AppendElectronAppContainerFlags
-                        ? PsecDefaultDenyPolicy.BuildElectronCompatibleDefaultDenyPlan(
-                            null,
-                            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-                            spaceWorkRw.ToArray(),
-                            spaceSysRo.ToArray(),
-                            verifiedExtraRw.ToArray(),
-                            verifiedExtraRo.ToArray(),
-                            protectedRoots)
-                        : PsecDefaultDenyPolicy.BuildDriveRootDefaultDenyPlan(
-                            null,
-                            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-                            spaceWorkRw.ToArray(),
-                            spaceSysRo.ToArray(),
-                            verifiedExtraRw.ToArray(),
-                            verifiedExtraRo.ToArray(),
-                            protectedRoots);
-                    rwList = new List<string>(plan.ReadWriteDirs);
-                    roList = new List<string>(plan.ReadOnlyDirs);
-                    enumAncestors = plan.EnumerateDirs != null && plan.EnumerateDirs.Length > 0
-                        ? new List<string>(plan.EnumerateDirs)
-                        : null;
-                    denied = plan.DenyDirs;
-                } else {
-                    rwList = new List<string>(spaceWorkRw);
-                    rwList.AddRange(verifiedExtraRw);
-                    roList = new List<string>(spaceSysRo);
-                    roList.AddRange(verifiedExtraRo);
-                    enumAncestors = new List<string> { @"C:\", @"C:\ProgramData", @"C:\Users", aHome, Path.Combine(aHome, "AppData"), aLocal, Path.Combine(aLocal, "Temp") };
-                }
-                ApplyLabPsecOverrides(ref roList, ref enumAncestors, ref denied);
-                File.WriteAllBytes(psecBin, PsecFlatBufferBuilder.BuildLoopbackOnlyPsecV1Full(
-                    rwList.ToArray(), roList.ToArray(), enumAncestors != null && enumAncestors.Count > 0 ? enumAncestors.ToArray() : null, false, denied));
+                    List<string> rwList;
+                    List<string> roList;
+                    List<string> enumAncestors;
+                    if (sp.EnableDriveRootDefaultDeny && denied == null) {
+                        var peerSpec = slots[id == SpaceId.A ? SpaceId.B : SpaceId.A].Spec;
+                        var protectedRoots = new[] { sp.UserHomeDir, sp.WorkRootDir, peerSpec.UserHomeDir, peerSpec.WorkRootDir };
+                        var plan = sp.AppendElectronAppContainerFlags
+                            ? PsecDefaultDenyPolicy.BuildElectronCompatibleDefaultDenyPlan(
+                                null,
+                                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                                spaceWorkRw.ToArray(),
+                                spaceSysRo.ToArray(),
+                                verifiedExtraRw.ToArray(),
+                                verifiedExtraRo.ToArray(),
+                                protectedRoots)
+                            : PsecDefaultDenyPolicy.BuildDriveRootDefaultDenyPlan(
+                                null,
+                                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                                spaceWorkRw.ToArray(),
+                                spaceSysRo.ToArray(),
+                                verifiedExtraRw.ToArray(),
+                                verifiedExtraRo.ToArray(),
+                                protectedRoots);
+                        rwList = new List<string>(plan.ReadWriteDirs);
+                        roList = new List<string>(plan.ReadOnlyDirs);
+                        enumAncestors = plan.EnumerateDirs != null && plan.EnumerateDirs.Length > 0
+                            ? new List<string>(plan.EnumerateDirs)
+                            : null;
+                        denied = plan.DenyDirs;
+                    } else {
+                        rwList = new List<string>(spaceWorkRw);
+                        rwList.AddRange(verifiedExtraRw);
+                        roList = new List<string>(spaceSysRo);
+                        roList.AddRange(verifiedExtraRo);
+                        enumAncestors = new List<string> { @"C:\", @"C:\ProgramData", @"C:\Users", aHome, Path.Combine(aHome, "AppData"), aLocal, Path.Combine(aLocal, "Temp") };
+                    }
+                    ApplyLabPsecOverrides(ref roList, ref enumAncestors, ref denied);
+                    return new PsecFilesystemPlan {
+                        ReadWriteDirs = rwList.ToArray(),
+                        ReadOnlyDirs = roList.ToArray(),
+                        EnumerateDirs = enumAncestors != null && enumAncestors.Count > 0 ? enumAncestors.ToArray() : null,
+                        DenyDirs = denied
+                    };
+                };
 
                 string readyPath = Path.Combine(scratchDir, "l1-ready.json");
-                sl.L1StopFile = Path.Combine(scratchDir, "l1-stop");
-                sl.L2StopFile = Path.Combine(scratchDir, "l2-stop");
-                sl.CallbackCmdFile = Path.Combine(scratchDir, "oauth-callback.cmd");
-                sl.CallbackAckFile = Path.Combine(scratchDir, "oauth-callback.ack");
-                foreach (string f in new[] { readyPath, sl.L1StopFile, sl.L2StopFile }) { if (File.Exists(f)) File.Delete(f); }
-                OAuthCallbackRouter.ClearHandoff(sl.CallbackCmdFile, sl.CallbackAckFile);
+                PsecPolicyStartup.Run(psecBin, buildPlan, () => {
+                    sl.L1StopFile = Path.Combine(scratchDir, "l1-stop");
+                    sl.L2StopFile = Path.Combine(scratchDir, "l2-stop");
+                    sl.CallbackCmdFile = Path.Combine(scratchDir, "oauth-callback.cmd");
+                    sl.CallbackAckFile = Path.Combine(scratchDir, "oauth-callback.ack");
+                    foreach (string f in new[] { readyPath, sl.L1StopFile, sl.L2StopFile }) { if (File.Exists(f)) File.Delete(f); }
+                    OAuthCallbackRouter.ClearHandoff(sl.CallbackCmdFile, sl.CallbackAckFile);
 
-                string extraFlags = sp.AppendElectronAppContainerFlags ? " --no-sandbox --disable-gpu-sandbox" : "";
-                string targetCmd = string.Format("\"{0}\" --user-data-dir=\"{1}\" --proxy-server=\"http://127.0.0.1:{2}\" --lang={3}{4}",
-                    sp.TargetDesktopExe, userDataDir, sl.ProxyPort, sp.UiLanguage, extraFlags);
-                string l2Cfg = Path.Combine(sealedDir, "l2-desktop.cfg");
-                string cfgText = string.Format("e={0}\na={1}\ns={2}\nh={3}\nL={4}\nR={5}\nT={6}\nu={7}\np=http://127.0.0.1:{8}\ng={9}\nz={10}\nc={11}\no={12}\n",
-                    sp.TargetDesktopExe, targetCmd, sl.L2StopFile, aHome, aLocal, aRoam, scratchDir, sp.AccountName, sl.ProxyPort, sp.EnvLang, sp.EnvTimezone,
-                    sl.CallbackCmdFile, sl.CallbackAckFile);
-                File.WriteAllText(l2Cfg, cfgText, new UTF8Encoding(false));
+                    string extraFlags = sp.AppendElectronAppContainerFlags ? " --no-sandbox --disable-gpu-sandbox" : "";
+                    string targetCmd = string.Format("\"{0}\" --user-data-dir=\"{1}\" --proxy-server=\"http://127.0.0.1:{2}\" --lang={3}{4}",
+                        sp.TargetDesktopExe, userDataDir, sl.ProxyPort, sp.UiLanguage, extraFlags);
+                    string l2Cfg = Path.Combine(sealedDir, "l2-desktop.cfg");
+                    string cfgText = string.Format("e={0}\na={1}\ns={2}\nh={3}\nL={4}\nR={5}\nT={6}\nu={7}\np=http://127.0.0.1:{8}\ng={9}\nz={10}\nc={11}\no={12}\n",
+                        sp.TargetDesktopExe, targetCmd, sl.L2StopFile, aHome, aLocal, aRoam, scratchDir, sp.AccountName, sl.ProxyPort, sp.EnvLang, sp.EnvTimezone,
+                        sl.CallbackCmdFile, sl.CallbackAckFile);
+                    File.WriteAllText(l2Cfg, cfgText, new UTF8Encoding(false));
 
-                string l1Args = string.Format("\"{0}\" \"{1}\" \"{2}\" \"{3}\" \"{4}\" \"{5}\" \"{6}\"",
-                    psecBin, l2Exe, l2Cfg, scratchDir, sp.HostSid, readyPath, sl.L1StopFile);
-                sl.Layer1 = StudioPsecGuardHost.StartSuspended(sp.CopyToken, l1Exe, l1Args, true, @"WinSta0\Default");
+                    string l1Args = string.Format("\"{0}\" \"{1}\" \"{2}\" \"{3}\" \"{4}\" \"{5}\" \"{6}\"",
+                        psecBin, l2Exe, l2Cfg, scratchDir, sp.HostSid, readyPath, sl.L1StopFile);
+                    sl.Layer1 = StudioPsecGuardHost.StartSuspended(sp.CopyToken, l1Exe, l1Args, true, @"WinSta0\Default");
+                });
                 sl.Layer1.RestoreTokenObjectDaclOnly(sp.OrigToken, sp.HostSid, sp.AccountSid);
                 sl.Layer1.ResumeMainThread();
 

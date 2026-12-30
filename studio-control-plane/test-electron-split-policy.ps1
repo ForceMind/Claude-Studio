@@ -11,6 +11,7 @@ try {
 $repository = Split-Path -Parent $PSScriptRoot
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $policy = Join-Path $PSScriptRoot 'src\PsecDefaultDenyPolicy.cs'
+$startup = Join-Path $PSScriptRoot 'src\PsecPolicyStartup.cs'
 $supportSources = @($policy, (Join-Path $PSScriptRoot 'src\ProjectLeaseManager.cs'),
     (Join-Path $PSScriptRoot 'src\ControlPlaneModels.cs'))
 $reviewSource = Join-Path $PSScriptRoot 'tests\ElectronSplitPolicyReview.cs'
@@ -31,8 +32,8 @@ try {
     # First compile path canonicalization with its real filesystem dependencies.
     & $compiler /nologo /platform:x64 /target:library "/out:$pathsAssembly" @supportSources
     if ($LASTEXITCODE -ne 0) { throw 'Path support compilation failed.' }
-    # Compile the very same policy file with the two metadata adapters in this assembly only.
-    & $compiler /nologo /platform:x64 /target:exe /define:ELECTRON_SPLIT_REVIEW "/out:$reviewExe" "/reference:$pathsAssembly" /reference:System.Web.Extensions.dll $policy $reviewSource
+    # Keep the production policy and startup order. Only the review assembly contains the test adapters.
+    & $compiler /nologo /platform:x64 /target:exe /define:ELECTRON_SPLIT_REVIEW "/out:$reviewExe" "/reference:$pathsAssembly" /reference:System.Web.Extensions.dll $policy $startup $reviewSource
     if ($LASTEXITCODE -ne 0) { throw 'Split policy review compilation failed.' }
     foreach ($dir in $directories) { [void][IO.Directory]::CreateDirectory($dir) }
     $json = & $reviewExe $fixture
@@ -59,6 +60,7 @@ if ([IO.Directory]::Exists($fixture) -or [IO.File]::Exists($reviewExe) -or [IO.F
 }
 $report | Add-Member -NotePropertyName fixtureRemoved -NotePropertyValue $true
 $report | Add-Member -NotePropertyName policySourceSha256 -NotePropertyValue ((Get-FileHash -LiteralPath $policy -Algorithm SHA256).Hash)
+$report | Add-Member -NotePropertyName startupSourceSha256 -NotePropertyValue ((Get-FileHash -LiteralPath $startup -Algorithm SHA256).Hash)
 $reportPath = Join-Path $runDirectory 'report.json'
 [IO.File]::WriteAllText($reportPath, ($report | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
 Write-Output ("Checks={0} Passed={1} Failed={2} FixtureRemoved={3}" -f $report.cases,$report.passed,$report.failed,$report.fixtureRemoved)

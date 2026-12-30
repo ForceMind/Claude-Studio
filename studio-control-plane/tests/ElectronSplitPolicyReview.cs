@@ -1,6 +1,5 @@
-// This source is compiled only in the standalone review. The policy file is
-// compiled verbatim. These two names redirect only its metadata reads. The
-// actual ProjectLeaseManager lives in another assembly with ordinary System.IO.
+// Only in the standalone review. The production policy and startup sequence
+// compile verbatim. ProjectLeaseManager uses ordinary System.IO in another assembly.
 #if ELECTRON_SPLIT_REVIEW
 using System;
 using System.Collections.Generic;
@@ -16,6 +15,40 @@ namespace ClaudeStudio.ControlPlane {
     }
     internal static class File {
         public static FileAttributes GetAttributes(string path) { return SplitPolicyReview.Metadata.Attributes(path); }
+        public static void WriteAllBytes(string path, byte[] bytes) { StartupCalls.Current.Write(path, bytes); }
+    }
+    internal static class PsecFlatBufferBuilder {
+        internal static byte[] BuildLoopbackOnlyPsecV1Full(string[] rw, string[] ro, string[] enumerate, bool disallowWin32k, string[] deny) {
+            return StartupCalls.Current.Serialize();
+        }
+    }
+
+    // A new record for each synchronous A/B case. Never persist a policy or start a guard.
+    internal sealed class StartupCalls {
+        internal static StartupCalls Current;
+        readonly string policyPath;
+        readonly byte[] marker = new byte[] { 1 };
+        public int serializations { get; private set; }
+        public int policyWrites { get; private set; }
+        public int processStarts { get; private set; }
+
+        internal StartupCalls(string path) { policyPath = path; }
+        internal bool None { get { return serializations == 0 && policyWrites == 0 && processStarts == 0; } }
+        internal bool Complete { get { return serializations == 1 && policyWrites == 1 && processStarts == 1; } }
+
+        internal byte[] Serialize() {
+            serializations++;
+            return marker;
+        }
+        internal void Write(string path, byte[] bytes) {
+            policyWrites++;
+            if (serializations != 1 || path != policyPath || !object.ReferenceEquals(bytes, marker))
+                throw new InvalidOperationException("Expected the freshly serialized policy for this space");
+        }
+        internal void StartLayer1() {
+            processStarts++;
+            if (!Complete) throw new InvalidOperationException("Expected a single policy write before startup");
+        }
     }
 }
 
@@ -111,9 +144,18 @@ namespace SplitPolicyReview {
             ro = actor == "A" ? Empty : new[] { shared };
         }
 
+        PsecFilesystemPlan builtPlan;
+
         PsecFilesystemPlan Build(int limit) {
-            return PsecDefaultDenyPolicy.BuildElectronCompatibleDefaultDenyPlan(
-                new[] { drive, otherDrive }, runtime, Empty, Empty, rw, ro, Empty, limit);
+            string path = Path.Combine(root, "psec-" + actor + ".bin");
+            StartupCalls.Current = new StartupCalls(path);
+            builtPlan = null;
+            PsecPolicyStartup.Run(path, () => {
+                builtPlan = PsecDefaultDenyPolicy.BuildElectronCompatibleDefaultDenyPlan(
+                    new[] { drive, otherDrive }, runtime, Empty, Empty, rw, ro, Empty, limit);
+                return builtPlan;
+            }, StartupCalls.Current.StartLayer1);
+            return builtPlan;
         }
 
         bool Covered(string path, string[] denies) {
@@ -142,7 +184,8 @@ namespace SplitPolicyReview {
             int failed = 0;
             Metadata.Begin(null, null, null);
             var baseline = Build(PsecDefaultDenyPolicy.MaxSplitDenyEntries);
-            bool normal = !Metadata.UnexpectedCall && GrantsMatch(baseline) && Missing(baseline).Length == 0 &&
+            bool normal = !Metadata.UnexpectedCall && StartupCalls.Current.Complete &&
+                GrantsMatch(baseline) && Missing(baseline).Length == 0 &&
                 baseline.DenyDirs.Contains(otherDrive, cmp);
             AddControl("healthy", normal);
             if (!normal) throw new InvalidOperationException("Healthy control failed");
@@ -155,13 +198,16 @@ namespace SplitPolicyReview {
             Metadata.Begin(null, null, null);
             bool capRejected = false;
             try { Build(baseline.DenyDirs.Length - 1); }
-            catch (IOException) { capRejected = !Metadata.UnexpectedCall; }
+            catch (IOException ex) {
+                capRejected = !Metadata.UnexpectedCall && builtPlan == null && StartupCalls.Current.None &&
+                    ex.Message.Contains("exceeded safe rule limit");
+            }
             AddControl("cap-rejects", capRejected);
             if (!capRejected) throw new InvalidOperationException("Rule cap control failed");
 
             Metadata.Begin(null, null, null);
             var restored = Build(PsecDefaultDenyPolicy.MaxSplitDenyEntries);
-            bool same = !Metadata.UnexpectedCall && GrantsMatch(restored) &&
+            bool same = !Metadata.UnexpectedCall && StartupCalls.Current.Complete && GrantsMatch(restored) &&
                 baseline.DenyDirs.SequenceEqual(restored.DenyDirs, cmp) &&
                 baseline.EnumerateDirs.SequenceEqual(restored.EnumerateDirs, cmp);
             AddControl("healthy-after-faults", same);
@@ -170,26 +216,27 @@ namespace SplitPolicyReview {
         }
 
         void AddControl(string name, bool ok) {
-            rows.Add(new { space = actor, scenario = name, passed = ok });
+            rows.Add(new { space = actor, scenario = name, passed = ok, calls = StartupCalls.Current });
         }
 
         bool RunFault(string op, string kind) {
             Metadata.Begin(op, op == "enumerate" ? spaces : unselected, kind);
-            PsecFilesystemPlan plan = null;
             Exception error = null;
-            try { plan = Build(PsecDefaultDenyPolicy.MaxSplitDenyEntries); }
+            try { Build(PsecDefaultDenyPolicy.MaxSplitDenyEntries); }
             catch (Exception ex) { error = ex; }
+            var plan = builtPlan;
             bool knownFault = kind == "access-denied" ? Metadata.Injected is UnauthorizedAccessException :
                 Metadata.Injected is FileNotFoundException || Metadata.Injected is DirectoryNotFoundException;
             if (Metadata.Hits != 1 || Metadata.UnexpectedCall || !knownFault)
                 throw new InvalidOperationException("The selected metadata fault was not exercised as specified");
-            bool propagated = false;
-            for (var ex = error; ex != null; ex = ex.InnerException)
-                if (object.ReferenceEquals(ex, Metadata.Injected)) propagated = true;
-            bool ok = plan == null && propagated;
+            bool propagated = error is IOException && object.ReferenceEquals(error.InnerException, Metadata.Injected);
+            bool safeMessage = error != null && error.Message.Contains(op == "enumerate" ? "枚举上级目录" : "读取目录属性") &&
+                error.Message.IndexOf(root, StringComparison.OrdinalIgnoreCase) < 0;
+            bool ok = plan == null && propagated && safeMessage && StartupCalls.Current.None;
             rows.Add(new {
                 space = actor, scenario = op + "-" + kind, passed = ok, injected = Metadata.Injected.GetType().Name,
                 hits = Metadata.Hits, exceptionPropagated = propagated, planReturned = plan != null,
+                safeOperationMessage = safeMessage, calls = StartupCalls.Current,
                 returnedError = error == null ? null : error.GetType().Name,
                 missingDenyFor = plan == null ? null : Missing(plan),
                 grantsMatch = plan == null ? (bool?)null : GrantsMatch(plan),

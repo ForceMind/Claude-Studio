@@ -65,6 +65,7 @@ $sources = @(
     (Join-Path $srcDir 'WindowsProjectAclTree.cs'),
     (Join-Path $srcDir 'LivePsecBackend.cs'),
     (Join-Path $srcDir 'RealDesktopPsecBackend.cs'),
+    (Join-Path $srcDir 'PsecPolicyStartup.cs'),
     (Join-Path $srcDir 'StudioEngine.cs'),
     (Join-Path $fixturesDir 'DesktopRead.cs'),
     (Join-Path $fixturesDir 'PsecStartupGuard.cs'),

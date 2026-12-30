@@ -145,8 +145,8 @@ namespace ClaudeStudio.ControlPlane {
         IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) {
             if (msg == WM_HOTKEY) {
                 int id = wParam.ToInt32();
-                if (id == HOTKEY_SPACE_A) { StartFromShortcut(SpaceId.A); handled = true; }
-                else if (id == HOTKEY_SPACE_B) { StartFromShortcut(SpaceId.B); handled = true; }
+                if (id == HOTKEY_SPACE_A) { StartOrFocusSpace(SpaceId.A, fromShortcut: true); handled = true; }
+                else if (id == HOTKEY_SPACE_B) { StartOrFocusSpace(SpaceId.B, fromShortcut: true); handled = true; }
             }
             return IntPtr.Zero;
         }
@@ -159,8 +159,8 @@ namespace ClaudeStudio.ControlPlane {
             };
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add("显示控制台", null, (s, e) => ShowAndActivate());
-            menu.Items.Add("启动 / 聚焦 Space A (Ctrl+Alt+1)", null, (s, e) => StartFromShortcut(SpaceId.A));
-            menu.Items.Add("启动 / 聚焦 Space B (Ctrl+Alt+2)", null, (s, e) => StartFromShortcut(SpaceId.B));
+            menu.Items.Add("启动 / 聚焦 Space A (Ctrl+Alt+1)", null, (s, e) => StartOrFocusSpace(SpaceId.A, fromShortcut: true));
+            menu.Items.Add("启动 / 聚焦 Space B (Ctrl+Alt+2)", null, (s, e) => StartOrFocusSpace(SpaceId.B, fromShortcut: true));
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("一键全部急停离线", null, (s, e) => engine.EmergencyKillSwitchAll());
             menu.Items.Add("退出并全量回收 WFP 规则", null, (s, e) => ExitCleanly());
@@ -168,10 +168,14 @@ namespace ClaudeStudio.ControlPlane {
             trayIcon.DoubleClick += (s, e) => ShowAndActivate();
         }
 
-        void StartFromShortcut(SpaceId id) {
+        void StartOrFocusSpace(SpaceId id, bool fromShortcut = false) {
             bool focused;
-            engine.StartSpace(id, out focused);
-            if (!focused) ShowAndActivate();
+            try { engine.StartSpace(id, out focused); }
+            catch (Exception ex) {
+                MessageBox.Show("空间 " + id + " 启动失败。" + ex.Message, "启动异常", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (fromShortcut && !focused) ShowAndActivate();
         }
 
         void ShowAndActivate() {
@@ -495,10 +499,7 @@ namespace ClaudeStudio.ControlPlane {
             string startLabel = engine.IsLiveBackend ? "▶ 启动 / 聚焦真实 Claude" : "启动 / 聚焦";
             var startBtn = MakeButton(startLabel, cfg.AccentHex, "#FFFFFF");
             startBtn.FontWeight = FontWeights.SemiBold;
-            startBtn.Click += (s, e) => {
-                try { engine.StartSpace(id); }
-                catch (Exception ex) { MessageBox.Show("启动空间失败：" + ex.Message, "启动异常", MessageBoxButton.OK, MessageBoxImage.Warning); }
-            };
+            startBtn.Click += (s, e) => StartOrFocusSpace(id);
             var cutBtn = MakeButton("临时断网", "#B45309", "#FFFFFF");
             cutBtn.Click += (s, e) => engine.DisconnectSpaceNetworkOnly(id);
             var recBtn = MakeButton("恢复代理", "#047857", "#FFFFFF");
