@@ -4,7 +4,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { app, session } from 'electron';
 import type { FromPartitionOptions, Session, WebContents, WebPreferences } from 'electron';
 import { startRelay } from '../relay.mjs';
-import { buildFingerprintInitScript, buildWorkerFingerprintScript, resolveDeviceFingerprint } from '../fingerprint.mjs';
+import { buildFingerprintInitScript, buildWorkerFingerprintScript, deriveHardwareProfile, resolveDeviceFingerprint } from '../fingerprint.mjs';
 import { acceptLanguage, languagesFor } from './model';
 import { restrictDetailedClientHints } from './permissions-policy';
 import { ExitChecks, probeExit } from './environment';
@@ -58,17 +58,18 @@ async function localizeChildren(contents: WebContents, space: Space, nativePopup
       pending.push(send('Emulation.setTimezoneOverride', { timezoneId: profile.zone }));
     }
     if (applyDevice && deviceFingerprint) {
+      const primaryLang = languages[0] || 'en-US';
       pending.push(send('Emulation.setHardwareConcurrencyOverride', {
         hardwareConcurrency: deviceFingerprint.hardwareConcurrency
       }));
       if (kind === 'iframe') {
         pending.push(send('Page.enable', {}));
         pending.push(send('Page.addScriptToEvaluateOnNewDocument', {
-          source: buildFingerprintInitScript(deviceFingerprint)
+          source: buildFingerprintInitScript(deviceFingerprint, { language: primaryLang })
         }));
       } else {
         pending.push(send('Runtime.evaluate', {
-          expression: buildWorkerFingerprintScript(deviceFingerprint)
+          expression: buildWorkerFingerprintScript(deviceFingerprint, { language: primaryLang })
         }));
       }
     }
@@ -220,6 +221,8 @@ export class AccountNetwork {
       const languages = languagesFor(profile.language, app.getPreferredSystemLanguages());
       const header = acceptLanguage(languages);
       const limitClientHints = restrictClientHints(id, profile);
+      const deviceFingerprint = isMailboxSpace(id) ? undefined : resolveDeviceFingerprint(id, profile);
+      const hwPlatformVersion = deviceFingerprint ? deriveHardwareProfile(deviceFingerprint, languages[0] || 'en-US').platformVersion : undefined;
       accountSession.setUserAgent(accountSession.getUserAgent(), languages.join(','));
       accountSession.webRequest.onBeforeSendHeaders(webFilters, (details, callback) => {
         const requestHeaders = { ...details.requestHeaders };
@@ -227,6 +230,8 @@ export class AccountNetwork {
           const name = key.toLowerCase();
           if (name === 'accept-language' || (limitClientHints && detailedClientHintHeaders.has(name))) {
             delete requestHeaders[key];
+          } else if (!limitClientHints && hwPlatformVersion && name === 'sec-ch-ua-platform-version') {
+            requestHeaders[key] = `"${hwPlatformVersion}"`;
           }
         }
         requestHeaders['Accept-Language'] = header;
@@ -301,7 +306,6 @@ export class AccountNetwork {
       });
       await accountSession.closeAllConnections();
       await this.applyNativeClientHints(id, profile);
-      const deviceFingerprint = isMailboxSpace(id) ? undefined : resolveDeviceFingerprint(id, profile);
       return { accountId: id, session: accountSession, relay, profile, languages, deviceFingerprint };
     } catch (error) {
       relay.close();
@@ -318,7 +322,8 @@ export class AccountNetwork {
       if (existsSync(candidate)) {
         preload = candidate;
         additionalArguments.push(
-          '--cb-device-fp=' + Buffer.from(JSON.stringify(space.deviceFingerprint), 'utf8').toString('base64')
+          '--cb-device-fp=' + Buffer.from(JSON.stringify(space.deviceFingerprint), 'utf8').toString('base64'),
+          '--cb-device-lang=' + (space.languages[0] || 'en-US')
         );
       }
     }
@@ -403,7 +408,10 @@ export class AccountNetwork {
         }
         await contents.debugger.sendCommand('Page.enable').catch(() => {});
         await contents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
-          source: buildFingerprintInitScript(space.deviceFingerprint, { nativeCpu: nativePopup })
+          source: buildFingerprintInitScript(space.deviceFingerprint, {
+            nativeCpu: nativePopup,
+            language: space.languages[0] || 'en-US'
+          })
         });
       }
       // Register child locales after the parent preferences, without interleaving

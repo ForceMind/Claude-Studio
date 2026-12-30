@@ -169,7 +169,119 @@ export function sameDeviceFingerprint(a, b) {
     a.audioNoise === b.audioNoise;
 }
 
-export function buildFingerprintInitScript(fp, { nativeCpu = false } = {}) {
+const WINDOWS_BUILDS = ['10.0.0', '14.0.0', '15.0.0', '19.0.0'];
+const DISK_QUOTA_BUCKETS = [
+  256 * 1024 * 1024 * 1024,   // ~256 GiB quota tier (~512GB drive)
+  512 * 1024 * 1024 * 1024,   // ~512 GiB quota tier (~1TB drive)
+  614 * 1024 * 1024 * 1024,   // ~614 GiB quota tier (~1TB drive)
+  920 * 1024 * 1024 * 1024,   // ~920 GiB quota tier (~1.5TB drive)
+  1228 * 1024 * 1024 * 1024   // ~1.2 TiB quota tier (~2TB drive)
+];
+
+const VOICE_PROFILES = {
+  en: [
+    { name: 'Microsoft David - English (United States)', lang: 'en-US', default: true },
+    { name: 'Microsoft Zira - English (United States)', lang: 'en-US', default: false },
+    { name: 'Microsoft Mark - English (United States)', lang: 'en-US', default: false }
+  ],
+  ja: [
+    { name: 'Microsoft Haruka - Japanese (Japan)', lang: 'ja-JP', default: true },
+    { name: 'Microsoft Ayumi - Japanese (Japan)', lang: 'ja-JP', default: false },
+    { name: 'Microsoft Ichiro - Japanese (Japan)', lang: 'ja-JP', default: false }
+  ],
+  zh: [
+    { name: 'Microsoft Huihui - Chinese (Simplified, PRC)', lang: 'zh-CN', default: true },
+    { name: 'Microsoft Kangkang - Chinese (Simplified, PRC)', lang: 'zh-CN', default: false },
+    { name: 'Microsoft Yaoyao - Chinese (Simplified, PRC)', lang: 'zh-CN', default: false }
+  ],
+  de: [
+    { name: 'Microsoft Hedda - German (Germany)', lang: 'de-DE', default: true },
+    { name: 'Microsoft Stefan - German (Germany)', lang: 'de-DE', default: false }
+  ],
+  fr: [
+    { name: 'Microsoft Hortense - French (France)', lang: 'fr-FR', default: true },
+    { name: 'Microsoft Paul - French (France)', lang: 'fr-FR', default: false }
+  ],
+  ko: [
+    { name: 'Microsoft Heami - Korean (Korea)', lang: 'ko-KR', default: true }
+  ]
+};
+
+export function deriveHardwareProfile(fp, language = 'en-US') {
+  const next = mulberry32(fnv1a('hw-v2:' + fp.seed));
+  const pick = list => list[Math.floor(next() * list.length)];
+  const renderer = String(fp.webglRenderer || '');
+  const isNvidia = /nvidia|geforce/i.test(renderer);
+  const isAmd = /amd|radeon/i.test(renderer);
+  // Realistic D3D11 ANGLE WebGL parameter tables per GPU family.
+  const gpuCaps = isNvidia ? {
+    maxTextureSize: 16384,
+    maxRenderbufferSize: 16384,
+    maxCubeMapSize: 16384,
+    maxViewportDim: 32767,
+    maxVertexAttribs: 16,
+    maxVertexUniformVectors: 4096,
+    maxFragmentUniformVectors: 1024,
+    maxVaryingVectors: 30,
+    maxTextureImageUnits: 16,
+    maxCombinedTextureImageUnits: 32,
+    maxPointSize: 1024
+  } : isAmd ? {
+    maxTextureSize: 16384,
+    maxRenderbufferSize: 16384,
+    maxCubeMapSize: 16384,
+    maxViewportDim: 16384,
+    maxVertexAttribs: 16,
+    maxVertexUniformVectors: 4096,
+    maxFragmentUniformVectors: 1024,
+    maxVaryingVectors: 32,
+    maxTextureImageUnits: 16,
+    maxCombinedTextureImageUnits: 32,
+    maxPointSize: 1024
+  } : {
+    maxTextureSize: 16384,
+    maxRenderbufferSize: 16384,
+    maxCubeMapSize: 16384,
+    maxViewportDim: 16384,
+    maxVertexAttribs: 16,
+    maxVertexUniformVectors: 4096,
+    maxFragmentUniformVectors: 1024,
+    maxVaryingVectors: 31,
+    maxTextureImageUnits: 16,
+    maxCombinedTextureImageUnits: 32,
+    maxPointSize: 256
+  };
+  const platformVersion = pick(WINDOWS_BUILDS);
+  const quotaBase = pick(DISK_QUOTA_BUCKETS);
+  const quotaJitter = Math.floor(next() * 48) * 1024 * 1024 * 1024;
+  const isLaptop = !isNvidia && (fp.screenWidth <= 1920 || fp.devicePixelRatio >= 1.25);
+  const battery = isLaptop
+    ? {
+        charging: next() > 0.45,
+        chargingTime: next() > 0.45 ? 0 : Math.floor(1200 + next() * 3600),
+        dischargingTime: Math.floor(7200 + next() * 14400),
+        level: Number((0.48 + next() * 0.49).toFixed(2))
+      }
+    : { charging: true, chargingTime: 0, dischargingTime: Infinity, level: 1 };
+  const maxTouchPoints = isLaptop && next() > 0.5 ? 10 : 0;
+  const audioMaxChannels = next() > 0.65 ? 6 : 2;
+  const audioBaseLatency = Number((0.005 + next() * 0.011).toFixed(5));
+  const langPrefix = String(language || 'en-US').toLowerCase().split('-')[0];
+  const voices = VOICE_PROFILES[langPrefix] || VOICE_PROFILES.en;
+  return {
+    gpuCaps,
+    platformVersion,
+    storageQuota: quotaBase + quotaJitter,
+    battery,
+    maxTouchPoints,
+    audioMaxChannels,
+    audioBaseLatency,
+    voices
+  };
+}
+
+export function buildFingerprintInitScript(fp, { nativeCpu = false, language = 'en-US' } = {}) {
+  const hw = deriveHardwareProfile(fp, language);
   const payload = JSON.stringify({
     seed: fp.seed,
     hardwareConcurrency: nativeCpu ? undefined : fp.hardwareConcurrency,
@@ -180,13 +292,15 @@ export function buildFingerprintInitScript(fp, { nativeCpu = false } = {}) {
     webglVendor: fp.webglVendor,
     webglRenderer: fp.webglRenderer,
     canvasNoise: fp.canvasNoise,
-    audioNoise: fp.audioNoise
+    audioNoise: fp.audioNoise,
+    hw
   });
   return `(() => {
   const FLAG = Symbol.for('__cb_fp_v1__');
   if (globalThis[FLAG]) return;
   Object.defineProperty(globalThis, FLAG, { value: true, configurable: false, enumerable: false, writable: false });
   const cfg = ${payload};
+  const hw = cfg.hw;
 
   const nativeStrings = new WeakMap();
   const origToString = Function.prototype.toString;
@@ -214,9 +328,10 @@ export function buildFingerprintInitScript(fp, { nativeCpu = false } = {}) {
     } catch {}
   };
 
-  // 1. Hardware & Screen
+  // 1. Hardware, Screen, Outer Geometry & matchMedia self-consistency
   ${nativeCpu ? '' : "defineGetter(Navigator.prototype, 'hardwareConcurrency', function() { return cfg.hardwareConcurrency; });"}
   defineGetter(Navigator.prototype, 'deviceMemory', function() { return cfg.deviceMemory; });
+  defineGetter(Navigator.prototype, 'maxTouchPoints', function() { return hw.maxTouchPoints; });
   defineGetter(Screen.prototype, 'width', function() { return cfg.screenWidth; });
   defineGetter(Screen.prototype, 'availWidth', function() { return cfg.screenWidth; });
   defineGetter(Screen.prototype, 'height', function() { return cfg.screenHeight; });
@@ -224,9 +339,85 @@ export function buildFingerprintInitScript(fp, { nativeCpu = false } = {}) {
   defineGetter(Screen.prototype, 'colorDepth', function() { return 24; });
   defineGetter(Screen.prototype, 'pixelDepth', function() { return 24; });
   try {
+    if (globalThis.ScreenOrientation && ScreenOrientation.prototype) {
+      defineGetter(ScreenOrientation.prototype, 'type', function() {
+        return cfg.screenWidth >= cfg.screenHeight ? 'landscape-primary' : 'portrait-primary';
+      });
+      defineGetter(ScreenOrientation.prototype, 'angle', function() { return 0; });
+    }
+  } catch {}
+  try {
     const dprGetter = markNative(function() { return cfg.devicePixelRatio; }, 'get devicePixelRatio');
     Object.defineProperty(window, 'devicePixelRatio', { get: dprGetter, configurable: true, enumerable: true });
+    const origOuterW = Object.getOwnPropertyDescriptor(window, 'outerWidth')?.get;
+    const origOuterH = Object.getOwnPropertyDescriptor(window, 'outerHeight')?.get;
+    if (origOuterW) {
+      const owGetter = markNative(function() { return Math.min(origOuterW.call(window), cfg.screenWidth); }, 'get outerWidth');
+      Object.defineProperty(window, 'outerWidth', { get: owGetter, configurable: true, enumerable: true });
+    }
+    if (origOuterH) {
+      const ohGetter = markNative(function() { return Math.min(origOuterH.call(window), cfg.screenHeight); }, 'get outerHeight');
+      Object.defineProperty(window, 'outerHeight', { get: ohGetter, configurable: true, enumerable: true });
+    }
   } catch {}
+
+  // Keep matchMedia resolution / device-pixel-ratio / device-width aligned with account screen & DPR.
+  if (typeof window.matchMedia === 'function') {
+    const origMatchMedia = window.matchMedia.bind(window);
+    const evalSyntheticMedia = (query) => {
+      if (typeof query !== 'string') return null;
+      const q = query.trim().toLowerCase();
+      let m = /^\\(\\s*(min-|max-)?(?:-webkit-)?device-pixel-ratio\\s*:\\s*([\\d.]+)\\s*\\)$/.exec(q);
+      if (m) {
+        const val = parseFloat(m[2]);
+        if (m[1] === 'min-') return cfg.devicePixelRatio >= val;
+        if (m[1] === 'max-') return cfg.devicePixelRatio <= val;
+        return Math.abs(cfg.devicePixelRatio - val) < 0.01;
+      }
+      m = /^\\(\\s*(min-|max-)?resolution\\s*:\\s*([\\d.]+)(dppx|dpi|x)\\s*\\)$/.exec(q);
+      if (m) {
+        const raw = parseFloat(m[2]);
+        const val = m[3] === 'dpi' ? raw / 96 : raw;
+        if (m[1] === 'min-') return cfg.devicePixelRatio >= val - 0.005;
+        if (m[1] === 'max-') return cfg.devicePixelRatio <= val + 0.005;
+        return Math.abs(cfg.devicePixelRatio - val) < 0.01;
+      }
+      m = /^\\(\\s*(min-|max-)?device-width\\s*:\\s*([\\d.]+)px\\s*\\)$/.exec(q);
+      if (m) {
+        const val = parseFloat(m[2]);
+        if (m[1] === 'min-') return cfg.screenWidth >= val;
+        if (m[1] === 'max-') return cfg.screenWidth <= val;
+        return cfg.screenWidth === val;
+      }
+      m = /^\\(\\s*(min-|max-)?device-height\\s*:\\s*([\\d.]+)px\\s*\\)$/.exec(q);
+      if (m) {
+        const val = parseFloat(m[2]);
+        if (m[1] === 'min-') return cfg.screenHeight >= val;
+        if (m[1] === 'max-') return cfg.screenHeight <= val;
+        return cfg.screenHeight === val;
+      }
+      return null;
+    };
+    const wrappedMatchMedia = markNative(function matchMedia(query) {
+      const mql = origMatchMedia(query);
+      const override = evalSyntheticMedia(query);
+      if (override === null) return mql;
+      try {
+        return new Proxy(mql, {
+          get(target, prop) {
+            if (prop === 'matches') return override;
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          }
+        });
+      } catch {
+        return mql;
+      }
+    }, 'matchMedia');
+    try {
+      Object.defineProperty(window, 'matchMedia', { value: wrappedMatchMedia, writable: true, configurable: true });
+    } catch {}
+  }
 
   // Deterministic PRNG seeded by account fingerprint seed.
   let baseSeed = 0x811c9dc5;
@@ -234,6 +425,14 @@ export function buildFingerprintInitScript(fp, { nativeCpu = false } = {}) {
     baseSeed ^= cfg.seed.charCodeAt(i);
     baseSeed = Math.imul(baseSeed, 0x01000193) >>> 0;
   }
+  const hashStr = (str) => {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h >>> 0;
+  };
   const nextRand = (salt) => {
     let a = (baseSeed ^ (salt >>> 0)) >>> 0;
     return () => {
@@ -244,13 +443,24 @@ export function buildFingerprintInitScript(fp, { nativeCpu = false } = {}) {
     };
   };
 
-  // 2. WebGL Vendor & Renderer
+  // 2. WebGL Vendor, Renderer, GPU Capability Table & 3D readPixels micro-perturbation
   const patchWebGL = (Ctor) => {
     if (!Ctor || !Ctor.prototype || typeof Ctor.prototype.getParameter !== 'function') return;
     const origGetParameter = Ctor.prototype.getParameter;
     const wrapped = markNative(function getParameter(pname) {
       if (pname === 37445) return cfg.webglVendor;
       if (pname === 37446) return cfg.webglRenderer;
+      if (pname === 3379) return hw.gpuCaps.maxTextureSize;
+      if (pname === 34024) return hw.gpuCaps.maxRenderbufferSize;
+      if (pname === 34076) return hw.gpuCaps.maxCubeMapSize;
+      if (pname === 3386) return new Int32Array([hw.gpuCaps.maxViewportDim, hw.gpuCaps.maxViewportDim]);
+      if (pname === 34921) return hw.gpuCaps.maxVertexAttribs;
+      if (pname === 36347) return hw.gpuCaps.maxVertexUniformVectors;
+      if (pname === 36349) return hw.gpuCaps.maxFragmentUniformVectors;
+      if (pname === 36348) return hw.gpuCaps.maxVaryingVectors;
+      if (pname === 34930) return hw.gpuCaps.maxTextureImageUnits;
+      if (pname === 35661) return hw.gpuCaps.maxCombinedTextureImageUnits;
+      if (pname === 33901) return new Float32Array([1, hw.gpuCaps.maxPointSize]);
       return origGetParameter.apply(this, arguments);
     }, 'getParameter');
     try {
@@ -258,11 +468,37 @@ export function buildFingerprintInitScript(fp, { nativeCpu = false } = {}) {
         value: wrapped, writable: true, configurable: true
       });
     } catch {}
+    if (cfg.canvasNoise && typeof Ctor.prototype.readPixels === 'function') {
+      const origReadPixels = Ctor.prototype.readPixels;
+      const wrappedReadPixels = markNative(function readPixels(x, y, width, height, format, type, pixels) {
+        const res = origReadPixels.apply(this, arguments);
+        try {
+          if (pixels && pixels instanceof Uint8Array && pixels.length >= 16 && width > 0 && height > 0) {
+            const rand = nextRand((width * 19349663) ^ (height * 83492791) ^ 0x57474c31);
+            const pixelCount = Math.floor(pixels.length / 4);
+            const taps = Math.min(4, pixelCount);
+            for (let i = 0; i < taps; i++) {
+              const idx = Math.floor(rand() * pixelCount) * 4;
+              const channel = Math.floor(rand() * 3);
+              const delta = rand() < 0.5 ? -1 : 1;
+              const cur = pixels[idx + channel];
+              pixels[idx + channel] = cur === 0 ? 1 : cur === 255 ? 254 : cur + delta;
+            }
+          }
+        } catch {}
+        return res;
+      }, 'readPixels');
+      try {
+        Object.defineProperty(Ctor.prototype, 'readPixels', {
+          value: wrappedReadPixels, writable: true, configurable: true
+        });
+      } catch {}
+    }
   };
   patchWebGL(globalThis.WebGLRenderingContext);
   patchWebGL(globalThis.WebGL2RenderingContext);
 
-  // 3. Deterministic Canvas 2D micro-perturbation
+  // 3. Deterministic Canvas 2D micro-perturbation & font measureText isolation
   if (cfg.canvasNoise && globalThis.HTMLCanvasElement && globalThis.CanvasRenderingContext2D) {
     const perturbImageData = (imageData, width, height) => {
       const data = imageData && imageData.data;
@@ -290,6 +526,36 @@ export function buildFingerprintInitScript(fp, { nativeCpu = false } = {}) {
         value: wrappedGetImageData, writable: true, configurable: true
       });
     } catch {}
+
+    const origMeasureText = CanvasRenderingContext2D.prototype.measureText;
+    if (typeof origMeasureText === 'function') {
+      const wrappedMeasureText = markNative(function measureText(text) {
+        const metrics = origMeasureText.apply(this, arguments);
+        try {
+          const str = String(text ?? '');
+          if (str.length > 0 && metrics && typeof metrics.width === 'number') {
+            const r = nextRand(hashStr((this.font || '') + '|' + str.slice(0, 64)));
+            const delta = (r() - 0.5) * 0.04; // sub-pixel <= 0.02px, visually imperceptible
+            return new Proxy(metrics, {
+              get(target, prop) {
+                if (prop === 'width') return target.width + delta;
+                if (prop === 'actualBoundingBoxRight' && typeof target.actualBoundingBoxRight === 'number') {
+                  return target.actualBoundingBoxRight + delta;
+                }
+                const val = Reflect.get(target, prop, target);
+                return typeof val === 'function' ? val.bind(target) : val;
+              }
+            });
+          }
+        } catch {}
+        return metrics;
+      }, 'measureText');
+      try {
+        Object.defineProperty(CanvasRenderingContext2D.prototype, 'measureText', {
+          value: wrappedMeasureText, writable: true, configurable: true
+        });
+      } catch {}
+    }
 
     const clonePerturbedCanvas = (canvas) => {
       if (!canvas || !canvas.width || !canvas.height) return null;
@@ -334,7 +600,41 @@ export function buildFingerprintInitScript(fp, { nativeCpu = false } = {}) {
     }
   }
 
-  // 4. Deterministic AudioBuffer & AnalyserNode micro-perturbation
+  // 3b. Range DOMRect sub-pixel isolation (separates font ClientRects probes without affecting page layout)
+  if (cfg.canvasNoise && globalThis.Range && typeof Range.prototype.getBoundingClientRect === 'function') {
+    const jitterRect = (rect, salt) => {
+      if (!rect || !rect.width || !rect.height) return rect;
+      const r = nextRand(salt);
+      const dw = (r() - 0.5) * 0.02;
+      const dh = (r() - 0.5) * 0.02;
+      return new DOMRect(rect.x, rect.y, rect.width + dw, rect.height + dh);
+    };
+    const origRangeRect = Range.prototype.getBoundingClientRect;
+    const wrappedRangeRect = markNative(function getBoundingClientRect() {
+      const rect = origRangeRect.apply(this, arguments);
+      try {
+        const text = this.toString ? this.toString().slice(0, 48) : '';
+        return jitterRect(rect, hashStr('range:' + text));
+      } catch {
+        return rect;
+      }
+    }, 'getBoundingClientRect');
+    try {
+      Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+        value: wrappedRangeRect, writable: true, configurable: true
+      });
+    } catch {}
+  }
+
+  // 4. Deterministic AudioBuffer, AudioContext hardware traits & AnalyserNode isolation
+  if (cfg.audioNoise) {
+    if (globalThis.AudioContext && AudioContext.prototype) {
+      defineGetter(AudioContext.prototype, 'baseLatency', function() { return hw.audioBaseLatency; });
+    }
+    if (globalThis.AudioDestinationNode && AudioDestinationNode.prototype) {
+      defineGetter(AudioDestinationNode.prototype, 'maxChannelCount', function() { return hw.audioMaxChannels; });
+    }
+  }
   if (cfg.audioNoise && globalThis.AudioBuffer && typeof AudioBuffer.prototype.getChannelData === 'function') {
     const origGetChannelData = AudioBuffer.prototype.getChannelData;
     const touched = new WeakSet();
@@ -375,27 +675,48 @@ export function buildFingerprintInitScript(fp, { nativeCpu = false } = {}) {
         });
       } catch {}
     }
-    if (globalThis.AnalyserNode && typeof AnalyserNode.prototype.getFloatFrequencyData === 'function') {
-      const origGetFloat = AnalyserNode.prototype.getFloatFrequencyData;
-      const wrappedGetFloat = markNative(function getFloatFrequencyData(array) {
-        origGetFloat.apply(this, arguments);
+    if (globalThis.AnalyserNode && AnalyserNode.prototype) {
+      if (typeof AnalyserNode.prototype.getFloatFrequencyData === 'function') {
+        const origGetFloat = AnalyserNode.prototype.getFloatFrequencyData;
+        const wrappedGetFloat = markNative(function getFloatFrequencyData(array) {
+          origGetFloat.apply(this, arguments);
+          try {
+            if (array && array.length >= 16) {
+              const rand = nextRand(array.length * 2246822519);
+              const idx = Math.floor(rand() * array.length);
+              if (Number.isFinite(array[idx])) array[idx] = array[idx] + (rand() - 0.5) * 1e-4;
+            }
+          } catch {}
+        }, 'getFloatFrequencyData');
         try {
-          if (array && array.length >= 16) {
-            const rand = nextRand(array.length * 2246822519);
-            const idx = Math.floor(rand() * array.length);
-            if (Number.isFinite(array[idx])) array[idx] = array[idx] + (rand() - 0.5) * 1e-4;
-          }
+          Object.defineProperty(AnalyserNode.prototype, 'getFloatFrequencyData', {
+            value: wrappedGetFloat, writable: true, configurable: true
+          });
         } catch {}
-      }, 'getFloatFrequencyData');
-      try {
-        Object.defineProperty(AnalyserNode.prototype, 'getFloatFrequencyData', {
-          value: wrappedGetFloat, writable: true, configurable: true
-        });
-      } catch {}
+      }
+      if (typeof AnalyserNode.prototype.getByteFrequencyData === 'function') {
+        const origGetByte = AnalyserNode.prototype.getByteFrequencyData;
+        const wrappedGetByte = markNative(function getByteFrequencyData(array) {
+          origGetByte.apply(this, arguments);
+          try {
+            if (array && array.length >= 16) {
+              const rand = nextRand(array.length * 3266489917);
+              const idx = Math.floor(rand() * array.length);
+              const cur = array[idx];
+              if (cur > 0 && cur < 255) array[idx] = cur + (rand() < 0.5 ? -1 : 1);
+            }
+          } catch {}
+        }, 'getByteFrequencyData');
+        try {
+          Object.defineProperty(AnalyserNode.prototype, 'getByteFrequencyData', {
+            value: wrappedGetByte, writable: true, configurable: true
+          });
+        } catch {}
+      }
     }
   }
 
-  // 5. MediaDevices topology normalization (prevent exposing host hardware count when ungranted)
+  // 5. MediaDevices topology normalization
   if (globalThis.navigator && navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === 'function') {
     const origEnumerate = navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices);
     const makeId = (tag) => {
@@ -430,7 +751,89 @@ export function buildFingerprintInitScript(fp, { nativeCpu = false } = {}) {
     } catch {}
   }
 
-  // 6. Standardize webdriver flag
+  // 6. Battery API per-account hardware isolation (eliminates exact-second laptop battery correlation)
+  if (globalThis.Navigator && typeof Navigator.prototype.getBattery === 'function') {
+    const batteryObj = Object.freeze({
+      charging: hw.battery.charging,
+      chargingTime: hw.battery.chargingTime,
+      dischargingTime: hw.battery.dischargingTime,
+      level: hw.battery.level,
+      onchargingchange: null,
+      onchargingtimechange: null,
+      ondischargingtimechange: null,
+      onlevelchange: null,
+      addEventListener: markNative(function addEventListener() {}, 'addEventListener'),
+      removeEventListener: markNative(function removeEventListener() {}, 'removeEventListener'),
+      dispatchEvent: markNative(function dispatchEvent() { return true; }, 'dispatchEvent')
+    });
+    const wrappedBattery = markNative(function getBattery() {
+      return Promise.resolve(batteryObj);
+    }, 'getBattery');
+    try {
+      Object.defineProperty(Navigator.prototype, 'getBattery', {
+        value: wrappedBattery, writable: true, configurable: true
+      });
+    } catch {}
+  }
+
+  // 7. StorageManager.estimate() disk-size quota isolation (eliminates exact physical SSD byte correlation)
+  const storageProto = (globalThis.StorageManager && StorageManager.prototype) ||
+    (globalThis.navigator && navigator.storage && Object.getPrototypeOf(navigator.storage));
+  if (storageProto && typeof storageProto.estimate === 'function') {
+    const origEstimate = storageProto.estimate;
+    const wrappedEstimate = markNative(function estimate() {
+      return origEstimate.apply(this, arguments).then(est => {
+        const usage = typeof est?.usage === 'number' ? est.usage : 0;
+        const quota = Math.max(hw.storageQuota, usage + 10 * 1024 * 1024 * 1024);
+        return { ...est, quota };
+      });
+    }, 'estimate');
+    try {
+      Object.defineProperty(storageProto, 'estimate', {
+        value: wrappedEstimate, writable: true, configurable: true
+      });
+    } catch {}
+  }
+
+  // 8. SpeechSynthesis.getVoices() language-matched voices (prevents leaking host Windows UI language)
+  if (globalThis.SpeechSynthesis && typeof SpeechSynthesis.prototype.getVoices === 'function') {
+    const syntheticVoices = hw.voices.map(v => Object.freeze({
+      voiceURI: v.name,
+      name: v.name,
+      lang: v.lang,
+      localService: true,
+      default: v.default
+    }));
+    const wrappedVoices = markNative(function getVoices() {
+      return syntheticVoices.slice();
+    }, 'getVoices');
+    try {
+      Object.defineProperty(SpeechSynthesis.prototype, 'getVoices', {
+        value: wrappedVoices, writable: true, configurable: true
+      });
+    } catch {}
+  }
+
+  // 9. Per-account Windows platformVersion in standard (unrestricted) UA Client Hints
+  // Only rewrites when Chromium actually exposed a non-empty platformVersion, preserving strict restriction mode.
+  if (globalThis.NavigatorUAData && typeof NavigatorUAData.prototype.getHighEntropyValues === 'function') {
+    const origHighEntropy = NavigatorUAData.prototype.getHighEntropyValues;
+    const wrappedHighEntropy = markNative(function getHighEntropyValues(hints) {
+      return origHighEntropy.apply(this, arguments).then(result => {
+        if (result && typeof result.platformVersion === 'string' && result.platformVersion.length > 0) {
+          return { ...result, platformVersion: hw.platformVersion };
+        }
+        return result;
+      });
+    }, 'getHighEntropyValues');
+    try {
+      Object.defineProperty(NavigatorUAData.prototype, 'getHighEntropyValues', {
+        value: wrappedHighEntropy, writable: true, configurable: true
+      });
+    } catch {}
+  }
+
+  // 10. Standardize webdriver flag
   try {
     if (navigator.webdriver === true) {
       defineGetter(Navigator.prototype, 'webdriver', function() { return false; });
@@ -439,20 +842,23 @@ export function buildFingerprintInitScript(fp, { nativeCpu = false } = {}) {
 })();`;
 }
 
-export function buildWorkerFingerprintScript(fp) {
+export function buildWorkerFingerprintScript(fp, { language = 'en-US' } = {}) {
+  const hw = deriveHardwareProfile(fp, language);
   const payload = JSON.stringify({
     seed: fp.seed,
     hardwareConcurrency: fp.hardwareConcurrency,
     deviceMemory: fp.deviceMemory,
     webglVendor: fp.webglVendor,
     webglRenderer: fp.webglRenderer,
-    canvasNoise: fp.canvasNoise
+    canvasNoise: fp.canvasNoise,
+    hw
   });
   return `(() => {
   const FLAG = Symbol.for('__cb_wfp_v1__');
   if (globalThis[FLAG]) return;
   Object.defineProperty(globalThis, FLAG, { value: true, configurable: false, enumerable: false, writable: false });
   const cfg = ${payload};
+  const hw = cfg.hw;
   const nativeStrings = new WeakMap();
   const origToString = Function.prototype.toString;
   const patchedToString = function toString() {
@@ -470,6 +876,29 @@ export function buildWorkerFingerprintScript(fp) {
     return fn;
   };
 
+  let baseSeed = 0x811c9dc5;
+  for (let i = 0; i < (cfg.seed || '').length; i++) {
+    baseSeed ^= cfg.seed.charCodeAt(i);
+    baseSeed = Math.imul(baseSeed, 0x01000193) >>> 0;
+  }
+  const hashStr = (str) => {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h >>> 0;
+  };
+  const nextRand = (salt) => {
+    let a = (baseSeed ^ (salt >>> 0)) >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+
   // 1. WorkerNavigator hardwareConcurrency & deviceMemory
   const proto = globalThis.WorkerNavigator && globalThis.WorkerNavigator.prototype;
   if (proto) {
@@ -481,13 +910,24 @@ export function buildWorkerFingerprintScript(fp) {
     }
   }
 
-  // 2. Worker WebGL Vendor & Renderer (matches main document)
+  // 2. Worker WebGL Vendor, Renderer, GPU Capability Table & 3D readPixels (matches main document)
   const patchWebGL = (Ctor) => {
     if (!Ctor || !Ctor.prototype || typeof Ctor.prototype.getParameter !== 'function') return;
     const origGetParameter = Ctor.prototype.getParameter;
     const wrapped = markNative(function getParameter(pname) {
       if (pname === 37445) return cfg.webglVendor;
       if (pname === 37446) return cfg.webglRenderer;
+      if (pname === 3379) return hw.gpuCaps.maxTextureSize;
+      if (pname === 34024) return hw.gpuCaps.maxRenderbufferSize;
+      if (pname === 34076) return hw.gpuCaps.maxCubeMapSize;
+      if (pname === 3386) return new Int32Array([hw.gpuCaps.maxViewportDim, hw.gpuCaps.maxViewportDim]);
+      if (pname === 34921) return hw.gpuCaps.maxVertexAttribs;
+      if (pname === 36347) return hw.gpuCaps.maxVertexUniformVectors;
+      if (pname === 36349) return hw.gpuCaps.maxFragmentUniformVectors;
+      if (pname === 36348) return hw.gpuCaps.maxVaryingVectors;
+      if (pname === 34930) return hw.gpuCaps.maxTextureImageUnits;
+      if (pname === 35661) return hw.gpuCaps.maxCombinedTextureImageUnits;
+      if (pname === 33901) return new Float32Array([1, hw.gpuCaps.maxPointSize]);
       return origGetParameter.apply(this, arguments);
     }, 'getParameter');
     try {
@@ -495,26 +935,38 @@ export function buildWorkerFingerprintScript(fp) {
         value: wrapped, writable: true, configurable: true
       });
     } catch {}
+    if (cfg.canvasNoise && typeof Ctor.prototype.readPixels === 'function') {
+      const origReadPixels = Ctor.prototype.readPixels;
+      const wrappedReadPixels = markNative(function readPixels(x, y, width, height, format, type, pixels) {
+        const res = origReadPixels.apply(this, arguments);
+        try {
+          if (pixels && pixels instanceof Uint8Array && pixels.length >= 16 && width > 0 && height > 0) {
+            const rand = nextRand((width * 19349663) ^ (height * 83492791) ^ 0x57474c31);
+            const pixelCount = Math.floor(pixels.length / 4);
+            const taps = Math.min(4, pixelCount);
+            for (let i = 0; i < taps; i++) {
+              const idx = Math.floor(rand() * pixelCount) * 4;
+              const channel = Math.floor(rand() * 3);
+              const delta = rand() < 0.5 ? -1 : 1;
+              const cur = pixels[idx + channel];
+              pixels[idx + channel] = cur === 0 ? 1 : cur === 255 ? 254 : cur + delta;
+            }
+          }
+        } catch {}
+        return res;
+      }, 'readPixels');
+      try {
+        Object.defineProperty(Ctor.prototype, 'readPixels', {
+          value: wrappedReadPixels, writable: true, configurable: true
+        });
+      } catch {}
+    }
   };
   patchWebGL(globalThis.WebGLRenderingContext);
   patchWebGL(globalThis.WebGL2RenderingContext);
 
-  // 3. Deterministic OffscreenCanvas 2D micro-perturbation (same seed PRNG as main document)
+  // 3. Deterministic OffscreenCanvas 2D micro-perturbation & measureText (same seed PRNG as main document)
   if (cfg.canvasNoise && cfg.seed && globalThis.OffscreenCanvasRenderingContext2D) {
-    let baseSeed = 0x811c9dc5;
-    for (let i = 0; i < cfg.seed.length; i++) {
-      baseSeed ^= cfg.seed.charCodeAt(i);
-      baseSeed = Math.imul(baseSeed, 0x01000193) >>> 0;
-    }
-    const nextRand = (salt) => {
-      let a = (baseSeed ^ (salt >>> 0)) >>> 0;
-      return () => {
-        a = (a + 0x6d2b79f5) >>> 0;
-        let t = Math.imul(a ^ (a >>> 15), 1 | a);
-        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-      };
-    };
     const perturbImageData = (imageData, width, height) => {
       const data = imageData && imageData.data;
       if (!data || data.length < 16 || width <= 0 || height <= 0) return;
@@ -542,6 +994,35 @@ export function buildWorkerFingerprintScript(fp) {
         });
       } catch {}
     }
+    const origMeasureText = OffscreenCanvasRenderingContext2D.prototype.measureText;
+    if (typeof origMeasureText === 'function') {
+      const wrappedMeasureText = markNative(function measureText(text) {
+        const metrics = origMeasureText.apply(this, arguments);
+        try {
+          const str = String(text ?? '');
+          if (str.length > 0 && metrics && typeof metrics.width === 'number') {
+            const r = nextRand(hashStr((this.font || '') + '|' + str.slice(0, 64)));
+            const delta = (r() - 0.5) * 0.04;
+            return new Proxy(metrics, {
+              get(target, prop) {
+                if (prop === 'width') return target.width + delta;
+                if (prop === 'actualBoundingBoxRight' && typeof target.actualBoundingBoxRight === 'number') {
+                  return target.actualBoundingBoxRight + delta;
+                }
+                const val = Reflect.get(target, prop, target);
+                return typeof val === 'function' ? val.bind(target) : val;
+              }
+            });
+          }
+        } catch {}
+        return metrics;
+      }, 'measureText');
+      try {
+        Object.defineProperty(OffscreenCanvasRenderingContext2D.prototype, 'measureText', {
+          value: wrappedMeasureText, writable: true, configurable: true
+        });
+      } catch {}
+    }
     if (globalThis.OffscreenCanvas && typeof OffscreenCanvas.prototype.convertToBlob === 'function') {
       const origConvertToBlob = OffscreenCanvas.prototype.convertToBlob;
       const wrappedConvert = markNative(function convertToBlob() {
@@ -566,6 +1047,43 @@ export function buildWorkerFingerprintScript(fp) {
         });
       } catch {}
     }
+  }
+
+  // 4. Worker StorageManager.estimate() & NavigatorUAData platformVersion consistency
+  const wStorageProto = (globalThis.StorageManager && StorageManager.prototype) ||
+    (globalThis.navigator && navigator.storage && Object.getPrototypeOf(navigator.storage));
+  if (wStorageProto && typeof wStorageProto.estimate === 'function') {
+    const origEstimate = wStorageProto.estimate;
+    const wrappedEstimate = markNative(function estimate() {
+      return origEstimate.apply(this, arguments).then(est => {
+        const usage = typeof est?.usage === 'number' ? est.usage : 0;
+        const quota = Math.max(hw.storageQuota, usage + 10 * 1024 * 1024 * 1024);
+        return { ...est, quota };
+      });
+    }, 'estimate');
+    try {
+      Object.defineProperty(wStorageProto, 'estimate', {
+        value: wrappedEstimate, writable: true, configurable: true
+      });
+    } catch {}
+  }
+  const wUaProto = (globalThis.NavigatorUAData && NavigatorUAData.prototype) ||
+    (globalThis.navigator && navigator.userAgentData && Object.getPrototypeOf(navigator.userAgentData));
+  if (wUaProto && typeof wUaProto.getHighEntropyValues === 'function') {
+    const origHighEntropy = wUaProto.getHighEntropyValues;
+    const wrappedHighEntropy = markNative(function getHighEntropyValues(hints) {
+      return origHighEntropy.apply(this, arguments).then(result => {
+        if (result && typeof result.platformVersion === 'string' && result.platformVersion.length > 0) {
+          return { ...result, platformVersion: hw.platformVersion };
+        }
+        return result;
+      });
+    }, 'getHighEntropyValues');
+    try {
+      Object.defineProperty(wUaProto, 'getHighEntropyValues', {
+        value: wrappedHighEntropy, writable: true, configurable: true
+      });
+    } catch {}
   }
 })();`;
 }

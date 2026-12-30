@@ -74,16 +74,36 @@ self.onmessage = async (event) => {
     zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     webglVendor: null,
     webglRenderer: null,
+    webglMaxViewport: null,
+    webglVaryingVectors: null,
+    webgl3dHash: null,
+    webgl3dStable: false,
     offscreenCanvasHash: null,
-    offscreenStable: false
+    offscreenStable: false,
+    measureTextWidth: null,
+    storageQuota: null
   };
   try {
-    const c = new OffscreenCanvas(128, 48);
+    const c = new OffscreenCanvas(64, 64);
     const gl = c.getContext('webgl2') || c.getContext('webgl');
     if (gl) {
       const ext = gl.getExtension('WEBGL_debug_renderer_info');
       res.webglVendor = gl.getParameter(ext ? ext.UNMASKED_VENDOR_WEBGL : 37445);
       res.webglRenderer = gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : 37446);
+      res.webglMaxViewport = gl.getParameter(gl.MAX_VIEWPORT_DIMS)[0];
+      res.webglVaryingVectors = gl.getParameter(gl.MAX_VARYING_VECTORS);
+      const read3d = () => {
+        gl.clearColor(0.25, 0.5, 0.75, 1.0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const px = new Uint8Array(64 * 64 * 4);
+        gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        let h = 2166136261 >>> 0;
+        for (let i = 0; i < px.length; i++) { h ^= px[i]; h = Math.imul(h, 16777619) >>> 0; }
+        return h.toString(16).padStart(8, '0');
+      };
+      const w1 = read3d(), w2 = read3d();
+      res.webgl3dHash = w1;
+      res.webgl3dStable = w1 === w2;
     }
   } catch {}
   try {
@@ -94,6 +114,8 @@ self.onmessage = async (event) => {
       ctx.fillRect(0, 0, 160, 40);
       ctx.fillStyle = '#e0a030';
       ctx.fillRect(10, 8, 90, 22);
+      ctx.font = '16px Arial';
+      res.measureTextWidth = ctx.measureText('mmmmmmmmmmlli').width;
       const img = ctx.getImageData(0, 0, 160, 40).data;
       let h = 2166136261 >>> 0;
       for (let i = 0; i < img.length; i++) {
@@ -106,6 +128,11 @@ self.onmessage = async (event) => {
     const h2 = draw();
     res.offscreenCanvasHash = h1;
     res.offscreenStable = h1 === h2;
+  } catch {}
+  try {
+    if (navigator.storage && navigator.storage.estimate) {
+      res.storageQuota = (await navigator.storage.estimate()).quota;
+    }
   } catch {}
   self.postMessage(res);
 };
@@ -368,39 +395,73 @@ const manager = new InstanceManager({
 function fullProbeScript(accountTag, writeStorage) {
   return `(async () => {
     const out = {};
-    // 1. Hardware, Screen, Navigator, Timezone
+    // 1. Hardware, Screen, Navigator, Timezone & matchMedia self-consistency
     out.cpu = navigator.hardwareConcurrency;
     out.mem = navigator.deviceMemory;
     out.webdriver = navigator.webdriver;
+    out.navigatorOwnKeys = Object.keys(navigator);
+    out.nativeToStringOk = Function.prototype.toString.call(Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get) === 'function get hardwareConcurrency() { [native code] }';
     out.language = navigator.language;
     out.languages = [...navigator.languages];
     out.zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     out.tzOffset = new Date('2026-07-01T00:00:00Z').getTimezoneOffset();
     out.screen = { w: screen.width, h: screen.height, aw: screen.availWidth, ah: screen.availHeight, dpr: window.devicePixelRatio };
+    out.matchMediaDprMatches = window.matchMedia('(resolution: ' + window.devicePixelRatio + 'dppx)').matches;
+    out.matchMediaWidthMatches = window.matchMedia('(device-width: ' + screen.width + 'px)').matches;
+    out.outerFitsScreen = window.outerWidth <= screen.width && window.outerHeight <= screen.height;
 
-    // 2. WebGL
+    // 2. WebGL Vendor, Renderer, GPU Capability Table & 3D readPixels
     const glCanvas = document.createElement('canvas');
+    glCanvas.width = 64; glCanvas.height = 64;
     const gl = glCanvas.getContext('webgl2') || glCanvas.getContext('webgl');
     const dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
+    let webgl3dHash = null, webgl3dStable = false;
+    if (gl) {
+      const read3d = () => {
+        gl.clearColor(0.25, 0.5, 0.75, 1.0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const px = new Uint8Array(64 * 64 * 4);
+        gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        let h = 2166136261 >>> 0;
+        for (let i = 0; i < px.length; i++) { h ^= px[i]; h = Math.imul(h, 16777619) >>> 0; }
+        return h.toString(16).padStart(8, '0');
+      };
+      const r1 = read3d(), r2 = read3d();
+      webgl3dHash = r1; webgl3dStable = r1 === r2;
+    }
     out.webgl = gl ? {
       vendor: gl.getParameter(dbg ? dbg.UNMASKED_VENDOR_WEBGL : 37445),
-      renderer: gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : 37446)
+      renderer: gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : 37446),
+      maxViewport: gl.getParameter(gl.MAX_VIEWPORT_DIMS)[0],
+      varyingVectors: gl.getParameter(gl.MAX_VARYING_VECTORS),
+      hash3d: webgl3dHash,
+      stable3d: webgl3dStable
     } : null;
 
-    // 3. Canvas 2D determinism
+    // 3. Canvas 2D determinism, measureText & Range DOMRect font width
     const draw2d = () => {
       const c = document.createElement('canvas');
       c.width = 160; c.height = 40;
       const ctx = c.getContext('2d');
       ctx.fillStyle = '#204060'; ctx.fillRect(0, 0, 160, 40);
       ctx.fillStyle = '#e0a030'; ctx.fillRect(10, 8, 90, 22);
+      ctx.font = '16px Arial';
+      out.measureTextWidth = ctx.measureText('mmmmmmmmmmlli').width;
       return c.toDataURL();
     };
     const c1 = draw2d(), c2 = draw2d();
     out.canvasHash = c1;
     out.canvasStable = c1 === c2;
+    const span = document.createElement('span');
+    span.style.font = '16px Arial';
+    span.textContent = 'mmmmmmmmmmlli';
+    document.body.appendChild(span);
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    out.rangeWidth = range.getBoundingClientRect().width;
+    span.remove();
 
-    // 4. AudioBuffer (getChannelData + copyFromChannel)
+    // 4. AudioBuffer + AudioContext hardware profile
     const ac = new OfflineAudioContext(1, 256, 44100);
     const osc = ac.createOscillator();
     osc.frequency.value = 440;
@@ -414,10 +475,26 @@ function fullProbeScript(accountTag, writeStorage) {
     for (let i = 0; i < ch.length; i++) { sum1 += ch[i]; sum2 += copied[i]; }
     out.audioSum = sum1;
     out.audioCopySum = sum2;
+    try {
+      const liveAc = new AudioContext();
+      out.audioBaseLatency = liveAc.baseLatency;
+      out.audioMaxChannels = liveAc.destination.maxChannelCount;
+      await liveAc.close();
+    } catch {}
 
-    // 5. MediaDevices topology
+    // 5. MediaDevices, Battery, Storage Quota & Speech Voices
     const devs = await navigator.mediaDevices.enumerateDevices();
     out.mediaDevices = devs.map(d => ({ kind: d.kind, deviceId: d.deviceId, groupId: d.groupId }));
+    try {
+      const bat = await navigator.getBattery();
+      out.battery = { charging: bat.charging, level: bat.level };
+    } catch {}
+    try {
+      out.storageQuota = (await navigator.storage.estimate()).quota;
+    } catch {}
+    try {
+      out.speechVoices = speechSynthesis.getVoices().map(v => ({ name: v.name, lang: v.lang }));
+    } catch {}
 
     // 6. Local Fonts & UA Client Hints (JS + HTTP echo)
     out.localFonts = typeof window.queryLocalFonts === 'function'
@@ -610,6 +687,41 @@ try {
   assert.notEqual(a1.mediaDevices[0].groupId, b1.mediaDevices[0].groupId, 'MediaDevices groupId must be isolated per account');
   assert.equal(a1.webdriver, false);
   assert.equal(b1.webdriver, false);
+  assert.deepEqual(a1.navigatorOwnKeys, [], 'Account A navigator must have 0 own properties (anti-lie)');
+  assert.deepEqual(b1.navigatorOwnKeys, [], 'Account B navigator must have 0 own properties (anti-lie)');
+  assert.equal(a1.nativeToStringOk, true);
+  assert.equal(b1.nativeToStringOk, true);
+
+  // 1b. Deep "Two Distinct Computers on Same Network" hardware dimensions
+  assert.equal(a1.matchMediaDprMatches, true, 'Account A matchMedia resolution matches DPR');
+  assert.equal(b1.matchMediaDprMatches, true, 'Account B matchMedia resolution matches DPR');
+  assert.equal(a1.matchMediaWidthMatches, true, 'Account A matchMedia device-width matches screen.width');
+  assert.equal(b1.matchMediaWidthMatches, true, 'Account B matchMedia device-width matches screen.width');
+  assert.equal(a1.outerFitsScreen, true);
+  assert.equal(b1.outerFitsScreen, true);
+  assert.equal(a1.webgl.maxViewport, 32767);
+  assert.equal(a1.worker.webglMaxViewport, 32767, 'Account A Worker WebGL capability table matches Main');
+  assert.equal(b1.webgl.maxViewport, 16384);
+  assert.equal(b1.worker.webglMaxViewport, 16384, 'Account B Worker WebGL capability table matches Main');
+  assert.equal(a1.webgl.varyingVectors, 30);
+  assert.equal(b1.webgl.varyingVectors, 32);
+  assert.equal(a1.webgl.stable3d, true);
+  assert.equal(b1.webgl.stable3d, true);
+  assert.notEqual(a1.webgl.hash3d, b1.webgl.hash3d, 'WebGL 3D readPixels hash must differ between A and B');
+  assert.equal(a1.worker.webgl3dStable, true);
+  assert.equal(b1.worker.webgl3dStable, true);
+  assert.equal(a1.webgl.hash3d, a1.worker.webgl3dHash, 'Account A Main & Worker 3D readPixels hash must match');
+  assert.equal(b1.webgl.hash3d, b1.worker.webgl3dHash, 'Account B Main & Worker 3D readPixels hash must match');
+  assert.notEqual(a1.measureTextWidth, b1.measureTextWidth, 'Canvas measureText font width must differ between A and B');
+  assert.notEqual(a1.worker.measureTextWidth, b1.worker.measureTextWidth, 'Worker OffscreenCanvas measureText must differ');
+  assert.notEqual(a1.rangeWidth, b1.rangeWidth, 'Range DOMRect font width must differ between A and B');
+  assert.notEqual(a1.storageQuota, b1.storageQuota, 'Disk storage quota must differ between A and B');
+  assert.equal(a1.storageQuota, a1.worker.storageQuota, 'Account A Main & Worker disk quota must match');
+  assert.equal(b1.storageQuota, b1.worker.storageQuota, 'Account B Main & Worker disk quota must match');
+  assert.notDeepEqual(a1.battery, b1.battery, 'Battery profile must differ between desktop A and laptop B');
+  assert.equal(a1.speechVoices[0]?.lang, 'en-US', 'Account A speech voices match en-US (no host language leak)');
+  assert.equal(b1.speechVoices[0]?.lang, 'ja-JP', 'Account B speech voices match ja-JP (no host language leak)');
+  assert.notEqual(a1.audioBaseLatency, b1.audioBaseLatency, 'AudioContext baseLatency must differ between A and B');
 
   // 2. Language, Timezone, Client Hints, Fonts
   assert.equal(a1.language, 'en-US'); assert.equal(a1.worker.language, 'en-US'); assert.equal(a1.iframe.language, 'en-US');
@@ -663,6 +775,14 @@ try {
       isolatedProcessAndUserData: 'PASS',
       multiContextConsistency_Main_Worker_Iframe: 'PASS',
       workerWebGLAndOffscreenCanvasParity: 'PASS',
+      webglGpuCapabilityTableAnd3dReadPixels: 'PASS',
+      fontMeasureTextAndRangeClientRects: 'PASS',
+      matchMediaDprAndScreenSelfConsistency: 'PASS',
+      batteryProfileIsolation: 'PASS',
+      storageQuotaDiskSizeIsolation: 'PASS',
+      speechVoicesLanguageIsolation: 'PASS',
+      audioHardwareAndWaveformIsolation: 'PASS',
+      antiLieToStringAndOwnKeysCheck: 'PASS',
       canvas2DAndAudioDeterminismAndIsolation: 'PASS',
       mediaDevicesTopologyIsolation: 'PASS',
       languageTimezoneAndAcceptLanguage: 'PASS',

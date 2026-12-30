@@ -10,6 +10,9 @@
   - 全程仅在 `127.0.0.1` 回环运行临时自签 SAN HTTPS 虚拟站（`fp-main.test` / `fp-cross.test` / `mail-sim.test` / `oauth-idp.test`），账号 A 走带认证 SOCKS5 上游、账号 B 走带认证 HTTP 上游、共享邮箱走独立代理，零公网请求。
   - 本机实测结果：`npm.cmd run typecheck` 通过；`npm.cmd test` **148 通过 / 0 失败 / 1 跳过**；离线指纹实验室 16 项对标维度在官方 Electron 45.4.1（`clientHintsScope=page`）与预编译实验内核 Electron 45.4.1（`clientHintsScope=native`）均 **16/16 PASS**，SOCKS5 `ATYP=0x03` 远程域名解析 3/3、WebRTC IPv4 泄漏 0、断网失败关闭 0 直连逃逸、休眠唤醒进程切换（`50508 -> 55688`）后指纹与 4 层存储 100% 确定性复现。
   - [Windows CI 52704026622](https://github.com/ForceMind/Claude-Studio/actions/runs/52704026622) 在 `28a4d26` 全绿通过（4m40s），云端干净 Windows 节点同样完整通过 148 项单元测试、双包构建校验、旧资料迁移重启、`check-windows-p1.cjs`、`check-client-hint-runtime.mjs` 及新建的 16 维全离线指纹实验室。
+  - **“同网双机”深度硬件指纹隔离升级（24 维全离线实验室双内核通过）**：
+    - 在 `browser/fingerprint.mjs`、`browser/shell/page-preload.ts`、`browser/shell/network.ts` 新增 `deriveHardwareProfile(fp, language)`，基于账号种子确定性派生 10 项深层硬件/系统差异：WebGL 按 NVIDIA/AMD/Intel 显卡族生成真实硬件参数表（`MAX_VIEWPORT_DIMS` / `MAX_VARYING_VECTORS` 等）与主文档/Worker 同步的 3D `readPixels` 微扰；`Canvas.measureText` + Worker `OffscreenCanvas.measureText` + `Range.getBoundingClientRect` 亚像素字体渲染隔离；`window.matchMedia`（`resolution`/`device-pixel-ratio`/`device-width`）与 `outerWidth/outerHeight` 自洽校验；独立电源画像 `navigator.getBattery()`；主文档与 Worker 一致的独立硬盘配额 `navigator.storage.estimate().quota`；按账号语言匹配的 `speechSynthesis.getVoices()`；独立声卡 `AudioContext.baseLatency` / `AudioDestinationNode.maxChannelCount` 与 `AnalyserNode` 频域隔离；`maxTouchPoints` / `screen.orientation` 及标准模式下的 Windows Build `platformVersion`（JS 与 HTTP `Sec-CH-UA-Platform-Version` 同步，开启限制模式时仍严格置空）。
+    - 本机在官方 Electron 45.4.1 与预编译实验内核 Electron 45.4.1 复跑 24 维离线实验室均 **24/24 PASS**（含 `Object.keys(navigator).length === 0` 与 `Function.prototype.toString` 原生签名反穿帮自检）。
 
 ## Windows 0.12.2 项目签名版发布
 

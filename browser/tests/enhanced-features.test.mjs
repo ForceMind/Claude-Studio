@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import {
-  buildFingerprintInitScript, buildWorkerFingerprintScript, generateDeviceFingerprint
+  buildFingerprintInitScript, buildWorkerFingerprintScript, deriveHardwareProfile, generateDeviceFingerprint
 } from '../fingerprint.mjs';
 import {
   checkIdleHibernateMinutes, checkProfile, checkProxyUrl, defaults, loadSettings, saveSettings
@@ -224,6 +224,23 @@ test('Worker 指纹脚本覆盖 WebGL 与 OffscreenCanvas，且主文档与 Work
   assert.notDeepEqual(a1.pixels, b.pixels, 'Account A and B Worker OffscreenCanvas hashes differ');
   assert.ok(buildFingerprintInitScript(fpA).includes('copyFromChannel'));
   assert.ok(buildFingerprintInitScript(fpA).includes('enumerateDevices'));
+  assert.ok(buildFingerprintInitScript(fpA).includes('readPixels'));
+  assert.ok(buildFingerprintInitScript(fpA).includes('getBattery'));
+  assert.ok(buildFingerprintInitScript(fpA).includes('getVoices'));
+
+  // Verify deriveHardwareProfile distinguishes NVIDIA vs AMD/Intel hardware tables, voices, disk quotas & batteries.
+  fpA.webglRenderer = 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11)';
+  fpB.webglRenderer = 'ANGLE (AMD, AMD Radeon RX 6600 Direct3D11)';
+  const hwA = deriveHardwareProfile(fpA, 'en-US');
+  const hwB = deriveHardwareProfile(fpB, 'ja-JP');
+  assert.equal(hwA.gpuCaps.maxViewportDim, 32767);
+  assert.equal(hwB.gpuCaps.maxViewportDim, 16384);
+  assert.equal(hwA.gpuCaps.maxVaryingVectors, 30);
+  assert.equal(hwB.gpuCaps.maxVaryingVectors, 32);
+  assert.equal(hwA.voices[0].lang, 'en-US');
+  assert.equal(hwB.voices[0].lang, 'ja-JP');
+  assert.equal(hwA.battery.charging, true);
+  assert.notEqual(hwA.storageQuota, hwB.storageQuota);
 });
 
 test('脱敏配置备份与诊断报告严格隐藏代理密码、邮箱地址与凭据', () => {
