@@ -265,17 +265,29 @@ namespace ClaudeStudio.ControlPlane {
                 List<string> enumAncestors;
                 if (sp.EnableDriveRootDefaultDeny && denied == null) {
                     var peerSpec = slots[id == SpaceId.A ? SpaceId.B : SpaceId.A].Spec;
-                    var plan = PsecDefaultDenyPolicy.BuildDriveRootDefaultDenyPlan(
-                        null,
-                        Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-                        spaceWorkRw.ToArray(),
-                        spaceSysRo.ToArray(),
-                        verifiedExtraRw.ToArray(),
-                        verifiedExtraRo.ToArray(),
-                        new[] { sp.UserHomeDir, sp.WorkRootDir, peerSpec.UserHomeDir, peerSpec.WorkRootDir });
+                    var protectedRoots = new[] { sp.UserHomeDir, sp.WorkRootDir, peerSpec.UserHomeDir, peerSpec.WorkRootDir };
+                    var plan = sp.AppendElectronAppContainerFlags
+                        ? PsecDefaultDenyPolicy.BuildElectronCompatibleDefaultDenyPlan(
+                            null,
+                            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                            spaceWorkRw.ToArray(),
+                            spaceSysRo.ToArray(),
+                            verifiedExtraRw.ToArray(),
+                            verifiedExtraRo.ToArray(),
+                            protectedRoots)
+                        : PsecDefaultDenyPolicy.BuildDriveRootDefaultDenyPlan(
+                            null,
+                            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                            spaceWorkRw.ToArray(),
+                            spaceSysRo.ToArray(),
+                            verifiedExtraRw.ToArray(),
+                            verifiedExtraRo.ToArray(),
+                            protectedRoots);
                     rwList = new List<string>(plan.ReadWriteDirs);
                     roList = new List<string>(plan.ReadOnlyDirs);
-                    enumAncestors = null;
+                    enumAncestors = plan.EnumerateDirs != null && plan.EnumerateDirs.Length > 0
+                        ? new List<string>(plan.EnumerateDirs)
+                        : null;
                     denied = plan.DenyDirs;
                 } else {
                     rwList = new List<string>(spaceWorkRw);

@@ -196,5 +196,95 @@ namespace ClaudeStudio.ControlPlane {
                 EnumerateDirs = new string[0]
             };
         }
+
+        // Electron / Node.js fs.realpathSync calls lstat() on every ancestor from drive root ('C:\')
+        // down to app.asar / userdata / mounted projects. Under PSEC 1.1, putting 'C:\' itself in fs_deny
+        // overrides fs_enumerate on exact path 'C:\' and breaks Electron startup with EPERM lstat 'C:\'.
+        // This policy keeps whole-drive fs_deny on every local drive without allowed targets (e.g. D:\, E:\, F:\),
+        // and on drives with allowed targets places only the exact strict ancestor chain in fs_enumerate while
+        // denying all non-ancestor sibling directories at each ancestor level (skipping reparse points and OS Hidden+System dirs).
+        public static PsecFilesystemPlan BuildElectronCompatibleDefaultDenyPlan(
+            string[] denyDriveRoots,
+            string windowsDir,
+            string[] spaceWorkRwDirs,
+            string[] spaceSystemRoDirs,
+            string[] projectRwDirs,
+            string[] projectRoDirs,
+            string[] spaceProtectedRoots) {
+
+            var basePlan = BuildDriveRootDefaultDenyPlan(
+                denyDriveRoots, windowsDir, spaceWorkRwDirs, spaceSystemRoDirs,
+                projectRwDirs, projectRoDirs, spaceProtectedRoots);
+
+            var allowedTargets = new List<string>();
+            allowedTargets.AddRange(basePlan.ReadOnlyDirs);
+            allowedTargets.AddRange(basePlan.ReadWriteDirs);
+
+            // Compute exact strict ancestors of every allowed target (excluding the targets themselves).
+            var ancestorSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var targetSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string t in allowedTargets) {
+                if (string.IsNullOrWhiteSpace(t)) continue;
+                string normTarget = NormalizeNoTrailingSlash(t);
+                targetSet.Add(normTarget);
+                string cur = Path.GetDirectoryName(normTarget);
+                while (!string.IsNullOrEmpty(cur)) {
+                    string key = cur.Length <= 3 ? cur.ToUpperInvariant() : NormalizeNoTrailingSlash(cur);
+                    ancestorSet.Add(key);
+                    string next = Path.GetDirectoryName(cur);
+                    if (string.Equals(next, cur, StringComparison.OrdinalIgnoreCase)) break;
+                    cur = next;
+                }
+            }
+
+            // Do not split-enumerate inside an already-allowed target subtree.
+            var enumAncestors = new List<string>();
+            foreach (string a in ancestorSet) {
+                bool insideAllowed = false;
+                foreach (string t in targetSet) {
+                    if (SameOrDescendant(a, t)) { insideAllowed = true; break; }
+                }
+                if (!insideAllowed) enumAncestors.Add(a);
+            }
+            enumAncestors.Sort(StringComparer.OrdinalIgnoreCase);
+            var enumSet = new HashSet<string>(enumAncestors, StringComparer.OrdinalIgnoreCase);
+
+            var splitDeny = new List<string>();
+            var denySeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // Any mounted local drive root NOT in enumSet gets whole-drive fs_deny!
+            foreach (string driveRoot in basePlan.DenyDirs) {
+                if (!enumSet.Contains(driveRoot)) {
+                    if (denySeen.Add(driveRoot)) splitDeny.Add(driveRoot);
+                }
+            }
+
+            // For each enumerated ancestor directory, deny every direct sibling subdirectory that is neither
+            // another enumerated ancestor nor an allowed target (skipping NTFS reparse points & Hidden+System dirs).
+            foreach (string anc in enumAncestors) {
+                string parentPath = anc.Length == 2 && anc[1] == ':' ? anc + "\\" : anc;
+                string[] children;
+                try { children = Directory.GetDirectories(parentPath); }
+                catch { continue; }
+                foreach (string sub in children) {
+                    string normSub = NormalizeNoTrailingSlash(sub);
+                    if (enumSet.Contains(normSub) || targetSet.Contains(normSub)) continue;
+                    try {
+                        var attrs = File.GetAttributes(sub);
+                        if ((attrs & FileAttributes.ReparsePoint) != 0) continue;
+                        if ((attrs & (FileAttributes.System | FileAttributes.Hidden)) == (FileAttributes.System | FileAttributes.Hidden)) continue;
+                    } catch { continue; }
+                    if (denySeen.Add(normSub)) splitDeny.Add(normSub);
+                }
+            }
+            splitDeny.Sort(StringComparer.OrdinalIgnoreCase);
+
+            return new PsecFilesystemPlan {
+                ReadWriteDirs = basePlan.ReadWriteDirs,
+                ReadOnlyDirs = basePlan.ReadOnlyDirs,
+                DenyDirs = splitDeny.ToArray(),
+                EnumerateDirs = enumAncestors.ToArray()
+            };
+        }
     }
 }

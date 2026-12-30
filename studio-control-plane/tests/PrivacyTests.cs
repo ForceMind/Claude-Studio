@@ -171,6 +171,18 @@ static class PrivacyTests {
         catch (TargetInvocationException e) { oversize = e.InnerException is InvalidDataException; }
         Check(oversize && Directory.GetFiles(temp, "oauth-callback.*").Length == 0, "UTF-8 over limit rejected");
     }
+    static string SendRawProxyRequest(int port, string raw) {
+        using (var tcp = new TcpClient("127.0.0.1", port)) {
+            tcp.ReceiveTimeout = 3000;
+            byte[] head = Encoding.ASCII.GetBytes(raw);
+            var stream = tcp.GetStream();
+            stream.Write(head, 0, head.Length);
+            var buf = new byte[512];
+            int n = stream.Read(buf, 0, buf.Length);
+            return n > 0 ? Encoding.ASCII.GetString(buf, 0, n) : "";
+        }
+    }
+
     static void RelayTest(int upstream) {
         using (var relay = new EmbeddedDualProxyRelay(0, 0)) {
             relay.ConfigureUpstream("127.0.0.1", upstream, true);
@@ -179,16 +191,26 @@ static class PrivacyTests {
                 Require(relay.ArmSpace(id, Pid, out reason), "Loopback relay not armed");
                 int port = id == SpaceId.A ? relay.PortA : relay.PortB;
                 Require(port != 10810, "Reserved port");
-                using (var tcp = new TcpClient("127.0.0.1", port)) {
-                    tcp.ReceiveTimeout = 3000;
-                    byte[] head = Encoding.ASCII.GetBytes("GET http://synthetic.invalid/private?code=canary HTTP/1.1\r\nHost: synthetic.invalid\r\n\r\n");
-                    var stream = tcp.GetStream();
-                    stream.Write(head, 0, head.Length);
-                    Require(stream.ReadByte() == 'H', "No synthetic relay reply");
-                }
+                string okReply = SendRawProxyRequest(port, "GET http://synthetic.invalid/private?code=canary HTTP/1.1\r\nHost: synthetic.invalid\r\n\r\n");
+                Require(okReply.StartsWith("HTTP/1.1 502", StringComparison.Ordinal), "No synthetic relay reply");
                 var stats = relay.GetStats(id);
-                Check(stats.TotalConnections == 1 && stats.LastTarget == "HTTP", "no URL in " + id + " relay stats");
+                Check(stats.TotalConnections == 1 && stats.LastTarget == "HTTP" && stats.BlockedTelemetryConnections == 0, "no URL in " + id + " relay stats");
+
+                foreach (string telHost in new[] { "o1234.ingest.us.sentry.io:443", "events.statsigapi.net:443", "api.segment.io:443" }) {
+                    string blockedReply = SendRawProxyRequest(port, "CONNECT " + telHost + " HTTP/1.1\r\nHost: " + telHost + "\r\n\r\n");
+                    Check(blockedReply.StartsWith("HTTP/1.1 403", StringComparison.Ordinal) && blockedReply.Contains("telemetry-domain-blocked"),
+                        "telemetry domain blocked " + telHost + " on " + id);
+                }
+                var telStats = relay.GetStats(id);
+                Check(telStats.BlockedTelemetryConnections == 3 && telStats.LastTarget == "BLOCKED_TELEMETRY",
+                    "telemetry block counter and sanitized stats on " + id);
             }
+            // Verify strict allowlist mode rejects unlisted domains while permitting listed domains.
+            relay.ConfigureStrictDomainAllowlist(new[] { "anthropic.com", "claude.ai" });
+            string deniedOther = SendRawProxyRequest(relay.PortA, "CONNECT example.org:443 HTTP/1.1\r\nHost: example.org:443\r\n\r\n");
+            string allowedCore = SendRawProxyRequest(relay.PortA, "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n");
+            Check(deniedOther.StartsWith("HTTP/1.1 403", StringComparison.Ordinal), "strict allowlist blocks unlisted host");
+            Check(allowedCore.StartsWith("HTTP/1.1 502", StringComparison.Ordinal), "strict allowlist permits core host");
         }
     }
     static int Main() {

@@ -18,6 +18,7 @@ namespace ClaudeStudio.ControlPlane {
         public bool Admitting { get; set; }
         public int ActiveTunnels { get; set; }
         public long TotalConnections { get; set; }
+        public long BlockedTelemetryConnections { get; set; }
         public long Generation { get; set; }
         public string LastTarget { get; set; }
         public string HaltReason { get; set; }
@@ -61,6 +62,7 @@ namespace ClaudeStudio.ControlPlane {
             public long Generation;
             public int OwnerPid;
             public long TotalConnections;
+            public long BlockedTelemetryConnections;
             public string LastTarget = "";
             public string HaltReason = "cold-blocked";
             public long LastHaltTimestamp;
@@ -76,20 +78,150 @@ namespace ClaudeStudio.ControlPlane {
         readonly Thread watchThread;
         volatile bool disposed;
 
+        static readonly string[] KnownTelemetryDomainSuffixes = {
+            "sentry.io",
+            "segment.io",
+            "segment.com",
+            "statsig.com",
+            "statsigapi.net",
+            "featuregates.org",
+            "datadoghq.com",
+            "datadoghq.eu",
+            "honeycomb.io",
+            "amplitude.com",
+            "mixpanel.com",
+            "intercom.io",
+            "intercomcdn.com",
+            "launchdarkly.com",
+            "bugsnag.com",
+            "rollbar.com",
+            "posthog.com",
+            "fullstory.com",
+            "logrocket.io",
+            "logrocket.com",
+            "newrelic.com",
+            "nr-data.net",
+            "branch.io",
+            "appsflyer.com",
+            "sift.com",
+            "siftscience.com",
+            "google-analytics.com",
+            "googletagmanager.com",
+            "doubleclick.net"
+        };
+
         string upstreamHost = "127.0.0.1";
         int upstreamPort = 0;
         bool zeroEgressTestMode = false;
+        bool blockTelemetryDomains = true;
+        string[] strictAllowedDomains = null;
         bool upstreamHealthy = false;
         UpstreamHealthProbeConfig customProbeConfig;
         UpstreamProbeResult lastProbeResult = new UpstreamProbeResult { Ok = false, Mode = "uninitialized", Reason = "not-probed" };
 
         public event Action<SpaceId, string> SpaceHalted;
+        internal Action<SpaceId, string, bool> TargetHostObserver;
 
         public int PortA { get { return entries[SpaceId.A].Port; } }
         public int PortB { get { return entries[SpaceId.B].Port; } }
         public bool UpstreamHealthy { get { lock (cfgGate) return upstreamHealthy; } }
         public bool ZeroEgressTestMode { get { lock (cfgGate) return zeroEgressTestMode; } }
+        public bool BlockTelemetryDomains {
+            get { lock (cfgGate) return blockTelemetryDomains; }
+            set { lock (cfgGate) blockTelemetryDomains = value; }
+        }
         public UpstreamProbeResult LastProbeResult { get { lock (cfgGate) return lastProbeResult; } }
+
+        public void ConfigureStrictDomainAllowlist(string[] allowedSuffixes) {
+            lock (cfgGate) {
+                if (allowedSuffixes == null || allowedSuffixes.Length == 0) {
+                    strictAllowedDomains = null;
+                    return;
+                }
+                var list = new List<string>();
+                foreach (string raw in allowedSuffixes) {
+                    string norm = NormalizeHostToken(raw);
+                    if (!string.IsNullOrEmpty(norm)) list.Add(norm);
+                }
+                strictAllowedDomains = list.Count > 0 ? list.ToArray() : null;
+            }
+        }
+
+        internal static string NormalizeHostToken(string raw) {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            string s = raw.Trim().ToLowerInvariant();
+            if (s.StartsWith("[", StringComparison.Ordinal)) {
+                int close = s.IndexOf(']');
+                if (close <= 1) return null;
+                s = s.Substring(1, close - 1);
+            } else {
+                int colon = s.IndexOf(':');
+                if (colon >= 0) s = s.Substring(0, colon);
+            }
+            s = s.TrimEnd('.');
+            if (s.Length == 0 || s.Length > 253) return null;
+            foreach (char ch in s) {
+                if (!(char.IsLetterOrDigit(ch) || ch == '.' || ch == '-' || ch == ':')) return null;
+            }
+            return s;
+        }
+
+        internal static string ExtractTargetHost(string firstLine, string head) {
+            if (string.IsNullOrWhiteSpace(firstLine)) return null;
+            string[] parts = firstLine.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2) {
+                string method = parts[0];
+                string target = parts[1];
+                if (string.Equals(method, "CONNECT", StringComparison.OrdinalIgnoreCase)) {
+                    return NormalizeHostToken(target);
+                }
+                Uri uri;
+                if (Uri.TryCreate(target, UriKind.Absolute, out uri) && !string.IsNullOrEmpty(uri.Host)) {
+                    return NormalizeHostToken(uri.Host);
+                }
+            }
+            if (!string.IsNullOrEmpty(head)) {
+                foreach (string line in head.Split(new[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries)) {
+                    if (line.StartsWith("Host:", StringComparison.OrdinalIgnoreCase)) {
+                        return NormalizeHostToken(line.Substring(5));
+                    }
+                }
+            }
+            return null;
+        }
+
+        static bool HostMatchesSuffix(string host, string suffix) {
+            if (string.IsNullOrEmpty(host) || string.IsNullOrEmpty(suffix)) return false;
+            return string.Equals(host, suffix, StringComparison.OrdinalIgnoreCase) ||
+                host.EndsWith("." + suffix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsKnownTelemetryDomain(string host) {
+            string norm = NormalizeHostToken(host);
+            if (string.IsNullOrEmpty(norm)) return false;
+            foreach (string suffix in KnownTelemetryDomainSuffixes) {
+                if (HostMatchesSuffix(norm, suffix)) return true;
+            }
+            return false;
+        }
+
+        bool ShouldBlockTargetHost(string targetHost) {
+            bool blockTel;
+            string[] allowlist;
+            lock (cfgGate) {
+                blockTel = blockTelemetryDomains;
+                allowlist = strictAllowedDomains;
+            }
+            if (blockTel && !string.IsNullOrEmpty(targetHost) && IsKnownTelemetryDomain(targetHost)) return true;
+            if (allowlist != null) {
+                if (string.IsNullOrEmpty(targetHost)) return true;
+                foreach (string allowed in allowlist) {
+                    if (HostMatchesSuffix(targetHost, allowed)) return false;
+                }
+                return true;
+            }
+            return false;
+        }
 
         public EmbeddedDualProxyRelay(int portA, int portB) {
             entries[SpaceId.A] = StartEntry(SpaceId.A, portA);
@@ -218,6 +350,7 @@ namespace ClaudeStudio.ControlPlane {
                     Admitting = e.Admitting,
                     ActiveTunnels = e.Active.Count,
                     TotalConnections = e.TotalConnections,
+                    BlockedTelemetryConnections = e.BlockedTelemetryConnections,
                     Generation = e.Generation,
                     LastTarget = e.LastTarget,
                     HaltReason = e.HaltReason,
@@ -357,6 +490,10 @@ namespace ClaudeStudio.ControlPlane {
                     if (string.IsNullOrEmpty(head)) { client.Dispose(); return; }
                     string firstLine = head.Split(new[] { "\r\n" }, StringSplitOptions.None)[0];
                     string[] parts = firstLine.Split(' ');
+                    string targetHost = ExtractTargetHost(firstLine, head);
+                    bool policyBlocked = ShouldBlockTargetHost(targetHost);
+                    var observer = TargetHostObserver;
+                    if (observer != null) { try { observer(e.Space, targetHost ?? "(unknown)", policyBlocked); } catch { } }
 
                     lock (e.Gate) {
                         if (!e.Admitting || e.Generation != gen) {
@@ -365,8 +502,19 @@ namespace ClaudeStudio.ControlPlane {
                             return;
                         }
                         e.TotalConnections++;
-                        // A request target can contain credentials, paths and query strings.
-                        e.LastTarget = string.Equals(parts[0], "CONNECT", StringComparison.OrdinalIgnoreCase) ? "CONNECT" : "HTTP";
+                        if (policyBlocked) {
+                            e.BlockedTelemetryConnections++;
+                            e.LastTarget = "BLOCKED_TELEMETRY";
+                        } else {
+                            // A request target can contain credentials, paths and query strings.
+                            e.LastTarget = string.Equals(parts[0], "CONNECT", StringComparison.OrdinalIgnoreCase) ? "CONNECT" : "HTTP";
+                        }
+                    }
+
+                    if (policyBlocked) {
+                        SendQuickReply(client, "HTTP/1.1 403 Telemetry Domain Blocked\r\nX-Claude-Studio-Policy: telemetry-domain-blocked\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        client.Dispose();
+                        return;
                     }
 
                     string uHost; int uPort; bool zeroEgress;

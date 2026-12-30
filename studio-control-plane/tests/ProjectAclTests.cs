@@ -328,7 +328,29 @@ class ProjectAclTests {
                 detectedDrives, winDir, new[] { onlyA }, new string[0], new[] { secret }, new string[0], new[] { secret }));
             Fails(() => PsecDefaultDenyPolicy.BuildDriveRootDefaultDenyPlan(
                 detectedDrives, winDir, new[] { onlyA }, new string[0], new[] { winDir }, new string[0], null));
-            Console.WriteLine("PASS default-deny-policy drives=" + string.Join(",", detectedDrives));
+
+            // Electron-compatible ancestor-split default-deny: non-target drives stay whole-drive denied;
+            // target drives enumerate only strict ancestors and deny non-ancestor sibling directories.
+            string splitParent = Path.Combine(lab, "split-sim");
+            string splitAllowed = Path.Combine(splitParent, "allowed");
+            string splitSibling = Path.Combine(splitParent, "sibling-secret");
+            Directory.CreateDirectory(splitAllowed);
+            Directory.CreateDirectory(splitSibling);
+            var ePlan = PsecDefaultDenyPolicy.BuildElectronCompatibleDefaultDenyPlan(
+                new[] { @"C:\", Path.GetPathRoot(lab).ToUpperInvariant(), @"Z:\" },
+                winDir,
+                new[] { splitAllowed },
+                new[] { onlyB },
+                new string[0],
+                new string[0],
+                new string[0]);
+            Check(ePlan.DenyDirs.Contains(@"Z:\", StringComparer.OrdinalIgnoreCase), "ePlan must whole-drive deny non-target drive Z:\\");
+            Check(ePlan.DenyDirs.Contains(splitSibling, StringComparer.OrdinalIgnoreCase), "ePlan must deny non-ancestor sibling dir");
+            Check(!ePlan.DenyDirs.Contains(splitAllowed, StringComparer.OrdinalIgnoreCase), "ePlan must not deny allowed target dir");
+            Check(ePlan.EnumerateDirs.Contains(Path.GetPathRoot(winDir).ToUpperInvariant(), StringComparer.OrdinalIgnoreCase), "ePlan must enumerate system drive root for Node lstat");
+            Check(ePlan.EnumerateDirs.Contains(splitParent, StringComparer.OrdinalIgnoreCase), "ePlan must enumerate strict parent of allowed target");
+            Check(!ePlan.EnumerateDirs.Contains(splitAllowed, StringComparer.OrdinalIgnoreCase), "ePlan must not enumerate allowed target itself");
+            Console.WriteLine("PASS default-deny-policy drives=" + string.Join(",", detectedDrives) + " ePlanDeny=" + ePlan.DenyDirs.Length + " ePlanEnum=" + ePlan.EnumerateDirs.Length);
         } finally {
             // Safe cleanup: remove reparse points & hardlinks FIRST without following into targets!
             if (customRpSet) ClearCustomReparsePoint(customRp);
