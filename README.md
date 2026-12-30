@@ -1,18 +1,24 @@
 # Claude Browser · Windows
 
-[官网](https://claude-studio.xincreates.com/) · [GitHub Pages 镜像](https://forcemind.github.io/Claude-Studio/) · [下载 Windows x64 安装版 v0.12.1](https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.1/ClaudeBrowser-Setup.exe) · [下载 Windows x64 便携版 v0.12.1](https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.1/ClaudeBrowser.exe)
+[官网](https://claude-studio.xincreates.com/) · [GitHub Pages 镜像](https://forcemind.github.io/Claude-Studio/) · [下载 Windows x64 安装版 v0.12.2](https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.2/ClaudeBrowser-Setup.exe) · [下载 Windows x64 便携版 v0.12.2](https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.2/ClaudeBrowser.exe)
 
-**Windows x64 0.12.1 实验内核版** 已发布。安装版与便携版使用同一份预编译实验内核 Electron 45.4.1，均支持应用内自动检查更新。两版使用项目自签证书，Windows 可能显示未知发布者，无需安装根证书。
+**Windows x64 0.12.2 实验内核版** 已发布。安装版与便携版使用同一份预编译实验内核 Electron 45.4.1，均支持应用内自动检查更新。两版使用项目自签证书，Windows 可能显示未知发布者，无需安装根证书。
 
-[GitHub 版本说明](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.12.1) · [下载 SHA-256 清单](https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.1/SHA256SUMS.txt) · [两小时压力测试](#两小时压力测试)
+[GitHub 版本说明](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.12.2) · [下载 SHA-256 清单](https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.2/SHA256SUMS.txt) · [两小时压力测试](#两小时压力测试)
 
-**从 0.12.0 项目签名版升级**　在「更新」菜单选择「检查更新」，按提示确认下载和安装。
+**从 0.12.0 / 0.12.1 项目签名版升级**　在「更新」菜单选择「检查更新」，按提示确认下载和安装。
 
 **从 0.11.0 或更早版本升级**　请先完全退出应用，手动升级一次。安装版沿用原安装目录。便携版请在原位置替换 EXE，保留同级的 `.browser-local` 目录。
 
-## Windows 0.12.1 实验内核版
+## Windows 0.12.2 实验内核版
 
-### 0.12.1 新功能
+### 0.12.2 稳定性与体验更新
+
+- **便携版 8.3 短路径升级修复**　修复部分 Windows 临时目录启用 8.3 短文件名时，便携版自动更新被误判拒绝的问题，同时保持原有的签名、路径、重解析点与进程身份校验。
+- **更新退出与独立实例对齐**　安装更新前优雅停止全部独立账号进程并刷盘草稿与 Cookie；补齐独立实例的代理断线状态反馈、右键菜单、协议拦截、页面错误提示、新标签接管及出口检测竞态修复。
+- **后台空闲休眠与状态自愈**　后台隐藏超过 30 分钟且无活跃请求的独立实例自动刷盘休眠并在切回时无缝恢复；非活动标签暂停草稿轮询；`window-state.json` 写入前保留 `.bak` 备份并在主文件损坏时自动恢复。
+
+### 0.12.1 新增功能
 
 前两项默认关闭。打开「账户与代理设置」，选择要配置的账号，勾选后保存。
 

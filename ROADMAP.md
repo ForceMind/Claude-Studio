@@ -1,5 +1,14 @@
 # Windows 同桌面双空间路线图
 
+## Windows 0.12.2 项目签名版发布
+
+- [v0.12.2](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.12.2) 绑定 `6b0a832`（预编译实验内核 Electron 45.4.1）。使用 `tools/windows-release/run.mjs --publish v0.12.2` 完成项目自签双包核验、GitHub Release 附件上传、公开下载 SHA-256 回检与 `windows-updates` 原子提交。
+  - 安装版 `ClaudeBrowser-Setup.exe`：154,467,704 字节，SHA-256 `038bfc1bd2e2aa89556b116fe4caf6171f51f9264a06962ea93791b576a0cb0a`。
+  - 便携版 `ClaudeBrowser.exe`：140,896,568 字节，SHA-256 `a88e2860fdcfe9d6aa901aa0bdbedb7561fbd9671d965c5a0d1544de0003b94a`。
+- [更新分支 71b88ca](https://github.com/ForceMind/Claude-Studio/commit/71b88ca2b7115f0987e697b3020c09f197f5ddb5) 同时更新安装版与便携版 Ed25519 清单并完成线上回读验签，序号由 4 升至 5，有效至北京时间 2035 年 12 月 31 日结束。0.12.0 / 0.12.1 可通过应用内更新菜单发现并升级至 0.12.2。
+- 仓库 `README.md`、`docs/index.html`（官网与 GitHub Pages 镜像）及 `tools/windows-upgrade/versions.json`（0.12.1 → 0.12.2，序号 5）已同步。
+- 本机安装版（`D:\App\Claude Studio\Installed\ClaudeBrowser`）已获授权原位静默升级：0.12.1.0 → 0.12.2.0，NSIS 返回 0，主程序 `ClaudeBrowser.exe` 与 `resources\app.asar` SHA-256 与 0.12.2 签名候选完全一致。未启动真实会话，未触碰用户账号资料。
+
 ## Windows 0.12.2 P0/P1 稳定性与独立实例体验补齐
 
 - 以 `f5172f5`（0.12.2 候选）为基线，完成全量源码审计确认的 P0 与 P1 缺陷修复，未触碰本机安装、正式发布或真实账号资料。
