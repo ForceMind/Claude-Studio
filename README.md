@@ -1,16 +1,24 @@
 # Claude Browser · Windows
 
-[官网](https://claude-studio.xincreates.com/) · [GitHub Pages 镜像](https://forcemind.github.io/Claude-Studio/) · [下载 Windows x64 安装版 v0.13.0](https://github.com/ForceMind/Claude-Studio/releases/download/v0.13.0/ClaudeBrowser-Setup.exe) · [下载 Windows x64 便携版 v0.13.0](https://github.com/ForceMind/Claude-Studio/releases/download/v0.13.0/ClaudeBrowser.exe)
+[官网](https://claude-studio.xincreates.com/) · [GitHub Pages 镜像](https://forcemind.github.io/Claude-Studio/) · [下载 Windows x64 安装版 v0.13.1](https://github.com/ForceMind/Claude-Studio/releases/download/v0.13.1/ClaudeBrowser-Setup.exe) · [下载 Windows x64 便携版 v0.13.1](https://github.com/ForceMind/Claude-Studio/releases/download/v0.13.1/ClaudeBrowser.exe)
 
-**Windows x64 0.13.0 实验内核版** 已发布。安装版与便携版使用同一份预编译实验内核 Electron 45.4.1，均支持应用内自动检查更新。两版使用项目自签证书，Windows 可能显示未知发布者，无需安装根证书。
+**Windows x64 0.13.1 实验内核版** 已发布。安装版与便携版使用同一份预编译实验内核 Electron 45.4.1，均支持应用内自动检查更新。两版使用项目自签证书，Windows 可能显示未知发布者，无需安装根证书。
 
-[GitHub 版本说明](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.13.0) · [下载 SHA-256 清单](https://github.com/ForceMind/Claude-Studio/releases/download/v0.13.0/SHA256SUMS.txt) · [两小时压力测试](#两小时压力测试)
+[GitHub 版本说明](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.13.1) · [下载 SHA-256 清单](https://github.com/ForceMind/Claude-Studio/releases/download/v0.13.1/SHA256SUMS.txt) · [两小时压力测试](#两小时压力测试)
 
-**从 0.12.0、0.12.1 或 0.12.2 项目签名版升级**　在「更新」菜单选择「检查更新」，按提示确认下载和安装。
+**从 0.12.x 或 0.13.0 项目签名版升级**　在「更新」菜单选择「检查更新」，按提示确认下载和安装。
 
 **从 0.11.0 或更早版本升级**　请先完全退出应用，手动升级一次。安装版沿用原安装目录。便携版请在原位置替换 EXE，保留同级的 `.browser-local` 目录。
 
-## Windows 0.13.0 实验内核版
+## Windows 0.13.1 实验内核版
+
+### 0.13.1 草稿恢复与弱网更新
+
+- **快速关页**　按账号开启草稿恢复后，关闭标签时会尝试保存最后一次编辑和阅读位置。立即撤销关闭时，会等本次保存结束再恢复页面。
+- **隐藏启动**　窗口隐藏时也能恢复已有草稿和阅读位置。编辑器或消息列表加载较慢时，最多等待约 15 秒。网页已有草稿时优先保留网页内容。
+- **更新下载**　从本版开始，安装版和便携版都支持在同一次下载中断点续传。网络中断或连续 90 秒没有进度时最多重试 3 次。服务器不支持续传时会从头下载。退出应用后不会保留未验完的安装包。
+- **发布校验**　发布工具逐个上传文件，对大附件按 8 MiB 分段回读，并校验完整文件哈希。
+- **验收记录**　[实验内核双包检查](https://github.com/ForceMind/Claude-Studio/actions/runs/52943341126)通过。[升级演练](ROADMAP.md#windows-0131-项目签名候选与升级演练)使用两个合成账号，核对了重启后的登录、设置和四个标签，以及隐藏冷启动后各自的草稿与阅读位置。
 
 ### 0.13.0 资料恢复与网页兼容性
 
