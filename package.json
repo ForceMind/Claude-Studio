@@ -1,7 +1,7 @@
 {
   "name": "claude-studio-browser",
   "productName": "Claude Browser",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "description": "Windows browser shell for Claude account spaces",
   "private": true,
   "type": "module",
@@ -14,7 +14,7 @@
     "build": "node browser/build.mjs --package",
     "build:installer": "node browser/build.mjs --package --installer",
     "typecheck": "tsc --noEmit",
-    "test": "node --disable-warning=ExperimentalWarning --test browser/tests/*.test.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test browser/tests/*.test.mjs tools/windows-release/release.test.mjs",
     "verify:package": "node browser/verify-package.mjs",
     "setup": "install-electron"
   },

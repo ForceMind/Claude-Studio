@@ -75,6 +75,7 @@ let lastBounds: Rect | null = null;
 let closing = false;
 let exitAbort: AbortController | undefined;
 const tabs = new Map<string, TabEntry>();
+const closingTabs = new Map<string, Promise<void>>();
 const popups = new Map<BrowserWindow, { ready: boolean }>();
 let activeTabId: string | null = null;
 const emptyPage = path.join(__dirname, 'profile-empty.html');
@@ -404,7 +405,7 @@ function adoptLinkedTab(newTabId: string, sourceTabId: string, guest: WebContent
     : undefined;
   attachTabListeners(entry, requestLink);
   guest.once('destroyed', () => {
-    if (closing || !tabs.has(newTabId)) return;
+    if (closing || tabs.get(newTabId) !== entry) return;
     closeTab(newTabId);
     sendToHost({ type: 'tab-closed', spaceKey: config.accountId, tabId: newTabId });
   });
@@ -444,7 +445,12 @@ async function createTab(tabId: string, url: string, activate = true): Promise<T
     ? (link: string) => sendToHost({ type: 'claude-link', spaceKey: config.accountId, tabId, url: link })
     : undefined;
 
+  // Undo may reuse this ID before the detached document has saved its final edit.
+  const pendingClose = closingTabs.get(tabId);
+  if (pendingClose) await pendingClose;
+  if (closing || tabs.get(tabId) !== entry) throw new Error('标签已关闭。');
   const prepared = await network.prepare(view.webContents, space, emptyPage, requestLink);
+  if (closing || tabs.get(tabId) !== entry) throw new Error('标签已关闭。');
   if (!prepared) {
     tabs.delete(tabId);
     if (!win.isDestroyed()) win.contentView.removeChildView(view);
@@ -468,10 +474,19 @@ async function createTab(tabId: string, url: string, activate = true): Promise<T
 function closeTab(tabId: string): void {
   const entry = tabs.get(tabId);
   if (!entry) return;
-  entry.recovery?.dispose();
   tabs.delete(tabId);
   if (win && !win.isDestroyed()) win.contentView.removeChildView(entry.view);
-  if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close({ waitForBeforeUnload: false });
+  const contents = entry.view.webContents;
+  const destroy = () => {
+    entry.recovery?.dispose();
+    if (!contents.isDestroyed()) contents.close({ waitForBeforeUnload: false });
+  };
+  if (!closing && entry.recovery && !contents.isDestroyed()) {
+    const saving = entry.recovery.finish().then(destroy, destroy).finally(() => {
+      if (closingTabs.get(tabId) === saving) closingTabs.delete(tabId);
+    });
+    closingTabs.set(tabId, saving);
+  } else destroy();
   if (activeTabId === tabId) {
     activeTabId = tabs.keys().next().value ?? null;
   }
@@ -493,7 +508,7 @@ function trackWebActivity(session: Electron.Session) {
 
 async function prepareHibernate(): Promise<boolean> {
   const busy = () => closing || !win || win.isDestroyed() || win.isVisible() || !!exitAbort ||
-    popups.size > 0 || pendingWebRequests.size > 0 || [...tabs.values()].some(({ view }) => {
+    closingTabs.size > 0 || popups.size > 0 || pendingWebRequests.size > 0 || [...tabs.values()].some(({ view }) => {
       const wc = view.webContents;
       return wc.isDestroyed() || wc.isLoading() || wc.isCurrentlyAudible();
     });
@@ -509,7 +524,7 @@ async function shutdown(): Promise<void> {
   closing = true;
   exitAbort?.abort();
   exitAbort = undefined;
-  await Promise.all([...tabs.values()].map(entry => entry.recovery?.flush()));
+  await Promise.all([...closingTabs.values(), ...[...tabs.values()].map(entry => entry.recovery?.flush())]);
   try {
     await network?.flushStorage();
   } catch { /* best-effort flush */ }

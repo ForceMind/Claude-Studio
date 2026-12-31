@@ -2,6 +2,7 @@
 // Runs real isolated Electron browser instances against loopback-only HTTPS virtual origins
 // routed through authenticated SOCKS5 (ATYP=0x03) and authenticated HTTP proxies.
 // No host-level DNS or interface capture. All test accounts are synthetic.
+import { checkDraftRecovery, draftPath, draftHtml } from './fixtures/draft-recovery.mjs';
 import { historical, runReference, workerEntry } from './fixtures/media-reference.mjs';
 import { checkBusyAccount, checkMailRouting } from './fixtures/offline-scenarios.mjs';
 import { contentProbe } from './fixtures/native-content.mjs';
@@ -152,6 +153,10 @@ self.onmessage = async (event) => {
 const httpsServer = https.createServer({ key: keyBuf, cert: certBuf }, (req, res) => {
   const host = (req.headers.host || '').split(':')[0];
   const urlObj = new URL(req.url, 'https://' + (req.headers.host || 'fp-main.test'));
+  if (host === 'fp-main.test' && urlObj.pathname === draftPath) {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(draftHtml);
+    return;
+  }
   seenRequests.push({
     host,
     path: urlObj.pathname,
@@ -632,6 +637,7 @@ function fullProbeScript(accountTag, writeStorage) {
 const ipv4CandidateRegex = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
 
 try {
+  if (!historical) await checkDraftRecovery({ root, tempDir, executable, certPem, mainUrl, proxyPort: mailPort });
   manager.setContentBounds({ x: 40, y: 100, width: 960, height: 640 });
   await manager.activate('A', { focus: false });
   const a1 = await manager.evalInPage('A', fullProbeScript('TOKEN_A', true));

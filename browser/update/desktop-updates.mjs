@@ -2,12 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { copyFile, lstat, mkdir, mkdtemp, open, readdir, rename, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { checkReleaseManifest, isNewerVersion } from './release-manifest.mjs';
 
 export class ReleaseDataError extends Error {}
 
-async function* boundedResponse(response, limit, signal) {
-  if (response.status !== 200 || !response.body || response.redirected) {
+async function* boundedResponse(response, limit, signal, status = 200) {
+  if (response.status !== status || !response.body || response.redirected) {
     void response.body?.cancel().catch(() => {});
     throw new Error('更新源响应不可用。');
   }
@@ -30,6 +31,83 @@ async function* boundedResponse(response, limit, signal) {
     void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
+}
+
+function checkPackageResponse(response, offset, total) {
+  const { status, headers } = response;
+  if ([408, 429, 500, 502, 503, 504].includes(status)) throw new Error('更新服务暂时不可用。');
+  const resumed = status === 206 && offset > 0;
+  const expected = total - (resumed ? offset : 0);
+  const range = resumed ? 'bytes ' + offset + '-' + (total - 1) + '/' + total : null;
+  if ((!resumed && status !== 200) || !response.body || response.redirected ||
+      headers.get('content-range') !== range ||
+      (headers.has('content-length') && headers.get('content-length') !== String(expected)) ||
+      (headers.get('content-encoding') || 'identity').toLowerCase() !== 'identity') {
+    throw new ReleaseDataError('更新包响应或续传范围与签名清单不符。');
+  }
+  return resumed;
+}
+
+// Retain a prefix only in this open, private staging file and only for this signed offer.
+async function transferPackage(staged, candidate, control, request, revalidate, progress, idleMs, delays) {
+  let size = 0;
+  let hash = createHash('sha256');
+  progress(0, candidate.size, false);
+  for (let attempt = 0; ; attempt++) {
+    control.throwIfAborted();
+    if (attempt) await revalidate();
+    const idle = new AbortController();
+    const signal = AbortSignal.any([control, idle.signal]);
+    const watchdog = setTimeout(() => idle.abort(new Error('更新包下载长时间没有进度。')), idleMs);
+    let networking = true;
+    try {
+      const response = await request(signal, size);
+      let resumed;
+      try {
+        signal.throwIfAborted();
+        resumed = checkPackageResponse(response, size, candidate.size);
+      } catch (error) {
+        void response.body?.cancel().catch(() => {});
+        throw error;
+      }
+      if (!resumed && size) {
+        // A server may ignore Range. Never append the whole file to the saved prefix.
+        networking = false;
+        await staged.truncate(0);
+        hash = createHash('sha256');
+        size = 0;
+        progress(0, candidate.size, false);
+        networking = true;
+      }
+      for await (const bytes of boundedResponse(response, candidate.size - size, signal, resumed ? 206 : 200)) {
+        if (!bytes.byteLength) continue;
+        networking = false;
+        let written = 0;
+        while (written < bytes.byteLength) {
+          const { bytesWritten } = await staged.write(bytes, written, bytes.byteLength - written, size + written);
+          if (!bytesWritten) throw new Error('更新暂存文件写入失败。');
+          written += bytesWritten;
+        }
+        size += written;
+        hash.update(bytes);
+        progress(size, candidate.size, false);
+        watchdog.refresh();
+        networking = true;
+      }
+      if (size === candidate.size) break;
+      if (attempt >= delays.length) throw new ReleaseDataError('更新包下载不完整。');
+    } catch (error) {
+      control.throwIfAborted();
+      if (!networking || error instanceof ReleaseDataError || error?.retryable === false ||
+          size >= candidate.size || attempt >= delays.length) throw error;
+    } finally {
+      clearTimeout(watchdog);
+    }
+    await delay(delays[attempt], undefined, { signal: control });
+  }
+  progress(size, candidate.size, true);
+  if (hash.digest('hex') !== candidate.sha256) throw new ReleaseDataError('更新包的大小或哈希与签名清单不符。');
+  await staged.sync();
 }
 
 async function fileDigest(file, limit) {
@@ -108,8 +186,13 @@ export class DesktopUpdates {
   #lifetime = new AbortController();
   #download;
   #now;
+  #downloadIdleMs;
+  #retryDelays;
 
-  constructor({ target, request, root, verifyPlatform, onReady = () => {}, now = Date.now }) {
+  constructor({ target, request, root, verifyPlatform, onReady = () => {}, now = Date.now,
+    downloadIdleMs = 90_000, retryDelays = [1000, 3000, 8000] }) {
+    this.#downloadIdleMs = downloadIdleMs;
+    this.#retryDelays = retryDelays;
     this.#target = target;
     this.#request = request;
     this.#verifyPlatform = verifyPlatform;
@@ -168,35 +251,25 @@ export class DesktopUpdates {
       return this.ready;
     }
     const candidate = await this.#serialize(() => this.#validateCandidate(token));
-    const control = AbortSignal.any([this.#lifetime.signal, AbortSignal.timeout(10 * 60_000)]);
+    const control = this.#lifetime.signal;
     await mkdir(this.#stagingDirectory, { recursive: true, mode: 0o700 });
     const directory = await mkdtemp(path.join(this.#stagingDirectory, 'package-'));
     const file = path.join(directory, 'ClaudeBrowser-' + candidate.version + this.#target.extension);
     let retained = false;
     try {
-      progress(0, candidate.size, false);
-      const response = await this.#request(candidate.url, control, {
-        githubRelease: this.#target.isGitHubReleaseAsset?.(candidate) === true
-      });
       const staged = await open(file, 'wx', 0o600);
-      const hash = createHash('sha256');
-      let size = 0;
       try {
-        for await (const bytes of boundedResponse(response, candidate.size, control)) {
-          size += bytes.byteLength;
-          hash.update(bytes);
-          await staged.writeFile(bytes);
-          progress(size, candidate.size, false);
-        }
-        if (size === candidate.size) progress(size, candidate.size, true);
-        if (size !== candidate.size || hash.digest('hex') !== candidate.sha256) {
-          throw new ReleaseDataError('更新包的大小或哈希与签名清单不符。');
-        }
-        await staged.sync();
+        await transferPackage(staged, candidate, control,
+          (signal, offset) => this.#request(candidate.url, signal, {
+            githubRelease: this.#target.isGitHubReleaseAsset?.(candidate) === true, offset
+          }),
+          () => this.#serialize(() => this.#validateCandidate(token)),
+          progress, this.#downloadIdleMs, this.#retryDelays);
       } finally {
         await staged.close();
       }
-      await this.#verifyPlatform(file, candidate, control);
+      control.throwIfAborted();
+      await this.#verifyPlatform(file, candidate, AbortSignal.any([control, AbortSignal.timeout(10 * 60_000)]));
       return await this.#serialize(async () => {
         control.throwIfAborted();
         await this.#validateCandidate(token);

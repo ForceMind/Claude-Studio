@@ -1,10 +1,11 @@
 import { Readable } from 'node:stream';
 import { startRelay } from '../relay.mjs';
 
-function openGitHubRelease(url, signal, openRequest) {
+function openGitHubRelease(url, signal, openRequest, range) {
   return new Promise((resolve, reject) => {
     const request = openRequest({ url, method: 'GET', credentials: 'omit', cache: 'no-store',
       redirect: 'manual', referrerPolicy: 'no-referrer' });
+    if (range) request.setHeader('Range', range);
     const stopListening = () => signal.removeEventListener('abort', abort);
     const abort = () => {
       reject(signal.reason);
@@ -24,19 +25,26 @@ function openGitHubRelease(url, signal, openRequest) {
           /^\/github-production-release-asset\/\d+\/[\da-f-]+$/i.test(target.pathname)) {
         resolve({ url: target.href });
       } else {
-        reject(new Error('GitHub 安装包重定向不符合发布策略。'));
+        reject(Object.assign(new Error('GitHub 安装包重定向不符合发布策略。'), { retryable: false }));
       }
       request.abort();
     });
     request.once('response', response => {
-      if (response.statusCode !== 200) {
+      if (response.statusCode !== 200 && !(range && response.statusCode === 206)) {
         stopListening();
-        reject(new Error('GitHub 安装包响应不可用。'));
+        reject(Object.assign(new Error('GitHub 安装包响应不可用。'), {
+          retryable: [408, 429, 500, 502, 503, 504].includes(response.statusCode)
+        }));
         request.abort();
         return;
       }
       response.once('close', stopListening);
-      resolve({ response: new Response(Readable.toWeb(response)) });
+      const headers = new Headers();
+      for (const key of ['content-range', 'content-length', 'content-encoding']) {
+        const value = response.headers?.[key];
+        if (value != null) headers.set(key, String(value));
+      }
+      resolve({ response: new Response(Readable.toWeb(response), { status: response.statusCode, headers }) });
     });
     signal.addEventListener('abort', abort, { once: true });
     request.end();
@@ -105,7 +113,9 @@ export function createUpdateTransport({ session, readPort, openRequest, onOnline
   }
 
   return {
-    async request(url, signal, { githubRelease = false } = {}) {
+    async request(url, signal, { githubRelease = false, offset = 0 } = {}) {
+      if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('无效的更新下载位置。');
+      const range = offset ? 'bytes=' + offset + '-' : undefined;
       if (closed || new URL(url).protocol !== 'https:') throw new Error('更新连接未启用。');
       signal.throwIfAborted();
       const port = readPort();
@@ -118,7 +128,7 @@ export function createUpdateTransport({ session, readPort, openRequest, onOnline
       await ensureProxy(url, slot, control);
       control.throwIfAborted();
       if (githubRelease) {
-        const result = await openGitHubRelease(url, control, openRequest);
+        const result = await openGitHubRelease(url, control, openRequest, range);
         control.throwIfAborted();
         if (result.response) return result.response;
         url = result.url;
@@ -126,6 +136,7 @@ export function createUpdateTransport({ session, readPort, openRequest, onOnline
         control.throwIfAborted();
       }
       return session.fetch(url, { method: 'GET', credentials: 'omit', cache: 'no-store',
+        ...(range && { headers: { Range: range } }),
         redirect: 'error', referrerPolicy: 'no-referrer', signal: control });
     },
     invalidate,

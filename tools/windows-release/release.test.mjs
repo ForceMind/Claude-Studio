@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { existsSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -28,7 +29,7 @@ async function fixture(t, sequences) {
     directory, version: '0.12.0', policies, remote, getKey, verify: async (_, item) => sha256(item.kind),
     scratch: await mkdtemp(path.join(directory, 'publish-')), ...override
   });
-  return { run, state, remote, directory };
+  return { run, state, remote, directory, execute, scratch };
 }
 
 test('both signed feeds increment independently and replay is read-only', async t => {
@@ -66,6 +67,80 @@ test('wrong signing key, unsigned or changed second EXE cannot publish the first
   await writeFile(path.join(directory, 'portable', 'ClaudeBrowser.exe'), 'wrong');
   await assert.rejects(run(), /changed/);
   assert.equal(state.uploads, 0);
+});
+
+test('slow uploads retry only missing assets and accept a lost acknowledgement exactly once', async t => {
+  const { run, execute, scratch, state } = await fixture(t);
+  const attempts = [];
+  const remote = github(scratch, (cmd, args, input, options) => {
+    if (cmd !== 'gh' || args[1] !== 'upload') return execute(cmd, args, input);
+    assert.equal(args.length, 6);
+    assert.equal(options.timeout, 2 * 60 * 60_000);
+    assert.equal(options.http1, true);
+    assert(!args.includes('--clobber'));
+    attempts.push(path.basename(args[5]));
+    if (attempts.length === 2) execute(cmd, args);
+    if (attempts.length <= 2) throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+    return execute(cmd, args);
+  });
+  await run({ remote });
+  assert.deepEqual(attempts, [editions[0].name, editions[0].name, editions[1].name, 'SHA256SUMS.txt']);
+  assert.equal(state.uploads, 3);
+  assert.equal(state.commits, 1);
+});
+
+test('upload retries stop at a changed draft, a bad digest, a permanent error or the retry limit', async t => {
+  for (const mode of ['replaced', 'bad bytes', 'denied', 'timeout']) {
+    const { run, execute, scratch, state } = await fixture(t);
+    let attempts = 0;
+    const remote = github(scratch, (cmd, args, input) => {
+      if (cmd !== 'gh' || args[1] !== 'upload') return execute(cmd, args, input);
+      attempts++;
+      if (mode === 'replaced') state.release.databaseId++;
+      if (mode === 'bad bytes') {
+        execute(cmd, args);
+        state.release.assets[0].digest = 'sha256:' + '0'.repeat(64);
+      }
+      throw new Error(mode === 'denied' ? 'HTTP 403' : 'connection reset');
+    });
+    await assert.rejects(run({ remote }), /Release changed|hash mismatch|HTTP 403|connection reset/);
+    assert.equal(attempts, mode === 'timeout' ? 3 : 1);
+    assert(state.release.isDraft);
+    assert.equal(state.commits, 0);
+  }
+});
+
+test('slow public readback retries only the lost segment and rejects bad ranges or lengths', async t => {
+  const { scratch } = await fixture(t);
+  const block = 8 * 1024 * 1024;
+  const bytes = Buffer.alloc(block + 123, 42);
+  bytes.fill(8, block);
+  for (const mode of ['retry', 'wrong range', 'truncated', 'ignored']) {
+    const requests = [];
+    const remote = github(scratch, (cmd, args) => {
+      assert.equal(cmd, 'curl.exe');
+      const range = args[args.indexOf('--range') + 1];
+      const [start, end] = range.split('-').map(Number);
+      requests.push(range);
+      const file = args[args.indexOf('-o') + 1];
+      if (start && mode === 'retry' && requests.length === 2) {
+        writeFileSync(file, bytes.subarray(start, start + 8));
+        throw Object.assign(new Error('network interrupted'), { status: 18 });
+      }
+      writeFileSync(file, bytes.subarray(start, mode === 'truncated' ? end : end + 1));
+      if (mode === 'ignored') return '200';
+      return '206 bytes ' + (mode === 'wrong range' ? start + 1 : start) + '-' + end + '/' + bytes.length;
+    });
+    const result = remote.downloadHash('https://assets.example.test/artifact', bytes.length);
+    if (mode === 'retry') {
+      assert.equal(await result, sha256(bytes));
+      assert.deepEqual(requests, ['0-8388607', '8388608-8388730', '8388608-8388730']);
+    } else {
+      await assert.rejects(result, /range|truncated/);
+      assert.equal(requests.length, 1);
+    }
+    assert(!existsSync(path.join(scratch, 'download.tmp')));
+  }
 });
 
 test('uploaded digest mismatch keeps draft private', async t => {

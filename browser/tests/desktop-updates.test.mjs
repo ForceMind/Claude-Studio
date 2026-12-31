@@ -146,9 +146,164 @@ test('显式下载两次校验，可重新验证并保存，保存不会覆盖�
   assert.deepEqual(await readFile(exported), fileBytes);
 });
 
+function interrupted(count, stalled = false) {
+  return new Response(new ReadableStream({
+    start(controller) { controller.enqueue(fileBytes.subarray(0, count)); },
+    pull(controller) { if (!stalled) controller.error(new Error('connection reset')); }
+  }), { headers: { 'content-length': String(fileBytes.length) } });
+}
+
+function remainder(offset, start = offset, bytes = fileBytes) {
+  return new Response(bytes.subarray(offset), { status: 206, headers: {
+    'content-range': 'bytes ' + start + '-' + (fileBytes.length - 1) + '/' + fileBytes.length,
+    'content-length': String(fileBytes.length - offset)
+  } });
+}
+
+test('安装版和便携版在断流与空闲超时后按实际落盘字节续传，签名检查仍执行', async t => {
+  const demo = await sandbox(t);
+  for (const setup of [false, true]) {
+    const setupFeed = 'https://manifest.example.test/setup.json';
+    const setupBase = 'https://downloads.example.test/setup/';
+    const policy = setup ? desktopTarget({ ...raw, targets: { ...raw.targets,
+      'win32-x64-setup': { ...raw.targets['win32-x64'], feed: setupFeed, assets: [setupBase] }
+    } }, 'win32', 'x64', '0.5.0', 'setup') : target;
+    const envelope = manifest(setup ? { edition: 'setup', url: setupBase + 'ClaudeBrowser-Setup.exe' } : {});
+    const offsets = [];
+    let verified = 0;
+    const updater = demo.create({
+      target: policy, retryDelays: [5], downloadIdleMs: 250,
+      request: async (url, control, options) => {
+        if (url === policy.feed) return new Response(envelope);
+        offsets.push(options.offset);
+        return offsets.length === 1 ? interrupted(9, setup) : remainder(options.offset);
+      },
+      verifyPlatform: async file => { assert.deepEqual(await readFile(file), fileBytes); verified++; }
+    });
+    await updater.check(signal);
+    const progress = [];
+    await updater.download(updater.offer.token, size => progress.push(size));
+    assert.deepEqual(offsets, [0, 9]);
+    assert.deepEqual(progress, [0, 9, fileBytes.length, fileBytes.length]);
+    assert.equal(verified, 1);
+  }
+});
+
+test('慢速下载持续收到数据时重置空闲计时，不因总用时超过空闲上限重传', async t => {
+  let attempts = 0;
+  const demo = await sandbox(t, {
+    retryDelays: [1], downloadIdleMs: 400,
+    request: async url => {
+      if (url === feed) return new Response(manifest());
+      attempts++;
+      let offset = 0;
+      return new Response(new ReadableStream({
+        async pull(controller) {
+          await setTimeout(85);
+          controller.enqueue(fileBytes.subarray(offset, offset + 4));
+          offset += 4;
+          if (offset >= fileBytes.length) controller.close();
+        }
+      }));
+    },
+    verifyPlatform: async file => assert.deepEqual(await readFile(file), fileBytes)
+  });
+  await demo.updater.check(signal);
+  await demo.updater.download(demo.updater.offer.token);
+  assert.equal(attempts, 1);
+});
+
+test('服务端忽略 Range 时从零重下，不拼接旧前缀；中断次数有上限', async t => {
+  for (const success of [true, false]) {
+    let attempts = 0;
+    const demo = await sandbox(t, {
+      retryDelays: [1, 1], request: async url => {
+        if (url === feed) return new Response(manifest());
+        if (++attempts === 1) return interrupted(6);
+        return success ? new Response(fileBytes) : new Response(null, { status: 503 });
+      },
+      verifyPlatform: async file => assert.deepEqual(await readFile(file), fileBytes)
+    });
+    await demo.updater.check(signal);
+    const progress = [];
+    const download = demo.updater.download(demo.updater.offer.token, size => progress.push(size));
+    if (success) {
+      await download;
+      assert.deepEqual(progress.slice(0, 3), [0, 6, 0]);
+      assert.equal(attempts, 2);
+    } else {
+      await assert.rejects(download);
+      assert.equal(attempts, 3);
+      assert.equal(demo.updater.ready, undefined);
+    }
+  }
+});
+
+test('错位续传、错误总长或哈希不重试，退避期清单过期不再取包', async t => {
+  for (const mode of ['range', 'size', 'digest', 'expired']) {
+    let attempts = 0;
+    const demo = await sandbox(t, {
+      now: () => now + (mode === 'expired' && attempts ? 11000 : 0),
+      retryDelays: [1, 1], request: async url => {
+        if (url === feed) return new Response(manifest());
+        if (++attempts === 1) return interrupted(5);
+        const reply = remainder(5, mode === 'range' ? 4 : 5, mode === 'digest' ? Buffer.alloc(fileBytes.length) : fileBytes);
+        if (mode === 'size') reply.headers.set('content-range', 'bytes 5-27/900');
+        return reply;
+      },
+      verifyPlatform: async () => assert.fail('no verification of invalid bytes')
+    });
+    await demo.updater.check(signal);
+    await assert.rejects(demo.updater.download(demo.updater.offer.token), ReleaseDataError);
+    assert.equal(attempts, mode === 'expired' ? 1 : 2);
+    assert.equal(demo.updater.ready, undefined);
+    assert.deepEqual(await readdir(path.join(demo.root, 'update-staging', 'win32-x64-stable')), []);
+  }
+});
+
+test('更新代理的 GitHub 首跳和获准 CDN 都保留续传范围，直返 206 不改写成 200', async t => {
+  const asset = 'https://github.com/example/project/releases/download/v0.5.1/ClaudeBrowser.exe';
+  const cdn = 'https://release-assets.githubusercontent.com/github-production-release-asset/1/abc-def';
+  let direct = false;
+  const ranges = [];
+  const transport = createUpdateTransport({
+    readPort: () => 1080,
+    session: { webRequest: { onBeforeSendHeaders() {} }, async setProxy() {}, async closeAllConnections() {},
+      async resolveProxy() { return 'PROXY 127.0.0.1:43123'; },
+      async fetch(url, options) {
+        assert.equal(url, cdn);
+        ranges.push(options.headers.Range);
+        assert.equal(options.redirect, 'error');
+        return remainder(4);
+      } },
+    openRequest() {
+      const request = new EventEmitter();
+      request.setHeader = (name, value) => { assert.equal(name, 'Range'); ranges.push(value); };
+      request.abort = () => {};
+      request.end = () => {
+        if (!direct) return request.emit('redirect', 302, 'GET', cdn);
+        const response = Readable.from([fileBytes.subarray(4)]);
+        response.statusCode = 206;
+        response.headers = { 'content-range': [remainder(4).headers.get('content-range')] };
+        request.emit('response', response);
+      };
+      return request;
+    },
+    async connect() { return { port: 43123, online: true, close() {} }; }
+  });
+  t.after(() => transport.close());
+  for (direct of [false, true]) {
+    const response = await transport.request(asset, signal, { githubRelease: true, offset: 4 });
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get('content-range'), remainder(4).headers.get('content-range'));
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), fileBytes.subarray(4));
+  }
+  assert.deepEqual(ranges, ['bytes=4-', 'bytes=4-', 'bytes=4-']);
+});
+
 test('拒绝超限、截断、损坏和平台验签失败，清理暂存内容', async t => {
   let checks = 0;
-  const demo = await sandbox(t, { verifyPlatform: async () => {
+  const demo = await sandbox(t, { retryDelays: [1, 1, 1], verifyPlatform: async () => {
     checks += 1;
     throw new Error('untrusted release signer');
   } });

@@ -1,12 +1,19 @@
 import { execFileSync } from 'node:child_process';
 import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { branch, editions, repo } from './release.mjs';
-import { sha256 } from '../../browser/update/release-manifest.mjs';
+import { branch, checkAssets, editions, repo } from './release.mjs';
+import { createHash } from 'node:crypto';
 
-function run(command, args, input) {
+function transientUpload(error) {
+  return ['ETIMEDOUT', 'ECONNRESET', 'EPIPE'].includes(error.code) ||
+    /timed? ?out|unexpected EOF|connection reset|HTTP (?:408|429|50[0234])\b/i.test(String(error.stderr || error.message));
+}
+
+function run(command, args, input, { timeout = 30 * 60_000, http1 = false } = {}) {
   return execFileSync(command, args, { input, encoding: 'utf8', windowsHide: true,
-    maxBuffer: 4 * 1024 * 1024, timeout: 30 * 60_000 }).trim();
+    maxBuffer: 4 * 1024 * 1024, timeout,
+    ...(http1 && { env: { ...process.env, GODEBUG: [process.env.GODEBUG, 'http2client=0'].filter(Boolean).join(',') } })
+  }).trim();
 }
 
 export function github(scratch, execute = run) {
@@ -14,8 +21,9 @@ export function github(scratch, execute = run) {
   const api = route => JSON.parse(gh('api', 'repos/' + repo + '/' + route));
   const head = () => api('git/ref/heads/' + branch).object.sha;
   const view = tag => JSON.parse(gh('release', 'view', tag, '-R', repo, '--json',
-    'tagName,isDraft,isPrerelease,targetCommitish,assets'));
-  const curl = (...args) => execute('curl.exe', ['-q', '-fsS', '--proto', '=https', '--max-time', '1500', ...args]);
+    'databaseId,tagName,isDraft,isPrerelease,targetCommitish,assets'));
+  const curl = (...args) => execute('curl.exe', ['-q', '-fsS', '--proto', '=https', '--max-time', '1500', ...args],
+    undefined, { timeout: 80 * 60_000 });
 
   return {
     snapshot() {
@@ -47,12 +55,31 @@ export function github(scratch, execute = run) {
         throw new Error('Different release already exists');
       }
       if (!release.isDraft) return;
-      // Resume interrupted uploads, without --clobber.
-      const missing = files.filter(f => !release.assets.some(a => a.name === f.name));
-      if (missing.length) gh('release', 'upload', tag, '-R', repo, ...missing.map(f => f.file));
-      const uploaded = view(tag);
-      if (!uploaded.isDraft || uploaded.isPrerelease || uploaded.targetCommitish !== sha ||
-        api('releases/latest').tag_name !== previousTag) throw new Error('Release changed during upload');
+      // A lost upload acknowledgement is ambiguous. Read the same draft before retrying.
+      const refresh = () => {
+        const current = view(tag);
+        if (!current.isDraft || current.isPrerelease || current.tagName !== tag ||
+            !release.databaseId || current.databaseId !== release.databaseId || current.targetCommitish !== sha ||
+            api('releases/latest').tag_name !== previousTag || head() !== oid ||
+            api('git/ref/heads/claude-browser').object.sha !== sha) throw new Error('Release changed during upload');
+        const present = files.filter(f => current.assets.some(asset => asset.name === f.name));
+        checkAssets(current.assets, present);
+        return current;
+      };
+      let uploaded = refresh();
+      for (const item of files) {
+        for (let attempt = 0; !uploaded.assets.some(asset => asset.name === item.name); attempt++) {
+          let failure;
+          try {
+            execute('gh', ['release', 'upload', tag, '-R', repo, item.file], undefined,
+              { timeout: 2 * 60 * 60_000, http1: true });
+          } catch (error) { failure = error; }
+          uploaded = refresh();
+          if (uploaded.assets.some(asset => asset.name === item.name)) break;
+          if (!failure) throw new Error('GitHub did not confirm upload: ' + item.name);
+          if (attempt >= 2 || !transientUpload(failure)) throw failure;
+        }
+      }
       check(uploaded.assets);
       if (head() !== oid) throw new Error('Feed changed before publishing');
       gh('release', 'edit', tag, '-R', repo, '--draft=false', '--latest');
@@ -64,13 +91,31 @@ export function github(scratch, execute = run) {
       return release.assets;
     },
     async downloadHash(url, size) {
+      if (!Number.isSafeInteger(size) || size <= 0) throw new Error('Invalid asset size');
       const file = path.join(scratch, 'download.tmp');
-      try {
-        curl('--retry', '2', '--retry-delay', '3', '-L', '--max-redirs', '1', '--max-filesize', String(size), '-o', file, url);
-        const data = await readFile(file);
-        if (data.length !== size) throw new Error('Public download truncated');
-        return sha256(data);
-      } finally { await rm(file, { force: true }); }
+      const digest = createHash('sha256');
+      const chunk = 8 * 1024 * 1024;
+      for (let start = 0; start < size; start += chunk) {
+        const end = Math.min(start + chunk, size) - 1;
+        const range = size > chunk ? ['--range', start + '-' + end] : [];
+        const expected = range.length ? '206 bytes ' + start + '-' + end + '/' + size : '200';
+        for (let attempt = 0; ; attempt++) {
+          try {
+            const result = curl('--retry', '2', '--retry-delay', '3', '--speed-limit', '1', '--speed-time', '120',
+              '-L', '--max-redirs', '1', '--max-filesize', String(end - start + 1), ...range,
+              '--write-out', '%{response_code} %header{content-range}', '-o', file, url);
+            if (result !== expected) throw new Error('Unexpected public download range');
+            const data = await readFile(file);
+            if (data.length !== end - start + 1) throw new Error('Public download truncated');
+            digest.update(data);
+            break;
+          } catch (error) {
+            // Retry a dropped connection from this segment only. Never concatenate a partial response.
+            if (attempt >= 2 || ![18, 52, 56, 92].includes(error.status)) throw error;
+          } finally { await rm(file, { force: true }); }
+        }
+      }
+      return digest.digest('hex');
     },
     commit(oid, feeds, tag) {
       const input = {

@@ -915,14 +915,14 @@ function matchLocale(id: Account, target: number | string, manualTab?: string): 
   return task;
 }
 
-function showTab(owner = account, tab = selected(), target?: string, focus = true): void {
+function showTab(owner = account, tab = selected(), target?: string, focus = true, reopening = false): void {
   const profile = settings.profiles[owner];
   const proxyTarget = effectiveProxyTarget(profile, settings.port);
   if (!tab.mailboxId && profile.autoLocale && proxyTarget && !closing && resettingAccount !== owner) {
     const task = locales.get(owner) ?? matchLocale(owner, proxyTarget);
     if (task.exit.state === 'checking' && task.starting) {
       task.resume = () => {
-        if (owner === account && tab.id === workspace().active) showTab(owner, tab, target, focus);
+        if (owner === account && tab.id === workspace().active) showTab(owner, tab, target, focus, reopening);
       };
       publish();
       return;
@@ -944,7 +944,8 @@ function showTab(owner = account, tab = selected(), target?: string, focus = tru
     }).then(async snap => {
       if (closing || owner !== account || tab.id !== workspace().active) return;
       const existingTab = snap.tabs.find(item => item.id === tab.id);
-      if (!existingTab) {
+      // A snapshot taken before close-tab was handled can still contain the old ID.
+      if (!existingTab || reopening) {
         await instances!.openTab(spaceKey, tab.id, desiredUrl, true);
       } else if (!cold && (target || handoff)) {
         instancePageEnv.delete(tab.id);
@@ -1083,6 +1084,7 @@ function closeTab(id: string, owner = account, remember = true): void {
   if (remember) space.closed = [tab, ...space.closed].slice(0, 12);
   if (retain && entry && contents && win) {
     entry.visible = false;
+    entry.recovery?.setActive(false);
     entry.view.setVisible(false);
     entry.cachedMute = contents.isAudioMuted();
     contents.setAudioMuted(true);
@@ -1117,7 +1119,7 @@ function restoreTab(): void {
   space.active = tab.id;
   panel = null;
   persist();
-  showTab();
+  showTab(account, tab, undefined, true, true);
 }
 
 function sortTabs(): void {
@@ -1593,7 +1595,10 @@ async function dispatch(command: Command): Promise<void> {
       if (needsSave) await persistTabSelection();
       break;
     }
-    case 'close': closeTab(command.id); break;
+    case 'close':
+      if (!instances) await live.get(command.id)?.recovery?.flush();
+      closeTab(command.id);
+      break;
     case 'restore': restoreTab(); break;
     case 'pin': {
       const item = tabById(command.id);

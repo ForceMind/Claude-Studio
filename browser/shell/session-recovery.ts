@@ -136,6 +136,8 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
   let previous: RecordData | undefined, last = '', href = '', generation = 0;
   let running: Promise<void> | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let finishing: Promise<boolean> | undefined;
   let warned = false, stopped = false, ready = false, active = true, disabled = false;
   let retryUntil = 0;
   let unsaved = false;
@@ -146,11 +148,11 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
     timer = undefined;
   }
   function startTimer() {
-    if (stopped || disabled || !active || timer) return;
+    if (stopped || disabled || finishing || !active || timer) return;
     timer = setInterval(() => { void tick(); }, 1200);
     timer.unref();
   }
-  async function sample() {
+  async function sample(restoreOnly: boolean) {
     if (!ready || stopped || disabled || contents.isDestroyed()) return;
     const url = contents.getURL();
     const page = recoveryPage(url);
@@ -174,6 +176,8 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
       retryUntil = Date.now() + 15000;
       href = url;
     }
+    // A background document may restore an existing record, never start recording on its own.
+    if (restoreOnly && !previous) return;
     const code = '(' + pageSnapshot.toString() + ')(' + JSON.stringify(url) + ',' + JSON.stringify(previous) + ')';
     const result = await contents.executeJavaScriptInIsolatedWorld(1002, [{ code }]);
     if (stopped || disabled || rev !== generation || contents.isDestroyed() || contents.getURL() !== url || !result) return;
@@ -181,6 +185,7 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
     if (!valid(data)) return;
     // Scroll may need to wait for older messages. Never insert the same text a second time.
     previous = result.waiting && Date.now() < retryUntil ? { ...data, text: '' } : undefined;
+    if (restoreOnly) return;
     const encoded = JSON.stringify(data);
     if (last !== encoded) {
       try {
@@ -196,11 +201,11 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
       }
     }
   }
-  function tick(): Promise<void> {
+  function tick(restoreOnly = false): Promise<void> {
     if (stopped || disabled) return Promise.resolve();
     if (!running) {
       const rev = generation;
-      running = sample().catch(() => {
+      running = sample(restoreOnly).catch(() => {
         if (!stopped && rev === generation) warn();
       }).finally(() => { running = undefined; });
     }
@@ -221,13 +226,30 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
     } finally { clearTimeout(expiry); }
   }
   startTimer();
-  function reset() { generation++; href = ''; previous = undefined; ready = false; }
+  function cancelRetry() {
+    clearTimeout(retry);
+    retry = undefined;
+  }
+  function reset() { cancelRetry(); generation++; href = ''; previous = undefined; ready = false; }
+  async function restoreDocument(rev: number) {
+    if (running) await running;
+    if (stopped || disabled || finishing || rev !== generation) return;
+    await tick(!active);
+    scheduleRetry(rev);
+  }
+  function scheduleRetry(rev: number) {
+    if (active || stopped || disabled || finishing || rev !== generation || !previous || Date.now() >= retryUntil) return;
+    // Hidden cold starts have no polling timer. Give a late editor/history a bounded chance.
+    cancelRetry();
+    retry = setTimeout(() => { void restoreDocument(rev); }, 350);
+    retry.unref();
+  }
   function dispose() { stopped = true; stopTimer(); reset(); }
   contents.once('destroyed', dispose);
   contents.on('did-start-navigation', event => {
     if (event.isMainFrame && !event.isSameDocument) reset();
   });
-  contents.on('dom-ready', () => { ready = true; if (active) void tick(); });
+  contents.on('dom-ready', () => { ready = true; void restoreDocument(generation); });
   contents.on('did-navigate-in-page', (_event, url, main) => {
     if (!main) return;
     const old = recoveryPage(href);
@@ -242,16 +264,31 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
   });
   return {
     dispose,
+    finish() {
+      if (!finishing) {
+        stopTimer();
+        cancelRetry();
+        finishing = flush().then(saved => {
+          if (!saved && !stopped) warn();
+          return saved;
+        }).finally(dispose);
+      }
+      return finishing;
+    },
     flush,
     setActive(next: boolean) {
-      if (stopped || disabled || active === next) return;
+      if (stopped || disabled || finishing || active === next) return;
+      cancelRetry();
       active = next;
       if (active) {
         startTimer();
         void tick();
       } else {
         stopTimer();
-        void flush();
+        if (ready) {
+          const rev = generation;
+          void flush().then(() => scheduleRetry(rev));
+        }
       }
     }
   };

@@ -33,8 +33,14 @@ export function rehearsal(config, sequences = [3, 3]) {
       if (feed) return state.feeds[feed.feed].trim();
       assert(url.startsWith('https://github.com/' + repo + '/releases/download/' + state.latest + '/'));
       const bytes = readFileSync(assets.get(basename(url)));
-      writeFileSync(args[args.indexOf('-o') + 1], bytes);
-      return '';
+      const output = args[args.indexOf('-o') + 1];
+      if (args.includes('--range')) {
+        const [start, end] = args[args.indexOf('--range') + 1].split('-').map(Number);
+        writeFileSync(output, bytes.subarray(start, end + 1));
+        return '206 bytes ' + start + '-' + end + '/' + bytes.length;
+      }
+      writeFileSync(output, bytes);
+      return '200';
     }
     if (command === 'gh' && args[0] === 'api') {
       if (args[1] === 'graphql') {
@@ -68,7 +74,7 @@ export function rehearsal(config, sequences = [3, 3]) {
         case 'create':
           assert(args.includes('--draft') && !state.release);
           assets.clear();
-          state.release = { tagName: tag, targetCommitish: source, isDraft: true, isPrerelease: false, assets: [] };
+          state.release = { databaseId: 1, tagName: tag, targetCommitish: source, isDraft: true, isPrerelease: false, assets: [] };
           return '';
         case 'view': return JSON.stringify(state.release);
         case 'upload':

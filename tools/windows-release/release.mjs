@@ -55,7 +55,7 @@ export function manifest(item, version, sequence, asset) {
     expiresAt: expiry, size: asset.size, sha256: asset.hash, url: base + 'v' + version + '/' + item.name };
 }
 
-function checkAssets(actual, expected) {
+export function checkAssets(actual, expected) {
   ensure(actual.length === expected.length, 'Unexpected number of release assets');
   for (const file of expected) {
     const uploaded = actual.find(a => a.name === file.name);

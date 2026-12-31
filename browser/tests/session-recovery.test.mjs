@@ -66,6 +66,65 @@ function fixture(t) {
   return { root, vault, store, open };
 }
 
+test('快速关页等待正在读取的快照，再保存最后一笔输入与阅读位置，仅完成一次', async t => {
+  const { open, store } = fixture(t);
+  const tab = open();
+  let release;
+  const original = tab.contents.executeJavaScriptInIsolatedWorld;
+  tab.contents.executeJavaScriptInIsolatedWorld = () => new Promise(resolve => { release = resolve; });
+  tab.contents.emit('dom-ready');
+  tab.contents.executeJavaScriptInIsolatedWorld = original;
+  tab.editor.innerText = draft;
+  tab.pane.scrollTop = 732;
+  const closing = tab.finish();
+  assert.equal(tab.finish(), closing);
+  release({ text: 'previous', scroll: 2 });
+  assert.equal(await closing, true);
+  assert.deepEqual(store().read(page), { page, text: draft, scroll: 732 });
+  assert.equal(await tab.flush(), false);
+});
+
+test('隐藏冷启动等待编辑器及历史消息，恢复后停止采样，不覆盖网站内容', async t => {
+  const { open, store } = fixture(t);
+  store().write({ page, text: draft, scroll: 650 });
+  const tab = open();
+  tab.setActive(false);
+  let calls = 0;
+  const execute = tab.contents.executeJavaScriptInIsolatedWorld;
+  tab.contents.executeJavaScriptInIsolatedWorld = (...args) => {
+    tab.editor.isConnected = ++calls >= 2;
+    tab.pane.scrollHeight = calls < 3 ? 520 : 2000;
+    return execute(...args);
+  };
+  tab.contents.emit('dom-ready');
+  for (let i = 0; i < 60 && tab.pane.scrollTop !== 650; i++) await new Promise(r => setTimeout(r, 50));
+  assert.equal(tab.pane.scrollTop, 650);
+  assert.equal(tab.editor.children.map(n => n.textContent).join('\n'), draft);
+  await new Promise(r => setTimeout(r, 440));
+  assert.equal(calls, 3);
+  tab.dispose();
+  const other = open();
+  other.setActive(false);
+  other.editor.innerText = '网站草稿';
+  other.contents.emit('dom-ready');
+  await new Promise(r => setImmediate(r));
+  assert.equal(other.editor.children.length, 0);
+  assert.equal(store().read(page).text, draft);
+});
+
+test('关闭保存超时会提示并丢弃迟到快照', async t => {
+  const { open, store } = fixture(t);
+  const tab = open();
+  await tab.load();
+  let release;
+  tab.contents.executeJavaScriptInIsolatedWorld = () => new Promise(resolve => { release = resolve; });
+  assert.equal(await tab.finish(), false);
+  assert.equal(tab.warnings(), 1);
+  release({ text: draft, scroll: 150 });
+  await new Promise(r => setImmediate(r));
+  assert.equal(store().read(page)?.text, '');
+});
+
 test('合成重启按账号、标签和对话恢复明文内容与滚动位置，磁盘只有密文', async t => {
   const { root, open, store } = fixture(t);
   const a = open();
