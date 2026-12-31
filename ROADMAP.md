@@ -1,5 +1,16 @@
 # Windows 同桌面双空间路线图
 
+## 2026.12.31 · A、B 模拟窗口前台复核
+
+以 `447bd9b` 为基线，先区分测试控制台取得前台和产品切换目标窗口，再按原 PID、窗口句柄、最小化恢复与单停条件复测。只用非提权 A、B 模拟器，不改宿主前台策略、网络或在用安装。
+
+- [x] 定位。上一轮失败均停在两个模拟窗口就绪后、第一次调用产品切换入口前。给原测试加观测后，控制台取得前台时 6 次核对全部通过。外部窗口仍在前台时，使用原版 A、B 模拟器复现旧测试的四秒超时。测试窗可见、未最小化，在本线程已激活，UI Automation 的 [SetFocus](https://learn.microsoft.com/en-us/dotnet/api/system.windows.automation.automationelement.setfocus) 返回完成，但 `GetForegroundWindow` 仍指向其他窗口，结束前对控制台的 [SetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow) 返回假。临时 B 模拟器有、无菜单时都能发生，不能归因于菜单。原日志无法确定上次由谁占用前台或哪条 Windows 限制生效。均已核对进程和临时资料清理。
+- [x] 修复[测试控制台](studio-control-plane/tests/TwinFocus.cs)的等待、恢复和错误分类。四秒后提示单击测试窗，最多再等待两分钟。未取得真实前台时不会调用该步产品入口。无人值守对照 `TwinFocus.exe --no-wait` 实测第 1 步 `front=other UIA=RanToCompletion`，按预期返回 `BLOCKED` 和退出码 2，零残留。产品切换失败仍返回 1，未改产品代码或原断言。
+- [x] 确认复现条件。联测邮箱 97/97 通过后，小窗中心及另 14 个采样点均被遮挡，临时辅助程序取消点击。Windows 的 [会话状态](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ns-wtsapi32-wtsinfoex_level1_w)回读为 `WTSActive` 且 `WTS_SESSIONSTATE_LOCK`，系统通知状态为 `QUNS_NOT_PRESENT`。本次可确认锁屏，旧日志未记录锁屏状态，普通用户无权回读上轮对应的安全事件，未提权或更改审计。
+- [x] 聚焦驱动在启动模拟器前、每步选择前及额外等待期间只读检查当前会话。锁屏对照返回 `BLOCKED … Windows session locked` 与退出码 2，未创建模拟窗口或资料。测试窗只在需要人工选择时请求置顶，显示前台归属类别和中心是否可见，不记录其他应用标题。
+- **验收与清理。** 本轮 9 份本地记录对应的预览临时目录和模拟进程独立回读均为 0，临时诊断副本已移除。普通对照记录 SHA-256 为 `18B456F3BF46E73338C5F9E01E194F46B150F477A534685B8195C792EEC65D83`，锁屏预检记录为 `DF5055A7650CCCA13D5A34786B8C5859F90B17B6F8306A388E4C946DA8F42B5E`。
+- [ ] 桌面解锁后从工作树运行 `./.prototype/mailbox-check/TwinFocus.exe`，核对最终驱动的 6 次前台切换和退出清理。此前同版产品的 6 次成功记录来自加观测的原驱动。
+
 ## 2026.12.31 · 第二阶段独立邮箱与回调归属
 
 本轮仅运行非提权 A、B 模拟器和合成邮箱。沿用已确认的两空间邮箱与登录界面，目标是两个登录同时待确认时，按 B、A 顺序分别完成，确认前及错投时均不写入会话。保留现有宿主与系统设置，不启动真实客户端、不访问真实邮箱或宿主代理。

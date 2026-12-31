@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Capture)
+param([switch]$Capture, [switch]$NoFocusWait)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $twins = Join-Path $root 'studio-twin-clients'
@@ -18,5 +18,6 @@ if ($LASTEXITCODE -ne 0) { throw 'Mailbox test compilation failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Focus test compilation failed' }
 if ($Capture) { & "$out\MailboxTests.exe" --capture } else { & "$out\MailboxTests.exe" }
 if ($LASTEXITCODE -ne 0) { throw 'Mailbox test failed' }
-& "$out\TwinFocus.exe"
+if ($NoFocusWait) { & "$out\TwinFocus.exe" --no-wait } else { & "$out\TwinFocus.exe" }
+if ($LASTEXITCODE -eq 2) { throw 'Focus test blocked. Check the BLOCKED message. Unlock or reconnect the desktop if needed, then run TwinFocus.exe again.' }
 if ($LASTEXITCODE -ne 0) { throw 'Twin focus test failed' }
