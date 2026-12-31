@@ -5,7 +5,8 @@
 - [GitHub Latest v0.13.0](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.13.0) 指向 `45ad750`，复用下表已验收的安装版和便携版。[SHA256SUMS.txt](https://github.com/ForceMind/Claude-Studio/releases/download/v0.13.0/SHA256SUMS.txt) 与两个公开下载文件逐一匹配。
 - 首次上传超时后在原草稿补传缺失附件。安装版整包回检超时，保留来自公开地址的开头，按 HTTP 206 补齐并检查连续性和重叠内容。便携版按 17 段回检。两版均核对每段范围、长度、全文件大小和 SHA-256。临时入口仅替换下载读法，签名、验包、发布分支保护和回读使用原发布模块。
 - [生产清单 cdc0b4a](https://github.com/ForceMind/Claude-Studio/commit/cdc0b4a3e9b70f1f4a34a151c398596d89623236) 将两份清单在同一提交从序号 5 升至 6。已回读正式地址并验证 Ed25519 签名，均指向对应的 0.13.0 附件，有效至北京时间 2035 年 12 月 31 日结束。
-- 已更新[默认分支首页](https://github.com/ForceMind/Claude-Studio/commit/bd35ce64d51aa2e66793dcf6cdec1e3b846c9fb8)的浏览器入口。本轮同步浏览器分支 README、官网和 `tools/windows-upgrade/versions.json`。待确认生产站、镜像及正式源 0.12.2 → 0.13.0 合成升级结果。
+- 已更新[默认分支首页](https://github.com/ForceMind/Claude-Studio/commit/bd35ce64d51aa2e66793dcf6cdec1e3b846c9fb8)的浏览器入口。[浏览器分支文档和验收配置 328a29c](https://github.com/ForceMind/Claude-Studio/commit/328a29c430fc5758206fc5c40a6f7041ad093150) 同步到 0.13.0。[官网](https://claude-studio.xincreates.com/)、[Cloudflare Pages 默认域名](https://claude-studio-1pm.pages.dev/)及 [GitHub Pages 镜像](https://forcemind.github.io/Claude-Studio/) 均返回 HTTP 200，HTML 与 `docs/index.html` 一致，含各两处安装版、便携版入口和校验清单。对应 [Cloudflare 部署](https://9983f8df.claude-studio-1pm.pages.dev/)及 [GitHub Pages 构建](https://github.com/ForceMind/Claude-Studio/actions/runs/52932529528)。
+- [正式更新源合成验收](https://github.com/ForceMind/Claude-Studio/actions/runs/52932531810) 通过。[安装版](https://github.com/ForceMind/Claude-Studio/actions/runs/52932531810/job/163878605515) 用时 1 分 47 秒，[便携版](https://github.com/ForceMind/Claude-Studio/actions/runs/52932531810/job/163878605698) 用时 5 分 55 秒。Windows 运行器使用公开 0.12.2 原包，启动读取序号 6，实际下载 0.13.0，SHA-256 匹配并收到 `INSTALLED`。自动重启和二次启动后，A、B 的合成登录仍独立，设置、4 个标签、顺序和选中项均保留。此次发布未操作真实账号或替换本机安装。
 
 ### 项目签名与本机升级记录
 
