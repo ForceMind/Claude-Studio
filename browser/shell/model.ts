@@ -106,6 +106,18 @@ export type PageCheck =
   | { state: 'checked'; reading: PageReading; checkedAt: number };
 export type RendererComparison = 'pending' | 'separate' | 'overlap' | 'mailbox';
 
+export function compareInstanceRenderers(current: Account, snapshots: ReadonlyArray<{
+  accountId: Account; status: string;
+  tabs: ReadonlyArray<{ rendererPid: number | null; loading?: boolean; error?: string }>;
+}>): RendererComparison {
+  const frames: [Account, number][] = [];
+  for (const item of snapshots) {
+    if (item.status !== 'running' || item.accountId.startsWith('mailbox:')) continue;
+    for (const tab of item.tabs) frames.push([item.accountId, tab.loading || tab.error ? 0 : tab.rendererPid ?? 0]);
+  }
+  return compareRenderers(current, frames);
+}
+
 export function compareRenderers(current: Account, frames: Iterable<readonly [Account, number]>): RendererComparison {
   const own = new Set<number>();
   const others = new Set<number>();
@@ -136,7 +148,7 @@ export type AccountEnvironment = {
   hibernations?: number;
 };
 export function compareEnvironment(profile: Profile, env: AccountEnvironment) {
-  const reading = env.page.state === 'checked' && env.application === 'applied' ? env.page.reading : undefined;
+  const reading = env.page.state === 'checked' && env.application === 'applied' && env.status === 'online' ? env.page.reading : undefined;
   const permission = accountEnvironment(profile);
   const zone = (value: string) => new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone;
   const allowFonts = !!permission.localFontsOrigin && permission.localFontsOrigin === env.pageOrigin;

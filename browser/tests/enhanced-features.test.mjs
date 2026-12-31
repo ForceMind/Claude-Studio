@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { reference } from './fixtures/media-reference.mjs';
 import { runInNewContext } from 'node:vm';
 import {
   buildFingerprintInitScript, buildWorkerFingerprintScript, deriveHardwareProfile, generateDeviceFingerprint
@@ -13,6 +14,7 @@ import {
   checkIdleHibernateMinutes, checkProfile, checkProxyUrl, defaults, loadSettings, saveSettings
 } from '../settings.mjs';
 import { parseProxyTarget, startRelay } from '../relay.mjs';
+import { choosePortableDirectory, readInstalledChoice, saveInstalledChoice } from '../shell/windows-edition.ts';
 import { redactProxyUrl } from '../shell/model.ts';
 import { buildDiagnosticsReport, buildSanitizedBackup } from '../shell/diagnostics.ts';
 
@@ -41,6 +43,22 @@ test('settings.json 写入保留 .bak 备份，主文件损坏时自动从备份
   assert.equal(recovered.profiles.A.group, '工作');
   assert.equal(recovered.profiles.B.proxyUrl, 'socks5://u1:p1@127.0.0.1:1080');
   assert.equal(await readFile(path.join(root, 'settings.json.corrupt'), 'utf8'), '{broken-json');
+
+  const file = path.join(root, 'settings.json');
+  const originalBackup = await readFile(file + '.bak', 'utf8');
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), recovered);
+  for (let i = 0; i < 2; ++i) assert.deepEqual(await loadSettings(root), recovered);
+  await mkdir(path.join(root, 'electron'));
+  const local = path.join(root, 'install');
+  saveInstalledChoice(local, { kind: 'portable', root });
+  await rm(file);
+  assert.equal(choosePortableDirectory(root).toLowerCase(), root.toLowerCase());
+  const chosen = readInstalledChoice(local);
+  assert.deepEqual(await loadSettings(chosen.root, { repair: false }), recovered);
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+  assert.deepEqual(await loadSettings(chosen.root), recovered);
+  assert.deepEqual(await loadSettings(readInstalledChoice(local).root), recovered);
+  assert.equal(await readFile(file + '.bak', 'utf8'), originalBackup);
 
   // If both primary and backup are invalid, error is surfaced rather than silently resetting user config.
   await writeFile(path.join(root, 'settings.json'), '{broken', 'utf8');
@@ -193,7 +211,7 @@ test('relay.mjs 支持带认证 HTTP 上游与带认证 SOCKS5 上游（ATYP=0x0
 test('Worker 指纹脚本覆盖 WebGL 与 OffscreenCanvas，且主文档与 Worker 种子一致', () => {
   const fpA = generateDeviceFingerprint('1111222233334444');
   const fpB = generateDeviceFingerprint('aaaabbbbccccdddd');
-  const runWorker = fp => {
+  const runWorker = (fp, makeScript = buildWorkerFingerprintScript) => {
     class WorkerNavigator {}
     class WebGLRenderingContext {}
     WebGLRenderingContext.prototype.getParameter = () => 'REAL_HOST_GPU';
@@ -203,7 +221,7 @@ test('Worker 指纹脚本覆盖 WebGL 与 OffscreenCanvas，且主文档与 Work
     });
     const ctx = { WorkerNavigator, WebGLRenderingContext, OffscreenCanvasRenderingContext2D, globalThis: null };
     ctx.globalThis = ctx;
-    runInNewContext(buildWorkerFingerprintScript(fp), ctx);
+    runInNewContext(makeScript(fp), ctx);
     const nav = new WorkerNavigator();
     const gl = new WebGLRenderingContext();
     const c2d = new OffscreenCanvasRenderingContext2D();
@@ -220,13 +238,18 @@ test('Worker 指纹脚本覆盖 WebGL 与 OffscreenCanvas，且主文档与 Work
   const b = runWorker(fpB);
   assert.equal(a1.vendor, fpA.webglVendor);
   assert.equal(a1.renderer, fpA.webglRenderer);
-  assert.deepEqual(a1.pixels, a2.pixels, 'Worker OffscreenCanvas perturbation is deterministic');
-  assert.notDeepEqual(a1.pixels, b.pixels, 'Account A and B Worker OffscreenCanvas hashes differ');
-  assert.ok(buildFingerprintInitScript(fpA).includes('copyFromChannel'));
+  for (const { pixels } of [a1, a2, b]) assert.deepEqual(pixels, Array(1024).fill(120));
+  const oldWorker = fp => runWorker(fp, reference.buildWorkerFingerprintScript);
+  assert.deepEqual(oldWorker(fpA).pixels, oldWorker(fpA).pixels, 'Worker OffscreenCanvas perturbation is deterministic');
+  assert.notDeepEqual(oldWorker(fpA).pixels, oldWorker(fpB).pixels, 'Account A and B Worker OffscreenCanvas hashes differ');
+  assert.ok(reference.buildFingerprintInitScript(fpA).includes('copyFromChannel'));
+  assert.ok(!buildFingerprintInitScript(fpA).includes('copyFromChannel'));
   assert.ok(buildFingerprintInitScript(fpA).includes('enumerateDevices'));
-  assert.ok(buildFingerprintInitScript(fpA).includes('readPixels'));
+  assert.ok(reference.buildFingerprintInitScript(fpA).includes('readPixels'));
+  assert.ok(!buildFingerprintInitScript(fpA).includes('readPixels'));
   assert.ok(buildFingerprintInitScript(fpA).includes('getBattery'));
-  assert.ok(buildFingerprintInitScript(fpA).includes('getVoices'));
+  assert.ok(reference.buildFingerprintInitScript(fpA).includes('getVoices'));
+  assert.ok(!buildFingerprintInitScript(fpA).includes('getVoices'));
 
   // Verify deriveHardwareProfile distinguishes NVIDIA vs AMD/Intel hardware tables, voices, disk quotas & batteries.
   fpA.webglRenderer = 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11)';
@@ -264,6 +287,26 @@ test('脱敏配置备份与诊断报告严格隐藏代理密码、邮箱地址�
     assert.ok(!backupJson.includes(secret), 'backup must not leak ' + secret);
     assert.ok(!diagJson.includes(secret), 'diagnostics must not leak ' + secret);
   }
-  assert.ok(backupJson.includes('socks5://***@127.0.0.1:1080'));
-  assert.ok(diagJson.includes('socks5://***@127.0.0.1:1080'));
+  assert.equal(redactProxyUrl(settings.profiles.A.proxyUrl), 'socks5://***@127.0.0.1:1080');
+  for (const report of [backupJson, diagJson]) {
+    assert.ok(report.includes('"proxyMode":"socks5"'));
+    assert.ok(!report.includes('127.0.0.1') && !report.includes('1080'));
+  }
+});
+
+test('匿名导出仅使用序号及选项，排除自由文本、网址、稳定标识与线路', () => {
+  const id = '11111111-2222-4333-8444-555555555555';
+  const user = 'hidden@example.test';
+  const profile = checkProfile({ name: user, group: user, zone: 'Asia/Tokyo', language: 'en-US-x-hidden',
+    mail: 'https://mail.test/' + user, fingerprint: { version: 1, localFontsOrigin: 'https://hidden.test',
+      device: generateDeviceFingerprint('fabcde1234567890') }, proxyUrl: 'http://login:pass@192.0.2.5:6512' });
+  const settings = { port: 4543, profiles: { [id]: profile, A: profile },
+    mailboxes: { [id]: { name: user, address: user, url: profile.mail } } };
+  const summary = buildSanitizedBackup(settings);
+  assert.equal(summary.profiles[0].group, summary.profiles[1].group);
+  const diag = buildDiagnosticsReport({ settings, snapshots: [] });
+  for (const json of [JSON.stringify(summary), JSON.stringify(diag)]) {
+    for (const marker of [id.slice(0, 8), 'hidden', 'mail.test', '192.0.2.5', '6512', '4543', 'login', 'pass', 'fabcde12'])
+      assert.ok(!json.includes(marker), marker);
+  }
 });

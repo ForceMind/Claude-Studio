@@ -479,6 +479,31 @@ function closeTab(tabId: string): void {
   publishState();
 }
 
+// Track request lifetimes, not network contents. In particular, an HTTP response
+// may still be streaming after the tab's main frame has finished loading.
+const pendingWebRequests = new Set<number>();
+function trackWebActivity(session: Electron.Session) {
+  const filter = { urls: ['http://*/*', 'https://*/*'] };
+  const done = ({ id }: { id: number }) => { pendingWebRequests.delete(id); };
+  session.webRequest.onSendHeaders(filter, ({ id }) => { pendingWebRequests.add(id); });
+  session.webRequest.onCompleted(filter, done);
+  session.webRequest.onBeforeRedirect(filter, done);
+  session.webRequest.onErrorOccurred(filter, done);
+}
+
+async function prepareHibernate(): Promise<boolean> {
+  const busy = () => closing || !win || win.isDestroyed() || win.isVisible() || !!exitAbort ||
+    popups.size > 0 || pendingWebRequests.size > 0 || [...tabs.values()].some(({ view }) => {
+      const wc = view.webContents;
+      return wc.isDestroyed() || wc.isLoading() || wc.isCurrentlyAudible();
+    });
+  if (busy() || !network) return false;
+  const results = await Promise.all([...tabs.values()].map(entry => entry.recovery?.flush()));
+  if (results.includes(false) || busy()) return false;
+  await network.flushStorage();
+  return !busy();
+}
+
 async function shutdown(): Promise<void> {
   if (closing) return;
   closing = true;
@@ -522,6 +547,7 @@ async function start(): Promise<void> {
     });
   }
 
+  trackWebActivity(space.session);
   win = new BrowserWindow({
     width: 960,
     height: 640,
@@ -652,6 +678,9 @@ async function start(): Promise<void> {
       ).finally(() => {
         if (exitAbort === controller) exitAbort = undefined;
       });
+    } else if (msg.type === 'prepare-hibernate') {
+      const ready = await prepareHibernate().catch(() => false);
+      sendToHost({ type: 'command-result', id: msg.id, ok: true, value: ready });
     } else if (msg.type === 'shutdown') {
       await shutdown();
     }

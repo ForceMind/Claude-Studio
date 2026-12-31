@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { reference } from './fixtures/media-reference.mjs';
 import {
   buildFingerprintInitScript,
   buildWorkerFingerprintScript,
@@ -52,12 +53,16 @@ test('每账号默认派生确定性且互不相同的设备指纹，并支持�
   assert.match(script, /__cb_fp_v1__/);
   assert.match(script, /hardwareConcurrency/);
   assert.match(script, /getParameter/);
-  assert.match(script, /toDataURL/);
-  assert.match(script, /getChannelData/);
+  const legacy = reference.buildFingerprintInitScript(custom);
+  assert.match(legacy, /toDataURL/);
+  assert.match(legacy, /getChannelData/);
+  const mediaOverrides = /toDataURL|toBlob|convertToBlob|getChannelData|copyFromChannel|getImageData|measureText|getBoundingClientRect|getClientRects|getVoices|\.readPixels/;
+  assert.doesNotMatch(script, mediaOverrides);
   // Ensure generated script parses cleanly as JavaScript.
   assert.doesNotThrow(() => new Function(script));
   const workerScript = buildWorkerFingerprintScript(custom);
   assert.match(workerScript, /__cb_wfp_v1__/);
+  assert.doesNotMatch(workerScript, mediaOverrides);
   assert.match(workerScript, /WorkerNavigator/);
   assert.match(workerScript, /hardwareConcurrency/);
   assert.match(workerScript, /deviceMemory/);

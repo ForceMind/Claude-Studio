@@ -114,6 +114,7 @@ export class InstanceManager {
   private readonly spawnWorker: SpawnWorker;
   private readonly migrateLegacy: boolean;
   private readonly onChange: () => void;
+  private readonly holdForShell?: (space: Account) => boolean;
   private readonly onClaudeLink?: (link: { spaceKey: Account; tabId: string; url: string }) => void;
   private readonly onOpenLink?: (event: { spaceKey: Account; tabId: string; newTabId?: string; url: string; foreground: boolean }) => void;
   private readonly onTabClosed?: (event: { spaceKey: Account; tabId: string }) => void;
@@ -136,6 +137,7 @@ export class InstanceManager {
     spawnWorker: SpawnWorker;
     migrateLegacy?: boolean;
     idleTimeoutMs?: number;
+    holdForShell?: (space: Account) => boolean;
     onChange?: () => void;
     onClaudeLink?: (link: { spaceKey: Account; tabId: string; url: string }) => void;
     onOpenLink?: (event: { spaceKey: Account; tabId: string; newTabId?: string; url: string; foreground: boolean }) => void;
@@ -153,6 +155,7 @@ export class InstanceManager {
       ? Math.max(0, options.idleTimeoutMs)
       : 30 * 60 * 1000;
     this.onChange = options.onChange ?? (() => {});
+    this.holdForShell = options.holdForShell;
     this.onClaudeLink = options.onClaudeLink;
     this.onOpenLink = options.onOpenLink;
     this.onTabClosed = options.onTabClosed;
@@ -309,6 +312,11 @@ export class InstanceManager {
     if (this.shuttingDown) throw new Error('协调壳正在关闭。');
     if (this.resetting.has(accountId)) throw new Error('账号正在清理。');
     const entry = this.requireEntry(accountId);
+    if (entry.stopping && entry.child) {
+      const child = entry.child;
+      await new Promise<void>(resolve => child.once('exit', () => resolve()));
+      return this.ensureRunning(accountId, firstTab);
+    }
     if (entry.status === 'running' && entry.child) return this.snapshot(accountId);
     if (entry.status === 'starting' && entry.readyPromise) {
       await entry.readyPromise;
@@ -712,20 +720,24 @@ export class InstanceManager {
 
   async hibernateIdle(now = Date.now()): Promise<Account[]> {
     if (this.shuttingDown || this.idleTimeoutMs <= 0) return [];
-    const candidates: Account[] = [];
-    for (const [id, entry] of this.entries) {
-      if (id === this.activeId || entry.visible || entry.status !== 'running') continue;
-      if (entry.stopping || this.resetting.has(id) || entry.pendingRequests.size > 0) continue;
-      if (this.pendingClaudeLink?.sourceSpace === id) continue;
-      if (entry.lastHiddenAt === null || now - entry.lastHiddenAt < this.idleTimeoutMs) continue;
-      candidates.push(id);
-    }
-    if (!candidates.length) return [];
+    const eligible = (id: Account, entry: ManagedEntry) =>
+      !this.shuttingDown && this.idleTimeoutMs > 0 && id !== this.activeId &&
+      !entry.visible && entry.status === 'running' && !entry.stopping && !this.resetting.has(id) &&
+      !entry.pendingRequests.size && this.pendingClaudeLink?.sourceSpace !== id && !this.holdForShell?.(id) &&
+      entry.lastHiddenAt !== null && now - entry.lastHiddenAt >= this.idleTimeoutMs;
+    const candidates = [...this.entries].filter(([id, entry]) => eligible(id, entry));
     const hibernated: Account[] = [];
-    await Promise.all(candidates.map(async id => {
-      const entry = this.entries.get(id);
-      if (!entry || id === this.activeId || entry.status !== 'running' || entry.stopping) return;
+    await Promise.all(candidates.map(async ([id, entry]) => {
+      const child = entry.child;
+      const hiddenAt = entry.lastHiddenAt;
+      // Don't evict a worker that can't confirm that work has drained.
+      const ready = await this.request<boolean>(id, requestId => ({
+        type: 'prepare-hibernate', id: requestId
+      })).catch(() => false);
+      if (ready !== true || entry.child !== child || entry.lastHiddenAt !== hiddenAt ||
+          this.entries.get(id) !== entry || !eligible(id, entry)) return;
       await this.stop(id);
+      if (entry.lastSignal || entry.lastExitCode !== 0) return;
       entry.hibernations += 1;
       hibernated.push(id);
     }));

@@ -21,7 +21,11 @@ function makeFakeSpawner() {
       stderr: null,
       send(msg) {
         this.sent.push(msg);
-        if (msg.type === 'open-tab') {
+        if (msg.type === 'prepare-hibernate') {
+          const reply = value => this.emit('message', { type: 'command-result', id: msg.id, ok: true, value });
+          if (this.prepare) this.prepare(reply);
+          else queueMicrotask(() => reply(true));
+        } else if (msg.type === 'open-tab') {
           queueMicrotask(() => this.emit('message', {
             type: 'command-result', id: msg.id, ok: true, value: { tabId: msg.tabId, url: msg.url }
           }));
@@ -419,12 +423,15 @@ test('InstanceManager 透传代理在线状态、新标签链接、提示消息�
 test('InstanceManager 自动休眠超时后台实例、不误杀当前账号并支持无缝唤醒', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cb-hibernate-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const { spawnWorker } = makeFakeSpawner();
+  const spawned = makeFakeSpawner();
+  const { spawnWorker } = spawned;
   const profile = { name: '账号', language: 'en-US', zone: 'UTC', mail: '' };
+  let held = true;
   const manager = new InstanceManager({
     dataRoot: root,
     proxyPort: 7890,
     migrateLegacy: false,
+    holdForShell: id => held && id === 'A',
     idleTimeoutMs: 5_000,
     accounts: [
       { accountId: 'A', profile, initialUrl: 'https://site.test/a' },
@@ -444,6 +451,23 @@ test('InstanceManager 自动休眠超时后台实例、不误杀当前账号并�
   // Before idle timeout, nothing is hibernated.
   assert.deepEqual(await manager.hibernateIdle(Date.now() + 1_000), []);
   assert.equal(manager.snapshot('A').status, 'running');
+
+  assert.deepEqual(await manager.hibernateIdle(Date.now() + 10_000), [], 'mailbox chooser');
+  held = false;
+  // A busy worker must veto eviction. A successful but stale reply must not
+  // stop a worker that became active while it was waiting for storage.
+  const child = spawned.children[0].child;
+  child.prepare = reply => reply(false);
+  assert.deepEqual(await manager.hibernateIdle(Date.now() + 10_000), []);
+  let resume;
+  child.prepare = reply => { resume = reply; };
+  const stale = manager.hibernateIdle(Date.now() + 10_000);
+  await manager.activate('A');
+  resume(true);
+  assert.deepEqual(await stale, []);
+  assert.equal(manager.snapshot('A').pid, snapA.pid);
+  await manager.activate('B');
+  child.prepare = null;
 
   // After idle timeout, hidden account A is cleanly hibernated while active B stays running.
   const hibernated = await manager.hibernateIdle(Date.now() + 10_000);

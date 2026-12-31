@@ -17,14 +17,27 @@ test('进程对照覆盖后台多标签，不把同账号复用或读数缺失�
   assert.equal(compare([['A', 1], ['B', 2], ['C', 1]]), 'overlap');
 });
 
+test('实例对照只认账号标签的渲染 PID，不把主进程或共享邮箱当成页面', async () => {
+  const { compareInstanceRenderers } = await import('../shell/model.ts');
+  const item = (accountId, pid, rendererPid) => ({ accountId, pid, status: 'running', tabs: [{ rendererPid }] });
+  const first = item('A', 1, 10);
+  const compare = other => compareInstanceRenderers('A', [first, item('mailbox:m', 3, 10), other]);
+  assert.equal(compare(item('B', 2, 10)), 'overlap');
+  assert.equal(compare(item('B', 2, 11)), 'separate');
+  assert.equal(compare(item('B', 2, null)), 'pending');
+  assert.equal(compare({ ...item('B', 2, 11), status: 'stopped' }), 'pending');
+});
+
 test('四项均可验证才显示网页一致，部分权限、共享邮箱和未应用不能通过', () => {
   const configured = { language: 'en-US', zone: 'America/Los_Angeles' };
   const pageOrigin = 'https://fonts.example.test';
   const profile = { ...configured, fingerprint: { version: 1, localFontsOrigin: pageOrigin, limitClientHints: true } };
   const compare = (overrides = {}, application = 'applied', origin = pageOrigin) =>
-    compareEnvironment(profile, { configured, pageOrigin: origin, application, page: { state: 'checked',
+    compareEnvironment(profile, { configured, status: 'online', pageOrigin: origin, application, page: { state: 'checked',
       reading: { ...configured, localFonts: 'granted', clientHints: 'limited', ...overrides } } });
   assert.equal(compare().verdict, '网页一致');
+  assert.notEqual(compareEnvironment(profile, { configured, pageOrigin, application: 'applied', status: 'offline',
+    page: { state: 'checked', reading: { ...configured, localFonts: 'granted', clientHints: 'limited' } } }).verdict, '网页一致');
   assert.equal(compare({ localFonts: 'denied' }, 'applied', 'https://other.example.test').verdict, '网页一致');
   assert.equal(compare({ zone: 'UTC', language: 'fr-FR', localFonts: 'denied', clientHints: 'available' }).matches.filter(Boolean).length, 0);
   assert.equal(compare({ localFonts: 'prompt' }).verdict, '读数不全');

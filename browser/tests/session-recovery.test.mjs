@@ -157,8 +157,29 @@ test('关闭恢复仅清理指定账号，加密不可用时不写明文，迟�
   disabled.editor.innerText = draft;
   await disabled.load();
   assert.equal(disabled.warnings(), 1);
+  assert.equal(await disabled.flush(), false, 'cannot hibernate without an encrypted save');
   assert.throws(() => store().write(data));
   assert.equal(readdirSync(root, { recursive: true }).filter(f => f.endsWith('.bin')).length, 1);
+});
+
+test('草稿仍在读取、读取超时或写入失败时拒绝休眠，后续刷盘成功恢复', async t => {
+  const { open, vault, store } = fixture(t);
+  const tab = open();
+  const original = tab.contents.executeJavaScriptInIsolatedWorld;
+  let finish;
+  tab.contents.executeJavaScriptInIsolatedWorld = () => new Promise(resolve => { finish = resolve; });
+  tab.contents.emit('dom-ready');
+  assert.equal(await tab.flush(), false);
+  const encrypt = vault.encryptString.bind(vault);
+  vault.encryptString = () => { throw new Error('simulated write failure'); };
+  tab.contents.executeJavaScriptInIsolatedWorld = original;
+  tab.editor.innerText = draft;
+  finish({ text: draft, scroll: null });
+  assert.equal(await tab.flush(), false);
+  assert.equal(store().read(page), undefined);
+  vault.encryptString = encrypt;
+  assert.equal(await tab.flush(), true);
+  assert.equal(store().read(page).text, draft);
 });
 
 test('旧配置缺省不开启，异常开关和时区拒绝；支持两种匿名地区响应格式', () => {

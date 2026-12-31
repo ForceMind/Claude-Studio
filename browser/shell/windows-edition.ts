@@ -17,7 +17,9 @@ function localDirectory(directory: string): string {
 
 function portableDirectory(directory: string): string {
   const root = localDirectory(directory);
-  if (!statSync(path.join(root, 'settings.json')).isFile() ||
+  const settings = statSync(path.join(root, 'settings.json'), { throwIfNoEntry: false }) ??
+    statSync(path.join(root, 'settings.json.bak'), { throwIfNoEntry: false });
+  if (!settings?.isFile() ||
       !statSync(path.join(root, 'electron')).isDirectory()) {
     throw new Error('目录中缺少 Claude Browser 的设置或浏览器资料。');
   }

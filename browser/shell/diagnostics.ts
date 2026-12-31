@@ -1,57 +1,34 @@
-import { resolveDeviceFingerprint, shortGpuName } from '../fingerprint.mjs';
 import type { InstanceSnapshot } from '../instances/protocol.ts';
-import { redactProxyUrl } from './model.ts';
-import type { Settings } from './model.ts';
+import type { Profile, Settings } from './model.ts';
 
-export type SanitizedBackup = {
-  schema: 1;
-  exportedAt: string;
-  note: string;
-  port: number | null;
-  idleHibernateMinutes: number;
-  profiles: Record<string, {
-    name?: string;
-    group?: string;
-    language: string;
-    zone: string;
-    mail: string;
-    proxyPort?: number | null;
-    proxyUrlRedacted?: string;
-    autoLocale?: boolean;
-    restoreSession?: boolean;
-    fingerprint?: Settings['profiles'][string]['fingerprint'];
-  }>;
-  mailboxes: Record<string, { name: string; url: string }>;
-};
+// Do not serialize user text, origins, URLs, endpoints or stable identifiers.
+// Only the type of connection is needed for troubleshooting.
+function mode(profile: Profile, settings: Settings) {
+  if (profile.proxyUrl) return profile.proxyUrl.startsWith('socks5:') ? 'socks5' : 'http';
+  return profile.proxyPort ? 'local' : settings.port ? 'shared' : 'unset';
+}
 
-export function buildSanitizedBackup(settings: Settings, now = new Date()): SanitizedBackup {
-  const profiles: SanitizedBackup['profiles'] = {};
-  for (const [id, profile] of Object.entries(settings.profiles)) {
-    profiles[id] = {
-      ...(profile.name ? { name: profile.name } : {}),
-      ...(profile.group ? { group: profile.group } : {}),
-      language: profile.language,
-      zone: profile.zone,
-      mail: profile.mail,
-      ...(profile.proxyPort ? { proxyPort: profile.proxyPort } : {}),
-      ...(profile.proxyUrl ? { proxyUrlRedacted: redactProxyUrl(profile.proxyUrl) } : {}),
-      ...(profile.autoLocale ? { autoLocale: true } : {}),
-      ...(profile.restoreSession ? { restoreSession: true } : {}),
-      ...(profile.fingerprint ? { fingerprint: structuredClone(profile.fingerprint) } : {})
+export function buildSanitizedBackup(settings: Settings, now = new Date()) {
+  const groups = new Map<string, number>();
+  const profiles = Object.values(settings.profiles).map((profile, index) => {
+    if (profile.group && !groups.has(profile.group)) groups.set(profile.group, groups.size + 1);
+    return {
+      id: index + 1,
+      group: profile.group ? groups.get(profile.group) : null,
+      language: profile.language === 'system' ? 'system' : new Intl.Locale(profile.language).baseName,
+      zone: profile.zone === 'system' ? 'system' : new Intl.DateTimeFormat('en', { timeZone: profile.zone }).resolvedOptions().timeZone,
+      proxyMode: mode(profile, settings),
+      autoLocale: !!profile.autoLocale,
+      restoreSession: !!profile.restoreSession,
+      localFontsRestricted: !profile.fingerprint?.localFontsOrigin,
+      limitClientHints: !!profile.fingerprint?.limitClientHints
     };
-  }
-  const mailboxes: SanitizedBackup['mailboxes'] = {};
-  for (const [id, mailbox] of Object.entries(settings.mailboxes)) {
-    mailboxes[id] = { name: mailbox.name, url: mailbox.url };
-  }
+  });
   return {
-    schema: 1,
-    exportedAt: now.toISOString(),
-    note: '脱敏配置备份：已移除代理账号密码、邮箱地址、Cookie 与登录凭据。',
-    port: settings.port,
+    schema: 2, exportedAt: now.toISOString(),
+    note: '匿名配置摘要。保留设置选项与分组关系，省略名称、地址、凭据及设备标识，不能恢复登录。',
     idleHibernateMinutes: settings.idleHibernateMinutes ?? 30,
-    profiles,
-    mailboxes
+    profiles, mailboxCount: Object.keys(settings.mailboxes).length
   };
 }
 
@@ -68,23 +45,11 @@ export function buildDiagnosticsReport(options: {
 }) {
   const { appVersion, electronVersion, chromiumVersion, platform, arch, isolatedInstances, settings, snapshots = [] } = options;
   const byId = new Map(snapshots.map(item => [item.accountId, item]));
-  const groups = new Map<string, number>();
-  const accounts = Object.entries(settings.profiles).map(([id, profile]) => {
-    const group = profile.group || '未分组';
-    groups.set(group, (groups.get(group) ?? 0) + 1);
+  const accounts = Object.entries(settings.profiles).map(([id, profile], index) => {
     const snap = byId.get(id);
-    const fp = resolveDeviceFingerprint(id, profile);
     return {
-      id: id.length > 8 ? id.slice(0, 8) + '…' : id,
-      group,
-      language: profile.language,
-      zone: profile.zone,
-      autoLocale: Boolean(profile.autoLocale),
-      restoreSession: Boolean(profile.restoreSession),
-      proxyMode: profile.proxyUrl ? redactProxyUrl(profile.proxyUrl) :
-        profile.proxyPort ? `127.0.0.1:${profile.proxyPort}` :
-        settings.port ? `shared:${settings.port}` : 'unset',
-      fingerprintSummary: `${fp.seed.slice(0, 8)} / ${shortGpuName(fp.webglRenderer)} / ${fp.hardwareConcurrency}c-${fp.deviceMemory}g / ${fp.screenWidth}x${fp.screenHeight}@${fp.devicePixelRatio}x`,
+      id: index + 1,
+      proxyMode: mode(profile, settings),
       limitClientHints: Boolean(profile.fingerprint?.limitClientHints),
       localFontsRestricted: !profile.fingerprint?.localFontsOrigin,
       instance: snap ? {
@@ -98,7 +63,7 @@ export function buildDiagnosticsReport(options: {
     };
   });
   return {
-    schema: 1,
+    schema: 2,
     generatedAt: (options.now ?? new Date()).toISOString(),
     note: '脱敏诊断报告：不包含账号邮箱、Cookie、浏览历史、代理凭据或本机绝对路径。',
     runtime: {
@@ -113,7 +78,7 @@ export function buildDiagnosticsReport(options: {
     counts: {
       accounts: accounts.length,
       mailboxes: Object.keys(settings.mailboxes).length,
-      groups: Object.fromEntries(groups)
+      groups: new Set(Object.values(settings.profiles).map(p => p.group).filter(Boolean)).size
     },
     accounts
   };

@@ -85,6 +85,7 @@ export type HostToWorkerMessage =
   | { type: 'eval'; id: string; tabId?: string; code: string }
   | { type: 'read-env'; id: string; tabId?: string }
   | { type: 'check-exit'; id: string }
+  | { type: 'prepare-hibernate'; id: string }
   | { type: 'shutdown' };
 
 export type WorkerToHostMessage =

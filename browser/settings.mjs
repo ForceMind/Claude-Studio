@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { constants } from 'node:fs';
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { checkLocalFontsOrigin } from './preferences.mjs';
@@ -225,27 +226,38 @@ function parseSettingsRaw(raw) {
   };
 }
 
-export async function loadSettings(root) {
+// Validation from the installer runs before the selected profile lock is held.
+export async function loadSettings(root, { repair = true, onRecovery = () => {} } = {}) {
   const file = path.join(root, 'settings.json');
-  const backup = file + '.bak';
   let raw;
+  let invalid;
   try { raw = await readFile(file, 'utf8'); }
-  catch (error) { if (error.code === 'ENOENT') return structuredClone(defaults); throw error; }
-  try {
-    return parseSettingsRaw(raw);
-  } catch (primaryError) {
-    // Only recover from backup if a valid backup exists; preserve original error if backup is missing/corrupt.
-    let backupRaw;
-    try { backupRaw = await readFile(backup, 'utf8'); }
-    catch { throw primaryError; }
-    try {
-      const recovered = parseSettingsRaw(backupRaw);
-      try { await rename(file, file + '.corrupt'); } catch { /* best-effort quarantine */ }
-      return recovered;
-    } catch {
-      throw primaryError;
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (raw !== undefined) {
+    try { return parseSettingsRaw(raw); }
+    catch (error) { invalid = error; }
+  }
+  let backup;
+  try { backup = await readFile(file + '.bak', 'utf8'); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    if (invalid) throw invalid;
+    return structuredClone(defaults);
+  }
+  const recovered = parseSettingsRaw(backup);
+  if (!repair) return recovered;
+  // Leave the original in place until the replacement is durable. Never rotate
+  // bad data onto the last good backup, even if quarantine already exists.
+  if (raw !== undefined) {
+    try { await copyFile(file, file + '.corrupt', constants.COPYFILE_EXCL); }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      await copyFile(file, file + '.' + randomUUID() + '.corrupt', constants.COPYFILE_EXCL);
     }
   }
+  await writeSettings(root, recovered, false);
+  onRecovery();
+  return recovered;
 }
 
 export function addProfile(settings, draft) {
@@ -278,12 +290,18 @@ export function removeProfile(settings, id) {
 }
 
 export async function saveSettings(root, settings) {
+  await writeSettings(root, settings, true);
+}
+
+async function writeSettings(root, settings, rotate) {
   await mkdir(root, { recursive: true });
   const file = path.join(root, 'settings.json');
   const temp = path.join(root, randomUUID() + '.tmp');
   try {
     await writeFile(temp, JSON.stringify(settings, null, 2), { flag: 'wx', flush: true });
-    try { await copyFile(file, file + '.bak'); } catch { /* best-effort backup before atomic replace */ }
+    if (rotate) {
+      try { await copyFile(file, file + '.bak'); } catch { /* best-effort backup before atomic replace */ }
+    }
     await rename(temp, file);
   } finally {
     await rm(temp, { force: true });

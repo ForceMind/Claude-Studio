@@ -138,7 +138,8 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
   let timer: ReturnType<typeof setInterval> | undefined;
   let warned = false, stopped = false, ready = false, active = true, disabled = false;
   let retryUntil = 0;
-  const warn = () => { if (!warned) warning(); warned = true; };
+  let unsaved = false;
+  const warn = () => { unsaved = true; if (!warned) warning(); warned = true; };
   function stopTimer() {
     if (!timer) return;
     clearInterval(timer);
@@ -185,6 +186,7 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
       try {
         store.write(data);
         last = encoded;
+        unsaved = false;
       } catch {
         warn();
         if (!vault.isEncryptionAvailable()) {
@@ -204,13 +206,17 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
     }
     return running;
   }
-  async function flush(): Promise<void> {
-    if (stopped || disabled) return;
+  async function flush(): Promise<boolean> {
+    if (stopped || disabled) return false;
     let expiry: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([
-        (async () => { if (running) await running; await tick(); })(),
-        new Promise<void>(resolve => { expiry = setTimeout(resolve, 1100); })
+      return await Promise.race([
+        (async () => {
+          if (running) await running;
+          await tick();
+          return !unsaved && !disabled && !stopped;
+        })(),
+        new Promise<boolean>(resolve => { expiry = setTimeout(() => resolve(false), 1100); })
       ]);
     } finally { clearTimeout(expiry); }
   }

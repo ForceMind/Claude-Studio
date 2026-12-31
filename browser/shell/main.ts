@@ -13,7 +13,7 @@ import { resolveDeviceFingerprint } from '../fingerprint.mjs';
 import { startRelay } from '../relay.mjs';
 import { detectWindowsProxyPort } from './proxy-detection';
 import { AccountNetwork, securePreferences } from './network';
-import { address, compareRenderers, effectiveProxyPort, effectiveProxyTarget, environmentWidth, home, linkedTabMode, maxTabs, profileName, restorableURL, sameAccountEnvironment, webURL } from './model';
+import { address, compareInstanceRenderers, compareRenderers, effectiveProxyPort, effectiveProxyTarget, environmentWidth, home, linkedTabMode, maxTabs, profileName, restorableURL, sameAccountEnvironment, webURL } from './model';
 import { buildDiagnosticsReport, buildSanitizedBackup } from './diagnostics';
 import { configuredPageEnvironment, decodePageEnvironment } from './environment';
 import { isClaudeSite, isMailboxSpace, mailboxSpaceKey, restorableHandoffURL, transferableClaudeURL } from './mailbox-route';
@@ -160,24 +160,15 @@ function activeEnvironment(): ShellState['environment'] {
     const spaceKey = pageSpace(account, activeTab.mailboxId);
     const snap = instances.has(spaceKey) ? instances.snapshot(spaceKey) : undefined;
     const tabInfo = snap?.tabs.find(item => item.id === tabId);
-    const pageOrigin = activeTab.mailboxId || snap?.status !== 'running' ? undefined : webURL(tabInfo?.url ?? activeTab.url)?.origin;
+    const pageOrigin = activeTab.mailboxId || snap?.status !== 'running' || !tabInfo?.rendererPid ||
+      tabInfo.loading || tabInfo.error ? undefined : webURL(tabInfo.url)?.origin;
     const application = activeTab.mailboxId ? 'mailbox' : snap?.status === 'crashed' ? 'failed' :
-      snap?.status === 'running' ? 'applied' : 'pending';
+      tabInfo?.error ? 'failed' : pageOrigin ? 'applied' : 'pending';
     const page: PageCheck = activeTab.mailboxId ? { state: 'mailbox' } :
       snap?.status !== 'running' ? { state: 'unavailable' } :
       (pageOrigin && instancePageEnv.get(tabId)) || { state: 'idle' };
-    const runningAccountPids = new Map<Account, number>();
-    for (const item of instances.snapshots()) {
-      if (!item.accountId.startsWith('mailbox:') && item.status === 'running' && item.pid) {
-        runningAccountPids.set(item.accountId, item.pid);
-      }
-    }
-    const others = [...runningAccountPids.entries()].filter(([id]) => id !== account);
-    const currentPid = runningAccountPids.get(account);
     const renderers = application === 'mailbox' ? 'mailbox' :
-      application === 'applied' && currentPid && others.length
-        ? compareRenderers(account, [...runningAccountPids.entries()])
-        : 'pending';
+      application === 'applied' ? compareInstanceRenderers(account, instances.snapshots()) : 'pending';
     const effectiveTarget = effectiveProxyTarget(activeTab.mailboxId ? undefined : settings.profiles[account], settings.port);
     const status: ShellState['status'] = !effectiveTarget ? 'unset' :
       !activeTab.mailboxId && locales.get(account)?.starting ? 'connecting' :
@@ -194,10 +185,11 @@ function activeEnvironment(): ShellState['environment'] {
       versions: { electron: process.versions.electron, chromium: process.versions.chrome },
       status,
       hibernations: snap?.hibernations ?? 0,
-      ...localeStatus(account, instanceExits.get(account) ?? { state: 'unmeasured' })
+      ...localeStatus(account, instanceExits.get(spaceKey) ?? { state: 'unmeasured' })
     };
   }
   const entry = live.get(tabId);
+  const spaceKey = pageSpace(account, selected().mailboxId);
   const pageOrigin = readyPageOrigin(entry);
   const application = selected().mailboxId ? 'mailbox' : failures.has(tabId) ? 'failed' :
     !entry || pending.has(tabId) || entry.startingNativeNavigation ? 'pending' :
@@ -219,8 +211,8 @@ function activeEnvironment(): ShellState['environment'] {
     clientHintsScope: application !== 'applied' ? undefined :
       typeof entry?.space.session.setRestrictHighEntropyUserAgentHints === 'function' ? 'native' : 'page',
     versions: { electron: process.versions.electron, chromium: process.versions.chrome },
-    status: network.status(account, effectiveProxyTarget(settings.profiles[account], settings.port)),
-    ...localeStatus(account, network.exits.read(account))
+    status: network.status(spaceKey, effectiveProxyTarget(selected().mailboxId ? undefined : settings.profiles[account], settings.port)),
+    ...localeStatus(account, network.exits.read(spaceKey))
   };
 }
 
@@ -349,7 +341,11 @@ function readActivePageEnvironment(refresh = false): void {
     if (activeTab.mailboxId) return;
     const spaceKey = pageSpace(account, undefined);
     const snap = instances.has(spaceKey) ? instances.snapshot(spaceKey) : undefined;
-    if (snap?.status !== 'running') return;
+    const active = snap?.tabs.find(item => item.id === tabId);
+    if (snap?.status !== 'running' || !active?.rendererPid || active.error || active.loading || !webURL(active.url)) {
+      instancePageEnv.delete(tabId);
+      return;
+    }
     const prev = instancePageEnv.get(tabId);
     if (prev && (!refresh || prev.state === 'checking')) return;
     const attempt: PageCheck = { state: 'checking' };
@@ -908,11 +904,12 @@ function matchLocale(id: Account, target: number | string, manualTab?: string): 
     task.exit = { state: 'failed', checkedAt: Date.now() };
     task.region = undefined;
   }).finally(() => {
-    if (!valid()) return;
     task.starting = false;
     const resume = task.resume;
     task.resume = undefined;
-    resume?.();
+    if (closing || locales.get(id) !== task) return;
+    if (!valid()) locales.delete(id);
+    if (settings.profiles[id]) resume?.();
     publish();
   });
   return task;
@@ -1310,9 +1307,9 @@ async function updateSettings(id: Account, port: number, draft: Profile, match?:
   panel = null;
   if (preferencesChanged && id === account) environmentOpen = true;
   // A setting can be edited while viewing another account or a shared mailbox.
-  const nextPort = effectiveProxyPort(profile, port);
-  if (profile.autoLocale && nextPort && !locales.has(id) && (id !== account || selected().mailboxId))
-    matchLocale(id, nextPort);
+  const nextTarget = effectiveProxyTarget(profile, port);
+  if (profile.autoLocale && nextTarget && !locales.has(id) && (id !== account || selected().mailboxId))
+    matchLocale(id, nextTarget);
   win?.setTitle(accountLabel() + ' · Claude Browser');
   refreshMenu();
   showTab();
@@ -1484,37 +1481,39 @@ async function dispatch(command: Command): Promise<void> {
       } else publish();
       break;
     }
-    case 'check-exit':
+    case 'check-exit': {
       if (!environmentVisible() || command.id !== account || command.tabId !== workspace().active)
         throw new Error('环境卡已切换，请在当前账户重新检测。');
+      const key = pageSpace(account, tab.mailboxId);
       readActivePageEnvironment(true);
       if (settings.profiles[account].autoLocale && !tab.mailboxId) {
         const proxyTarget = effectiveProxyTarget(settings.profiles[account], settings.port);
         if (proxyTarget && locales.get(account)?.exit.state !== 'checking') matchLocale(account, proxyTarget, tab.id);
       } else if (instances) {
-        const snap = instances.has(account) ? instances.snapshot(account) : undefined;
-        if (snap?.status === 'running' && snap.proxyOnline !== false && instanceExits.get(account)?.state !== 'checking') {
-          const targetAccount = account;
+        const snap = instances.has(key) ? instances.snapshot(key) : undefined;
+        if (snap?.status === 'running' && snap.proxyOnline !== false && instanceExits.get(key)?.state !== 'checking') {
+          const targetAccount = key;
           const pendingExit: ExitState = { state: 'checking' };
           instanceExits.set(targetAccount, pendingExit);
           void instances.checkExit(targetAccount).then(
             address => {
               if (instanceExits.get(targetAccount) !== pendingExit) return;
               instanceExits.set(targetAccount, { state: 'checked', address, checkedAt: Date.now() });
-              if (account === targetAccount && environmentVisible()) publish();
+              if (pageSpace(account, selected().mailboxId) === targetAccount && environmentVisible()) publish();
             },
             () => {
               if (instanceExits.get(targetAccount) !== pendingExit) return;
               instanceExits.set(targetAccount, { state: 'failed', checkedAt: Date.now() });
-              if (account === targetAccount && environmentVisible()) publish();
+              if (pageSpace(account, selected().mailboxId) === targetAccount && environmentVisible()) publish();
             }
           );
         }
-      } else if (network.status(account, effectiveProxyTarget(settings.profiles[account], settings.port)) === 'online') {
-        network.checkExit(account);
+      } else if (network.status(key, effectiveProxyTarget(tab.mailboxId ? undefined : settings.profiles[account], settings.port)) === 'online') {
+        network.checkExit(key);
       }
       publish();
       break;
+    }
     case 'settings':
       if (typeof command.open !== 'boolean') throw new Error('无效的设置操作。');
       if (panel !== 'settings') settingsDirty = false;
@@ -1533,7 +1532,7 @@ async function dispatch(command: Command): Promise<void> {
       });
       if (picked.canceled || !picked.filePath) break;
       await writeFile(picked.filePath, JSON.stringify(buildSanitizedBackup(settings), null, 2), 'utf8');
-      notify('已导出脱敏配置备份（不含密码、Cookie 与邮箱地址）。');
+      notify('已导出匿名配置摘要，不含名称、网址、代理地址和设备标识，不能用于恢复登录。');
       break;
     }
     case 'export-diagnostics': {
@@ -1867,7 +1866,7 @@ async function pickInstalledData(localRoot: string): Promise<boolean> {
     let portableRoot: string;
     try {
       portableRoot = choosePortableDirectory(selected.filePaths[0]);
-      await loadSettings(portableRoot);
+      await loadSettings(portableRoot, { repair: false });
     } catch {
       await dialog.showMessageBox({ type: 'warning', title: 'Claude Browser',
         message: '无法读取所选目录的资料。请选择便携版所在的目录，或其中的 .browser-local 文件夹。' });
@@ -1912,13 +1911,15 @@ async function start(): Promise<void> {
   }
   session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
     (_details, callback) => callback({ cancel: true }));
-  settings = await loadSettings(root);
+  let recoveredSettings = false;
+  settings = await loadSettings(root, { onRecovery: () => { recoveredSettings = true; } });
   if (!Object.hasOwn(settings.profiles, account)) account = Object.keys(settings.profiles)[0];
   saved = loadState(root, Object.keys(settings.profiles), settings.mailboxes);
   for (const [id, work] of Object.entries(saved.workspaces)) {
+    // A backup can predate the user's opt-in. Only explicit disable/reset clears all drafts.
+    if (recoveredSettings || !settings.profiles[id].restoreSession) continue;
     try {
-      pruneRecovery(root, id, settings.profiles[id].restoreSession ?
-        [...work.tabs, ...work.closed].filter(tab => !tab.mailboxId).map(tab => tab.id) : []);
+      pruneRecovery(root, id, [...work.tabs, ...work.closed].filter(tab => !tab.mailboxId).map(tab => tab.id));
     } catch { recoveryWarning(id); }
   }
   if (isolatedInstances) {
@@ -1937,6 +1938,8 @@ async function start(): Promise<void> {
         dispatchViaMain: true
       }),
       onChange: publish,
+      // With the React chooser, the shell owns the pending selection.
+      holdForShell: id => !!claudeLink && (id === claudeLink.source || id === mailboxSpaceKey(claudeLink.mailboxId)),
       onClaudeLink: ({ spaceKey, tabId, url }) => {
         const mailboxId = spaceKey.slice('mailbox:'.length);
         const ownerEntry = Object.entries(saved.workspaces).find(([, work]) =>

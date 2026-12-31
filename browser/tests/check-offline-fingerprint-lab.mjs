@@ -1,7 +1,10 @@
-// 100% Offline, Zero-Leak, Zero-Internet Fingerprint Browser Full-Dimension Simulation Lab.
+// Offline application lab. Scope is limited to requests seen by the synthetic servers.
 // Runs real isolated Electron browser instances against loopback-only HTTPS virtual origins
 // routed through authenticated SOCKS5 (ATYP=0x03) and authenticated HTTP proxies.
-// Zero real accounts, zero external network calls, zero host DNS leaks.
+// No host-level DNS or interface capture. All test accounts are synthetic.
+import { historical, runReference, workerEntry } from './fixtures/media-reference.mjs';
+import { checkBusyAccount, checkMailRouting } from './fixtures/offline-scenarios.mjs';
+import { contentProbe } from './fixtures/native-content.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
@@ -21,6 +24,12 @@ const electronArg = process.argv.find(arg => arg.startsWith('--electron='));
 const executable = electronArg ? electronArg.slice('--electron='.length) : electron;
 const isExperimental = Boolean(electronArg);
 
+const suite = historical ? 'historical media control' : '0.13 native content';
+process.on('uncaughtExceptionMonitor', error => {
+  const outcome = /INCOMPLETE|timeout|timed out/i.test(error.message) ? 'INCOMPLETE' : 'FAIL';
+  console.error('OFFLINE-LAB', suite, outcome);
+});
+console.log('OFFLINE-LAB start', suite);
 const parent = path.join(root, '.prototype');
 await mkdir(parent, { recursive: true });
 const tempDir = await mkdtemp(path.join(parent, 'offline-fp-lab-'));
@@ -64,6 +73,8 @@ new X509Certificate(certBuf);
 
 const acceptCH = 'Sec-CH-UA-Arch, Sec-CH-UA-Bitness, Sec-CH-UA-Platform-Version';
 const seenRequests = [];
+let pendingStream;
+let pendingUpload;
 
 const workerJs = `
 self.onmessage = async (event) => {
@@ -153,6 +164,24 @@ const httpsServer = https.createServer({ key: keyBuf, cert: certBuf }, (req, res
   res.setHeader('Accept-CH', acceptCH);
   res.setHeader('Cache-Control', 'no-store');
 
+  if (urlObj.pathname === '/upload' && req.method === 'POST') {
+    let received = 0;
+    req.on('data', bytes => {
+      received += bytes.length;
+      if (!pendingUpload) {
+        req.pause();
+        pendingUpload = req;
+      }
+    });
+    req.once('end', () => res.end(String(received)));
+    return;
+  }
+  if (urlObj.pathname === '/stream') {
+    pendingStream = res;
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.write('start-');
+    return;
+  }
   if (urlObj.pathname === '/worker.js') {
     res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
     res.end(workerJs);
@@ -356,7 +385,7 @@ const mailUrl = `https://mail-sim.test:${httpsPort}/`;
 const manager = new InstanceManager({
   dataRoot: dataDir,
   proxyPort: mailPort,
-  idleTimeoutMs: 5_000,
+  idleTimeoutMs: 30_000,
   accounts: [
     {
       accountId: 'A',
@@ -385,7 +414,7 @@ const manager = new InstanceManager({
   ],
   spawnWorker: createElectronWorkerSpawner({
     electronExecutable: executable,
-    workerEntryPath: path.join(root, 'dist-app', 'main.cjs'),
+    workerEntryPath: await workerEntry(root, tempDir),
     dispatchViaMain: true,
     trustedCertPemPath: certPem,
     trustedHosts: HOSTS
@@ -508,18 +537,27 @@ function fullProbeScript(accountTag, writeStorage) {
     out.httpEcho = await (await fetch('/echo', { cache: 'no-store' })).json();
 
     // 7. WebRTC local/host IP leak probe
-    out.webrtcCandidates = await new Promise(resolve => {
-      const cands = [];
-      try {
-        const pc = new RTCPeerConnection({ iceServers: [] });
-        pc.createDataChannel('probe');
-        pc.onicecandidate = e => {
-          if (e.candidate && e.candidate.candidate) cands.push(e.candidate.candidate);
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    let timer;
+    try {
+      const candidates = [];
+      const gathered = new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('INCOMPLETE: ICE gathering timeout')), 8000);
+        pc.onicecandidate = event => {
+          if (!event.candidate) resolve(candidates);
+          else if (event.candidate.candidate) candidates.push(event.candidate.candidate);
         };
-        pc.createOffer().then(o => pc.setLocalDescription(o)).catch(() => {});
-        setTimeout(() => { try { pc.close(); } catch {} resolve(cands); }, 450);
-      } catch { resolve(cands); }
-    });
+        pc.onicegatheringstatechange = () => {
+          if (pc.iceGatheringState === 'complete') resolve(candidates);
+        };
+      });
+      pc.createDataChannel('probe');
+      const offer = pc.createOffer().then(description => pc.setLocalDescription(description));
+      out.webrtcCandidates = (await Promise.all([gathered, offer]))[0];
+    } finally {
+      clearTimeout(timer);
+      pc.close();
+    }
 
     // 8. Dedicated Worker (CPU, Mem, Lang, Zone, WebGL, OffscreenCanvas)
     out.worker = await new Promise((resolve, reject) => {
@@ -617,6 +655,20 @@ try {
   await manager.activate('B', { focus: false });
   const b1 = await manager.evalInPage('B', fullProbeScript('TOKEN_B', true));
 
+  const content = [];
+  if (!historical) {
+    for (const id of ['A', 'B']) {
+      await manager.activate(id, { focus: false });
+      const result = await manager.evalInPage(id, contentProbe);
+      assert.equal(result.png, 3);
+      assert.equal(result.zooms, 4);
+      assert.equal(result.offsets, 4);
+      assert.ok(Number.isInteger(result.voices) && result.voices >= 0);
+      content.push(result);
+    }
+    console.log('NATIVE-CONTENT', JSON.stringify(content));
+  }
+
   // Verify Shared Mailbox storage isolation & Claude magic link interception
   await manager.activate('mailbox:shared-1', { focus: false });
   const mailStorage = await manager.evalInPage('mailbox:shared-1', `({
@@ -626,13 +678,14 @@ try {
   assert.equal(mailStorage.cookie, '', 'Shared mailbox must not see Account A/B cookies');
   assert.equal(mailStorage.localStorage, null, 'Shared mailbox must not see Account A/B localStorage');
 
-  // Trigger a Claude login magic link inside mailbox -> must be intercepted by InstanceManager
-  await manager.evalInPage('mailbox:shared-1', `void window.open('https://claude.ai/login?token=offline-magic', '_blank');`);
-  let linkDeadline = Date.now() + 4000;
-  while (!manager.claudeLink && Date.now() < linkDeadline) await new Promise(r => setTimeout(r, 50));
-  assert.ok(manager.claudeLink, 'Mailbox Claude link must be intercepted by trusted shell');
-  assert.equal(manager.claudeLink.url, 'https://claude.ai/login?token=offline-magic');
-  await manager.resolveClaudeLink(manager.claudeLink.id); // cancel cleanly
+  // Exercise all three decisions and observe synthetic account storage at the destination.
+  const snapshots = manager.snapshots();
+  assert.equal(snapshots.length, 3);
+  assert.ok(snapshots.every(s => s.status === 'running' && s.pid > 0 && s.userDataDir));
+  assert.equal(new Set(snapshots.map(s => s.pid)).size, 3);
+  assert.equal(new Set(snapshots.map(s => path.resolve(s.userDataDir).toLowerCase())).size, 3);
+  await checkMailRouting(manager, mainUrl, mailUrl, seenRequests);
+  await checkBusyAccount(manager, () => pendingStream, () => pendingUpload);
 
   // Switch back to A so B is hidden in background, then hibernate B and wake it up!
   await manager.activate('A', { focus: false });
@@ -676,12 +729,16 @@ try {
   assert.equal(b1.iframe.webglRenderer, fpB.webglRenderer, 'Account B Iframe WebGL must match Main Document');
   assert.equal(a1.canvasStable, true);
   assert.equal(b1.canvasStable, true);
-  assert.notEqual(sha16(a1.canvasHash), sha16(b1.canvasHash), 'Main Canvas 2D must differ between A and B');
+  if (historical) assert.notEqual(sha16(a1.canvasHash), sha16(b1.canvasHash), 'Main Canvas 2D must differ between A and B');
+  else assert.equal(sha16(a1.canvasHash), sha16(b1.canvasHash), 'same lossless PNG for identical source pixels');
   assert.equal(a1.worker.offscreenStable, true);
   assert.equal(b1.worker.offscreenStable, true);
-  assert.notEqual(a1.worker.offscreenCanvasHash, b1.worker.offscreenCanvasHash, 'Worker OffscreenCanvas must differ between A and B');
-  assert.notEqual(a1.audioSum, b1.audioSum, 'AudioBuffer getChannelData must differ between A and B');
-  assert.notEqual(a1.audioCopySum, b1.audioCopySum, 'AudioBuffer copyFromChannel must differ between A and B');
+  if (historical) assert.notEqual(a1.worker.offscreenCanvasHash, b1.worker.offscreenCanvasHash, 'Worker OffscreenCanvas must differ between A and B');
+  else assert.equal(a1.worker.offscreenCanvasHash, b1.worker.offscreenCanvasHash, 'same worker pixels');
+  if (historical) assert.notEqual(a1.audioSum, b1.audioSum, 'AudioBuffer getChannelData must differ between A and B');
+  else assert.equal(a1.audioSum, b1.audioSum, 'same audio samples');
+  if (historical) assert.notEqual(a1.audioCopySum, b1.audioCopySum, 'AudioBuffer copyFromChannel must differ between A and B');
+  else assert.equal(a1.audioCopySum, b1.audioCopySum, 'same copied samples');
   assert.equal(a1.mediaDevices.length, 2);
   assert.equal(b1.mediaDevices.length, 2);
   assert.notEqual(a1.mediaDevices[0].groupId, b1.mediaDevices[0].groupId, 'MediaDevices groupId must be isolated per account');
@@ -707,21 +764,36 @@ try {
   assert.equal(b1.webgl.varyingVectors, 32);
   assert.equal(a1.webgl.stable3d, true);
   assert.equal(b1.webgl.stable3d, true);
-  assert.notEqual(a1.webgl.hash3d, b1.webgl.hash3d, 'WebGL 3D readPixels hash must differ between A and B');
+  if (historical) assert.notEqual(a1.webgl.hash3d, b1.webgl.hash3d, 'WebGL 3D readPixels hash must differ between A and B');
+  else assert.equal(a1.webgl.hash3d, b1.webgl.hash3d, 'same readback for identical WebGL pixels');
   assert.equal(a1.worker.webgl3dStable, true);
   assert.equal(b1.worker.webgl3dStable, true);
   assert.equal(a1.webgl.hash3d, a1.worker.webgl3dHash, 'Account A Main & Worker 3D readPixels hash must match');
   assert.equal(b1.webgl.hash3d, b1.worker.webgl3dHash, 'Account B Main & Worker 3D readPixels hash must match');
-  assert.notEqual(a1.measureTextWidth, b1.measureTextWidth, 'Canvas measureText font width must differ between A and B');
-  assert.notEqual(a1.worker.measureTextWidth, b1.worker.measureTextWidth, 'Worker OffscreenCanvas measureText must differ');
-  assert.notEqual(a1.rangeWidth, b1.rangeWidth, 'Range DOMRect font width must differ between A and B');
+  if (historical) {
+    assert.notEqual(a1.measureTextWidth, b1.measureTextWidth, 'Canvas measureText font width must differ between A and B');
+    assert.notEqual(a1.worker.measureTextWidth, b1.worker.measureTextWidth, 'Worker OffscreenCanvas measureText must differ');
+    assert.notEqual(a1.rangeWidth, b1.rangeWidth, 'Range DOMRect font width must differ between A and B');
+  } else {
+    for (const page of [a1, b1, bAfterWake]) {
+      for (const value of [page.rangeWidth, page.measureTextWidth, page.worker.measureTextWidth]) {
+        assert.ok(Number.isFinite(value) && value > 0, 'valid layout and worker text measurements');
+      }
+      assert.ok(Number.isFinite(page.audioSum) && page.audioSum !== 0);
+      assert.equal(page.audioSum, page.audioCopySum, 'copyFromChannel returns original samples');
+      assert.ok(Number.isFinite(page.audioBaseLatency) && page.audioBaseLatency >= 0);
+      assert.ok(Array.isArray(page.speechVoices));
+    }
+  }
   assert.notEqual(a1.storageQuota, b1.storageQuota, 'Disk storage quota must differ between A and B');
   assert.equal(a1.storageQuota, a1.worker.storageQuota, 'Account A Main & Worker disk quota must match');
   assert.equal(b1.storageQuota, b1.worker.storageQuota, 'Account B Main & Worker disk quota must match');
   assert.notDeepEqual(a1.battery, b1.battery, 'Battery profile must differ between desktop A and laptop B');
-  assert.equal(a1.speechVoices[0]?.lang, 'en-US', 'Account A speech voices match en-US (no host language leak)');
-  assert.equal(b1.speechVoices[0]?.lang, 'ja-JP', 'Account B speech voices match ja-JP (no host language leak)');
-  assert.notEqual(a1.audioBaseLatency, b1.audioBaseLatency, 'AudioContext baseLatency must differ between A and B');
+  if (historical) {
+    assert.equal(a1.speechVoices[0]?.lang, 'en-US', 'Account A speech voices match en-US (no host language leak)');
+    assert.equal(b1.speechVoices[0]?.lang, 'ja-JP', 'Account B speech voices match ja-JP (no host language leak)');
+    assert.notEqual(a1.audioBaseLatency, b1.audioBaseLatency, 'AudioContext baseLatency must differ between A and B');
+  }
 
   // 2. Language, Timezone, Client Hints, Fonts
   assert.equal(a1.language, 'en-US'); assert.equal(a1.worker.language, 'en-US'); assert.equal(a1.iframe.language, 'en-US');
@@ -761,14 +833,24 @@ try {
   assert.equal(bAfterWake.worker.offscreenCanvasHash, b1.worker.offscreenCanvasHash, 'Worker OffscreenCanvas identical after hibernate & wake');
   assert.equal(bAfterWake.audioSum, b1.audioSum, 'Audio fingerprint identical after hibernate & wake');
 
-  // 6. Proxy & Zero-DNS-Leak Audit
+  // 6. Audit the observed proxy traffic, without inferring host DNS behavior.
+  assert.ok(seenRequests.length > 0 && seenRequests.every(item => HOSTS.includes(item.host)));
+  for (const host of HOSTS) assert.ok(seenRequests.some(item => item.host === host), 'fixture reached: ' + host);
+  for (const page of [a1, b1, bAfterWake]) {
+    assert.ok(page.canvasHash.startsWith('data:image/png'));
+    assert.ok(page.worker.offscreenCanvasHash != null && page.webgl.hash3d != null);
+    assert.ok(page.battery && page.storageQuota > 0 && Array.isArray(page.webrtcCandidates));
+  }
   assert.ok(socksAudit.authOk >= 1 && socksAudit.authFail === 0, 'Account A authenticated SOCKS5 verified');
   assert.ok(socksAudit.atyp3Count >= 1 && socksAudit.nonAtyp3Count === 0, 'Account A SOCKS5 strictly uses ATYP=0x03 remote domain resolution');
   assert.ok(httpAudit.authOk >= 1 && httpAudit.authFail === 0, 'Account B authenticated HTTP proxy verified');
 
   console.log(JSON.stringify({
     engine: isExperimental ? 'experimental-electron-45.4.1' : 'official-electron-45.4.1',
-    offlineZeroExternalTraffic: true,
+    suite,
+    outcome: 'PASS',
+    fixtureRequests: seenRequests.length,
+    scope: 'Loopback fixture requests, application-level proxies and completed local ICE collection only',
     clientHintsScopeA: manager.snapshot('A').clientHintsScope,
     clientHintsScopeB: manager.snapshot('B').clientHintsScope,
     scorecard: {
@@ -780,20 +862,30 @@ try {
       matchMediaDprAndScreenSelfConsistency: 'PASS',
       batteryProfileIsolation: 'PASS',
       storageQuotaDiskSizeIsolation: 'PASS',
-      speechVoicesLanguageIsolation: 'PASS',
-      audioHardwareAndWaveformIsolation: 'PASS',
+      ...(historical ? {
+        historicalVoiceAndLatencyAssertions: 'PASS',
+        historicalMediaDifferences: 'PASS'
+      } : {
+        decodedPNGAndAudioCopies: 'PASS',
+        chineseSelectionAndEditing: 'PASS',
+        speechApiAndDefaultVoice: 'PASS',
+        voiceAssignment: content.every(x => x.voices > 0) ? 'PASS' : 'SKIP: no installed voice',
+        physicalImeAndSpeaker: 'SKIP: no physical interaction'
+      }),
       antiLieToStringAndOwnKeysCheck: 'PASS',
-      canvas2DAndAudioDeterminismAndIsolation: 'PASS',
+      canvasAndAudioRepeatability: 'PASS',
       mediaDevicesTopologyIsolation: 'PASS',
       languageTimezoneAndAcceptLanguage: 'PASS',
       uaClientHintsHttpAndJsRestriction: 'PASS',
       localFontsPermissionBlocked: 'PASS',
-      webrtcZeroIpv4Leak: 'PASS',
+      noIpv4InCompletedLocalIce: 'PASS',
       fourLayerStorageIsolation_Cookie_LS_IDB_Cache: 'PASS',
-      socks5AuthRemoteDnsZeroHostLeak: 'PASS',
+      socks5AuthenticatedDomainRequests: 'PASS',
+      hostDnsAndExternalTraffic: 'SKIP: no system capture',
       httpAuthProxyIsolation: 'PASS',
       proxyOutageFailClosedNoBypass: 'PASS',
-      sharedMailboxIsolationAndClaudeLinkHandoff: 'PASS',
+      sharedMailboxIsolationAndSyntheticCancelAB: 'PASS',
+      openPopupAndActiveTransferPreventSleep: 'PASS',
       oauthPopupFlowAndCallback: 'PASS',
       idleHibernationAndDeterministicWakeup: 'PASS'
     },
@@ -801,7 +893,8 @@ try {
       accountASocks5AuthConnections: socksAudit.authOk,
       accountASocks5RemoteDomainAtyp3: socksAudit.atyp3Count,
       accountBHttpAuthConnections: httpAudit.authOk,
-      webrtcIpv4Leaks: leakedIpsA.length + leakedIpsB.length,
+      collectedIceCandidates: a1.webrtcCandidates.length + b1.webrtcCandidates.length,
+      observedIpv4Candidates: leakedIpsA.length + leakedIpsB.length,
       accountBProcessChangeOnHibernateWake: `${pidBBeforeHibernate} -> ${pidBAfterWake}`
     },
     applicationLevelBoundaries: [
@@ -811,11 +904,15 @@ try {
     ]
   }, null, 2));
 } finally {
-  await manager.shutdownAll().catch(() => {});
+  pendingStream?.end();
+  pendingUpload?.resume();
+  await manager.shutdownAll();
   for (const s of socksSockets) s.destroy();
   if (socksProxy.listening) await new Promise(resolve => socksProxy.close(resolve));
   await new Promise(resolve => httpAuthProxy.close(resolve));
   await new Promise(resolve => mailProxy.close(resolve));
   await new Promise(resolve => httpsServer.close(resolve));
-  await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  await rm(tempDir, { recursive: true, force: true });
 }
+
+runReference();

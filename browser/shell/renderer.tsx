@@ -162,6 +162,7 @@ function SettingsPanel({ state, send }: {
       setId(next);
       setForm(accountSettingsForm(state.settings.profiles[next], next));
       setPort(state.settings.port?.toString() ?? '');
+      setIdleMinutes(String(state.settings.idleHibernateMinutes ?? 30));
       setProxyHint('');
       setFontError('');
       setSaveError('');
@@ -341,7 +342,7 @@ function SettingsPanel({ state, send }: {
         </label>}
       <div className="proxy-input-row">
         <p className="hint" style={{ margin: 0, flex: 1 }}>
-          独立设备指纹（种子 <code>{form.device.seed.slice(0, 8)}</code>）：{shortGpuName(form.device.webglRenderer)} · {form.device.hardwareConcurrency} 核 / {form.device.deviceMemory} GB · {form.device.screenWidth}×{form.device.screenHeight} @{form.device.devicePixelRatio}x · Canvas/Audio 独立噪声
+          独立设备指纹（种子 <code>{form.device.seed.slice(0, 8)}</code>）：{shortGpuName(form.device.webglRenderer)} · {form.device.hardwareConcurrency} 核 / {form.device.deviceMemory} GB · {form.device.screenWidth}×{form.device.screenHeight} @{form.device.devicePixelRatio}x · 图片与音频原生读写
         </p>
         <button className="secondary" type="button" disabled={busy}
           onClick={() => setForm({ ...form, device: generateDeviceFingerprint() })}>
@@ -364,6 +365,8 @@ function SettingsPanel({ state, send }: {
       <legend>资源管理与脱敏诊断</legend>
       <label>后台空闲账号自动休眠
         <select value={idleMinutes} onChange={e => setIdleMinutes(e.target.value)}>
+          {![0, 10, 30, 60].includes(Number(idleMinutes)) &&
+            <option value={idleMinutes}>{idleMinutes} 分钟后休眠（已保存）</option>}
           <option value="0">关闭（保持后台运行）</option>
           <option value="10">10 分钟后休眠</option>
           <option value="30">30 分钟后休眠（默认）</option>
@@ -373,7 +376,7 @@ function SettingsPanel({ state, send }: {
       <p className="hint">仅休眠隐藏且无在途请求的后台账号进程以释放内存，切回时自动恢复。</p>
       <div className="profile-actions">
         <button className="secondary" type="button" disabled={busy}
-          onClick={() => void manage({ type: 'export-backup' })}>导出脱敏配置备份</button>
+          onClick={() => void manage({ type: 'export-backup' })}>导出匿名配置摘要</button>
         <button className="secondary" type="button" disabled={busy}
           onClick={() => void manage({ type: 'export-diagnostics' })}>导出诊断报告</button>
       </div>
@@ -601,7 +604,7 @@ function EnvironmentCard({ state, environment, send }: {
         <div className="environment-verdict" role="status" data-match={verdict === '网页一致'}>
           <span>已保存</span>
           <span>{{ pending: '待应用', failed: '应用失败', applied: '已应用', mailbox: '不适用' }[environment.application]}</span>
-          <span>{verdict}</span>
+          <span>{verdict === '网页一致' ? '四项已验证' : verdict}</span>
         </div>
         <table className="environment-comparison">
           <thead><tr><th>检测项</th><th>已保存</th><th>当前网页</th></tr></thead>
@@ -634,13 +637,13 @@ function EnvironmentCard({ state, environment, send }: {
         const sameSeedCount = otherEntries.filter(([otherId, otherProfile]) =>
           resolveDeviceFingerprint(otherId, otherProfile).seed === fp.seed).length;
         return <div>
-          <dt>设备指纹</dt>
+          <dt>设备配置</dt>
           <dd>
             {shortGpuName(fp.webglRenderer)} · {fp.hardwareConcurrency} 核 / {fp.deviceMemory} GB
             <small>屏幕 {fp.screenWidth}×{fp.screenHeight} @{fp.devicePixelRatio}x · 种子 {fp.seed.slice(0, 8)}</small>
-            <small>Canvas / WebGL / Audio 独立微扰已启用</small>
+            <small>以上为已保存配置，未在当前网页验证设备参数</small>
             {otherEntries.length > 0 && <small>
-              {sameSeedCount ? `另有 ${sameSeedCount} 个账号使用相同设备指纹种子` : '设备指纹与其他账号独立（种子互不相同）'}
+              {sameSeedCount ? `另有 ${sameSeedCount} 个账号使用相同设备指纹种子` : '当前配置种子与其他账号不同'}
             </small>}
           </dd>
         </div>;
@@ -681,7 +684,8 @@ function EnvironmentCard({ state, environment, send }: {
     </div>
     <p className="environment-source">{!mailbox && profile.autoLocale ?
       '刷新会通过当前账号代理向 ipapi.is 查询出口地区。应用变化前会先确认。' :
-      '代理连通时，刷新会通过当前账号代理向 ipify 查询出口 IP。'}</p>
+      mailbox ? '刷新会通过共享邮箱代理向 ipify 查询邮箱出口 IP。' :
+        '代理连通时，刷新会通过当前账号代理向 ipify 查询出口 IP。'}</p>
   </aside>;
 }
 

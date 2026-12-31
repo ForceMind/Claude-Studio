@@ -275,7 +275,9 @@ export async function checkAccountContexts({ root, temp, executable, origin, cro
     assert.ok(children.every(child => child.exitCode === 0), 'Both account processes must exit cleanly');
   }
   const failed = summary.filter(line => line.includes('| INCOMPLETE:')).length;
-  if (failed) console.warn('::warning::Account context parity incomplete for ' + failed + ' observations. See comparison table.');
+  const rows = summary.filter(line => /\| (MATCH|INCOMPLETE: .*?) \|$/.test(line));
+  console.log('LAB-CONTEXT rows=%d MATCH=%d INCOMPLETE=%d', rows.length, rows.length - failed, failed);
+  if (rows.length !== 28 || failed) failures.push('Required context parity incomplete: ' + (rows.length - failed) + '/28');
   if (failures.length) summary.push('', '### Required checks failed', ...failures.map(message => '- ' + message));
   if (process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_STEP_SUMMARY) {
     await appendFile(process.env.GITHUB_STEP_SUMMARY, summary.join('\n') + '\n');

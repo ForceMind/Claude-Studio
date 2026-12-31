@@ -8,6 +8,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import electron from 'electron';
+import { historical, runReference, workerEntry } from './fixtures/media-reference.mjs';
 import { probeCode } from './fixtures/page-readings.mjs';
 import { generateDeviceFingerprint } from '../fingerprint.mjs';
 import { createElectronWorkerSpawner, InstanceManager } from '../instances/manager.ts';
@@ -17,6 +18,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const electronArg = process.argv.find(arg => arg.startsWith('--electron='));
 const executable = electronArg ? electronArg.slice('--electron='.length) : electron;
 
+runReference();
 const parent = path.join(root, '.prototype');
 await mkdir(parent, { recursive: true });
 const dataDir = await mkdtemp(path.join(parent, 'dual-fp-check-'));
@@ -70,7 +72,7 @@ const manager = new InstanceManager({
   ],
   spawnWorker: createElectronWorkerSpawner({
     electronExecutable: executable,
-    workerEntryPath: path.join(root, 'dist-app', 'main.cjs'),
+    workerEntryPath: await workerEntry(root, dataDir),
     dispatchViaMain: true
   })
 });
@@ -100,14 +102,17 @@ try {
   assert.equal(readB.webglRenderer, fpB.webglRenderer);
   assert.equal(readA.canvasStable, true, 'Account A Canvas hash must be deterministic across reads');
   assert.equal(readB.canvasStable, true, 'Account B Canvas hash must be deterministic across reads');
-  assert.notEqual(sha(readA.canvasDataUrl), sha(readB.canvasDataUrl), 'Account A and B Canvas hashes must differ');
+  if (!historical) assert.equal(sha(readA.canvasDataUrl), sha(readB.canvasDataUrl), 'Same pixels must survive account changes');
+  else assert.notEqual(sha(readA.canvasDataUrl), sha(readB.canvasDataUrl), 'Account A and B Canvas hashes must differ');
   assert.equal(readA.audioStable, true, 'Account A AudioBuffer must be idempotent across reads');
   assert.equal(readB.audioStable, true, 'Account B AudioBuffer must be idempotent across reads');
-  assert.notEqual(readA.audioSum, readB.audioSum, 'Account A and B AudioBuffer fingerprints must differ');
+  if (!historical) assert.deepEqual([readA.audioSum, readB.audioSum], [0, 0], 'Silent buffers stay silent');
+  else assert.notEqual(readA.audioSum, readB.audioSum, 'Account A and B AudioBuffer fingerprints must differ');
   assert.equal(readA.toStringLooksNative, true);
   assert.equal(readB.toStringLooksNative, true);
 
   console.log(JSON.stringify({
+    media: historical ? 'historical-control' : 'native',
     engine: electronArg ? 'experimental-electron' : 'official-electron',
     accountA: {
       cpu: readA.hardwareConcurrency,

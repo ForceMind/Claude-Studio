@@ -49,7 +49,7 @@ async function until(condition) {
 }
 
 async function start(t, release, {
-  regionFetch, updateFetch, port = 30202, decisions = [], isolated = false, failClear, fakePages = false, installed, savedSettings = defaults, failSettingsSave, failStateSave, afterSelectionWrite, applyNativeHints
+  beforeStart, regionFetch, updateFetch, port = 30202, decisions = [], isolated = false, failClear, fakePages = false, installed, savedSettings = defaults, failSettingsSave, failStateSave, afterSelectionWrite, applyNativeHints
 } = {}) {
   const parent = path.resolve(tmpdir());
   const root = await mkdtemp(path.join(parent, 'claude-production-shell-'));
@@ -70,6 +70,7 @@ async function start(t, release, {
     await writeFile(path.join(resources, installedMarker), 'installed\n');
     if (installed === 'reuse') saveInstalledChoice(installedRoot, { kind: 'portable', root: user });
   }
+  await beforeStart?.(user);
   let currentWindow;
   let quit = false;
   let menu;
@@ -206,8 +207,8 @@ async function start(t, release, {
           'export class AccountNetwork {',
           ' constructor(){this.spaces = new Map();}',
           ' status(){return "online";}',
-          ' exits={read:()=>({state:"unmeasured"})};',
-          ' checkExit(){}',
+          ' exits={read:id=>this.lastExit===id?{state:"checked",checkedAt:1,address:id.startsWith("mailbox:")?"192.0.2.2":"192.0.2.1"}:{state:"unmeasured"}};',
+          ' checkExit(id){this.lastExit=id;}',
           ' async connect(id, port, profile){if (!this.spaces.has(id)) this.spaces.set(id, {session:{id}, profile}); return this.spaces.get(id);}',
           ' canReuse(id,space){return this.spaces.get(id) === space;}',
           ' webPreferences(space){return {session:space.session};}',
@@ -604,6 +605,24 @@ test('移除当前账号后切到剩余账号，取消与最后一个账号规�
   assert.deepEqual(Object.keys(stateFile.workspaces), ['B']);
 });
 
+test('安装版沿用损坏的便携设置时从备份恢复，不提前清除草稿', windows, async t => {
+  let file;
+  const shell = await start(t, null, { port: null, installed: 'reuse', async beforeStart(user) {
+    const dir = path.join(user, 'session-recovery', sha256('A'));
+    await mkdir(dir, { recursive: true });
+    file = path.join(dir, sha256('unlisted-tab') + '.bin');
+    await writeFile(file, 'opaque-test-draft');
+    const settingsFile = path.join(user, 'settings.json');
+    await writeFile(settingsFile + '.bak', await readFile(settingsFile));
+    await writeFile(settingsFile, '{');
+  } });
+  assert.equal(shell.dataPaths.get('userData'), path.join(shell.user, 'electron'));
+  const repaired = JSON.parse(await readFile(path.join(shell.user, 'settings.json'), 'utf8'));
+  assert.equal(repaired.profiles.A.name, defaults.profiles.A.name);
+  assert.equal((await loadSettings(shell.user)).port, null);
+  assert.equal(await readFile(file, 'utf8'), 'opaque-test-draft');
+});
+
 test('安装版用与快捷方式一致的标识，沿用便携资料时支持原分区且关闭便携更新入口', windows, async t => {
   const shell = await start(t, { config: policy }, { port: null, installed: 'reuse' });
   assert.equal(shell.app.appId, windowsAppId);
@@ -693,6 +712,7 @@ test('邮箱 Claude 链接只在明确确认的账号打开一次，取消和切
   assert.equal(shell.state().environment.application, 'mailbox');
   assert.equal(shell.state().environment.clientHintsScope, undefined);
   await shell.send({ type: 'check-exit', id: 'A', tabId: aMail });
+  assert.equal(shell.state().environment.exit.address, '192.0.2.2');
   assert.equal(shell.state().environment.page.state, 'mailbox');
   await shell.send({ type: 'environment', open: false });
   const url = 'https://claude.ai/synthetic-private-path?token=synthetic-private-value#test';
@@ -994,6 +1014,24 @@ test('自动出口匹配在创建网页前完成，手动更改须确认，查�
   assert.equal(shell.state().environment.exit.state, 'failed');
   assert.deepEqual((await loadSettings(shell.user)).profiles.A.matchedLocale, { language: 'fr-FR', zone: 'Europe/Paris' });
   assert(!shell.state().settings.profiles.B.autoLocale);
+});
+
+test('在 A 中为 B 设置 URL 代理并自动匹配，成功后能切回 B 打开页面', windows, async t => {
+  const shell = await start(t, null, { fakePages: true, regionFetch(name) {
+    assert.equal(name, 'locale-B');
+    return Response.json({ ip: '203.0.113.24', country: 'Japan', timezone: 'Asia/Tokyo' });
+  } });
+  shell.window.emit('ready-to-show');
+  await until(() => shell.pages[0]?.webContents.loads);
+  await shell.send({ type: 'settings', open: true });
+  const profile = { ...defaults.profiles.B, autoLocale: true, proxyUrl: 'socks5://127.0.0.1:39101' };
+  assert.equal(await shell.send({ type: 'save', id: 'B', port: 30202, profile }), undefined);
+  await until(() => shell.state().settings.profiles.B.matchedLocale?.zone === 'Asia/Tokyo');
+  assert.equal(shell.proxy().proxyRules, 'http://127.0.0.1:43210');
+  await shell.send({ type: 'account', id: 'B' });
+  await until(() => shell.pages[1]?.webContents.loads);
+  assert.equal(shell.state().account, 'B');
+  assert.equal(shell.state().settings.profiles.A.matchedLocale, undefined);
 });
 
 test('账号 A 的出口查询迟到时，切换账号和更换代理都不应用旧响应', windows, async t => {

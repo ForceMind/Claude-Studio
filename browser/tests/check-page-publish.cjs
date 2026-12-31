@@ -146,6 +146,44 @@ async function runElectron() {
     assert.ok(card.name.includes(id === 'A' ? '账户 A' : 'Menu fixture'));
     console.log('Environment card', card);
   }
+  const { dialog } = require('electron');
+  const originalMessage = dialog.showMessageBox;
+  let discards = 0;
+  dialog.showMessageBox = async (_win, opts) => {
+    assert.equal(opts.message, '放弃未保存的修改？');
+    discards++;
+    return { response: 1 };
+  };
+  try {
+    await contents.executeJavaScript('window.claudeBrowser.send({type:"settings",open:true})');
+    const result = await contents.executeJavaScript(`(async () => {
+      const wait = async fn => {
+        for (let i = 0; i < 100; i++) { if (fn()) return; await new Promise(r => setTimeout(r, 25)); }
+        throw new Error('Settings control did not settle');
+      };
+      const account = () => document.querySelector('.profile-picker select');
+      const idle = () => [...document.querySelectorAll('.settings-card select')].find(s => s.textContent.includes('分钟后休眠'));
+      const change = (el, value) => {
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, value);
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      await wait(() => account() && idle());
+      const saved = idle().value;
+      const next = account().value === 'A' ? 'B' : 'A';
+      const draft = saved === '60' ? '10' : '60';
+      change(idle(), draft);
+      await wait(() => idle().value === draft);
+      change(account(), next);
+      await wait(() => !account().disabled && account().value === next);
+      return { saved, shown: idle().value, active: (await window.claudeBrowser.read()).account };
+    })()`);
+    assert.equal(discards, 1);
+    assert.equal(result.shown, result.saved);
+    assert.equal(result.active, 'A');
+    console.log('Settings discard restored saved idle timeout', result.shown);
+  } finally {
+    dialog.showMessageBox = originalMessage;
+  }
   app.quit();
 }
 
