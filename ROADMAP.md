@@ -1,5 +1,9 @@
 # Windows 同桌面双空间路线图
 
+## 2026.12.30 · 官网本地账户说明与署名调整
+
+**已核对网页改动。** [官网](website/index.html)已移除自签说明中的个人署名，并按 [实机会话代码](studio-control-plane/src/LiveSessionHost.cs)说明哪些操作会创建两个本地标准账户、临时模式的清理条件及长期账户的保留与删除入口。已检查网页和静态资源。只有首页发生变化，原下载地址、自签安装包、校验值及安全提示不变。待发布至原 Cloudflare Pages 并从生产域名核对。
+
 ## 2026.12.30 · 官网自签版下载与生产回验
 
 **已发布并从[正式官网](https://claude-studio-sandbox.pages.dev/#windows)下载回验通过。** Cloudflare Pages 项目 `claude-studio-sandbox` 的生产部署为 `c76577a7-c806-4da6-824a-7d19e555a7ef`，分支 `sandbox-account-ownership`，网站提交 `3b29556`。保留两个原有历史直链。当前主下载为 [2026.12.30 Windows x64 自签包](https://claude-studio-sandbox.pages.dev/downloads/ClaudeStudioSandbox-2026.12.30-windows-x64-Setup-self-signed.exe)。
