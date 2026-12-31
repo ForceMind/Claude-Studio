@@ -1,15 +1,15 @@
 {
-  "from": "0.13.0",
-  "to": "0.13.1",
-  "sequence": 7,
+  "from": "0.13.1",
+  "to": "0.13.2",
+  "sequence": 8,
   "setup": {
-    "source": "4c93cb08ea394899500b10ec0cc17eab8b5a84c9bfdf8505117263b45707d3cc",
-    "target": "9ed9da1f7bf1ce4e2848d658b3150fa4b5d0388f03785658cf47a22f6e81c4dd",
-    "size": 154476632
+    "source": "9ed9da1f7bf1ce4e2848d658b3150fa4b5d0388f03785658cf47a22f6e81c4dd",
+    "target": "04019e3f9a40fc4a70ffcd86cfa3a3869f1b0a51a1b8901a0aa795511eb6a612",
+    "size": 154477976
   },
   "portable": {
-    "source": "32567b9b19e264f043b3fddca6539345403ec4b82962ee73a999527c02a6286a",
-    "target": "afc3930428e8494613bc5a2a0e3f61d928defecabbac24edfaebe73903fe5634",
-    "size": 140909528
+    "source": "afc3930428e8494613bc5a2a0e3f61d928defecabbac24edfaebe73903fe5634",
+    "target": "1202d2adcfce082aed197b733556d1474040c2fcbb323600f5c6ac3f9122db6d",
+    "size": 140903368
   }
 }

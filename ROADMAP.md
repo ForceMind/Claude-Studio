@@ -1,8 +1,14 @@
 # Windows 同桌面双空间路线图
 
+## Windows 0.13.2 项目签名版发布
+
+- [GitHub Latest v0.13.2](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.13.2) 指向 `2d74742`。安装版、便携版与 [SHA256SUMS.txt](https://github.com/ForceMind/Claude-Studio/releases/download/v0.13.2/SHA256SUMS.txt) 经过公开下载回检，大小和 SHA-256 与下表一致。
+- [生产清单 f12c5e8](https://github.com/ForceMind/Claude-Studio/commit/f12c5e8776de73da12b1c1520ed8cea4dc9d403f) 同时更新两个版型，从序号 7 升至 8。已从公开地址回读并核验 Ed25519 签名、文件、大小和摘要，有效至北京时间 2035 年 12 月 31 日结束。
+- 官网、仓库下载入口和正式更新源验收正在同步。
+
 ## Windows 0.13.2 项目签名候选与升级演练
 
-1. **签名原包验收通过**。基于 `818213e`（功能代码 `f66d39b`），复用已核对 SHA-256 的预编译实验 Electron 45.4.1。长期项目自签双包输出至 `release/windows/project/0.13.2/`，附 `SHA256SUMS.txt`。安装包和便携包均已解包，逐一核对外层程序、主程序、更新助手、内置公钥和下载策略。与 `029d89b` 一致的 0.13.1 更新模块和原包内助手，使用本地原包字节与仅在内存中签发的短时 Ed25519 清单，分别通过下载后及安装前验签。没有发布应用或改动生产清单。
+1. **签名原包验收通过**。基于 `818213e`（功能代码 `f66d39b`），复用已核对 SHA-256 的预编译实验 Electron 45.4.1。长期项目自签双包输出至 `release/windows/project/0.13.2/`，附 `SHA256SUMS.txt`。安装包和便携包均已解包，逐一核对外层程序、主程序、更新助手、内置公钥和下载策略。与 `029d89b` 一致的 0.13.1 更新模块和原包内助手，使用本地原包字节与仅在内存中签发的短时 Ed25519 清单，分别通过下载后及安装前验签。签名演练期间未发布应用或改动生产清单。
 
 | 签名原包 | 字节 | SHA-256 |
 | --- | ---: | --- |
@@ -22,7 +28,7 @@
 2. 已完成 · 临时写入失败后撤回已保存内容，恢复正常刷盘和休眠判定。本机 12 项草稿合成测试通过。
 3. 已完成 · 独立实例复用普通页面，每实例最多 5 页、10 分钟。排除登录、邮箱、链接交接、活动弹窗等页面。A、B 同标签 ID 和网址撤销后各自找回原网页内存标记，登录页标记均未保留。另测强制销毁后立即撤销和隐藏冷启动，草稿与阅读位置 431、782 均恢复。
 4. 已完成 · 现有诊断报告按顺序导出最近 100 条事件，仅保留事件类型和动态账号序号。仅存于本次运行内存，清除账号时同步移除关联记录。页面加载结果不代表登录结果。
-5. 已完成 · [功能提交 f66d39b](https://github.com/ForceMind/Claude-Studio/commit/f66d39b231a6205888c8d0c8d03b7c0543ecef6f) 的[常规 CI](https://github.com/ForceMind/Claude-Studio/actions/runs/52962675645)与[实验内核两小时压测及双包验收](https://github.com/ForceMind/Claude-Studio/actions/runs/52964419491/job/163984897803)均通过。候选版未发布，公开版仍为 0.13.1。
+5. 已完成 · [功能提交 f66d39b](https://github.com/ForceMind/Claude-Studio/commit/f66d39b231a6205888c8d0c8d03b7c0543ecef6f) 的[常规 CI](https://github.com/ForceMind/Claude-Studio/actions/runs/52962675645)与[实验内核两小时压测及双包验收](https://github.com/ForceMind/Claude-Studio/actions/runs/52964419491/job/163984897803)均通过。该轮验收时的公开版为 0.13.1。
 
 ### 0.13.2 验收记录
 
