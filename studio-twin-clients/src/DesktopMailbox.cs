@@ -13,8 +13,13 @@ namespace ClaudeStudio.Twin {
             readonly string run = TwinUtil.NewRandomHex(16);
             readonly DesktopOptions options;
             readonly PreviewLogin expected;
-            string pending;
+            string pending, pendingState, pendingCallback;
             long deadline;
+
+            void ClearRequest() {
+                pending = pendingState = pendingCallback = null;
+                deadline = 0;
+            }
 
             internal DesktopMailbox(DesktopOptions options) {
                 this.options = options;
@@ -28,38 +33,57 @@ namespace ClaudeStudio.Twin {
                     expected.Matches(session.Email, session.AccountUuid, session.OrgUuid);
                 if (command == null || command.Space != expected.Space) return reply;
                 long now = DateTime.UtcNow.Ticks;
-                if (pending != null && now >= deadline) pending = null;
+                if (pendingState != null && now >= deadline) ClearRequest();
                 if (command.Action == "status") {
+                    // A status check follows a lost or interrupted exchange. Never
+                    // return an unconsumed callback to the inbox or replay it.
+                    if (pendingCallback != null) ClearRequest();
                     reply.Action = "status";
                 } else if (command.Action == "begin") {
-                    if (pending != null || reply.SignedIn) return reply;
+                    if (pendingState != null || reply.SignedIn) return reply;
                     deadline = Math.Min(command.Until, now + PreviewLogin.Lifetime.Ticks);
                     if (deadline <= now) { reply.Action = "expired"; return reply; }
-                    pending = "claude://preview/" + expected.Space + "/" + run + "/" + TwinUtil.NewRandomHex(16)
-                        + "?state=" + TwinUtil.NewRandomHex(16) + "&code=" + TwinUtil.NewRandomHex(16);
+                    pendingState = TwinUtil.NewRandomHex(16);
+                    pending = PreviewLogin.MailPrefix(expected.Space) + run + "/" + TwinUtil.NewRandomHex(16);
                     reply.Action = "waiting";
+                } else if (command.Action == "callback") {
+                    if (pendingCallback == null || command.Callback != pendingCallback || command.Link != null) return reply;
+                    reply.State = pendingState;
+                    ClearRequest(); // Consume before any side effect, including a failed save.
+                    if (!expected.Matches(command.Email, command.Account, command.Org)) {
+                        reply.Action = "mismatch";
+                        return reply;
+                    }
+                    var candidate = new DesktopSessionState {
+                        Email = expected.Email, AccountUuid = expected.Account, OrgUuid = expected.Org,
+                        AccessToken = "preview-" + TwinUtil.NewRandomHex(24)
+                    };
+                    SaveSession(options.UserDataDir, candidate, options);
+                    apply(candidate);
+                    reply.SignedIn = true;
+                    reply.Action = "confirmed";
+                    return reply;
                 } else {
                     if (pending == null || command.Link != pending) return reply;
                     if (command.Action == "cancel") {
-                        pending = null;
+                        ClearRequest();
                         reply.Action = "cancelled";
                     } else if (command.Action == "confirm") {
                         pending = null;
                         if (!expected.Matches(command.Email, command.Account, command.Org)) {
+                            ClearRequest();
                             reply.Action = "mismatch";
                             return reply;
                         }
-                        var candidate = new DesktopSessionState {
-                            Email = expected.Email, AccountUuid = expected.Account, OrgUuid = expected.Org,
-                            AccessToken = "preview-" + TwinUtil.NewRandomHex(24)
-                        };
-                        SaveSession(options.UserDataDir, candidate, options);
-                        apply(candidate);
-                        reply.SignedIn = true;
-                        reply.Action = "confirmed";
-                    }
+                        // Confirming a letter issues a single-use callback. It cannot create a session.
+                        pendingCallback = PreviewLogin.CallbackPrefix + pendingState + "&code=" + TwinUtil.NewRandomHex(16);
+                        reply.Callback = pendingCallback;
+                        reply.Action = "approved";
+                        return reply;
+                    } else return reply;
                 }
                 reply.Link = pending;
+                reply.State = pendingState;
                 reply.Until = deadline;
                 return reply;
             }

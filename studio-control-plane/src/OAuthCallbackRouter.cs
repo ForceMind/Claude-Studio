@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Threading;
+using ClaudeStudio.Preview;
 
 namespace ClaudeStudio.ControlPlane {
     // Validates and redacts `claude://` OAuth / deep-link callbacks before dispatching them
@@ -10,6 +11,15 @@ namespace ClaudeStudio.ControlPlane {
     // Syntax validation does not establish ownership of a real sign-in.
     public static class OAuthCallbackRouter {
         public const int MaxUrlLength = 2048;
+
+        // Only for our in-memory simulator protocol. The state comes from the
+        // initiating child's pending request, never from the selected UI tab.
+        internal static bool MatchesPreviewRequest(string expectedState, string callback) {
+            if (!PreviewLogin.IsNonce(expectedState) || callback == null) return false;
+            string prefix = PreviewLogin.CallbackPrefix + expectedState + "&code=";
+            return callback.StartsWith(prefix, StringComparison.Ordinal) &&
+                PreviewLogin.IsNonce(callback.Substring(prefix.Length));
+        }
 
         public static bool ValidateAndSanitizeCallbackUrl(string rawUrl, out string normalizedUrl, out string error) {
             normalizedUrl = null;

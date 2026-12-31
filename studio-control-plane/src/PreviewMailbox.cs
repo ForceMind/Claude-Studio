@@ -25,6 +25,7 @@ namespace ClaudeStudio.ControlPlane {
         MailState state = MailState.Unknown;
         long expires;
         string link;
+        string pendingState;
         string notice;
         bool stopped;
         bool offline;
@@ -39,7 +40,7 @@ namespace ClaudeStudio.ControlPlane {
         internal void Stop() {
             lock (gate) {
                 stopped = true;
-                link = null;
+                link = pendingState = null;
                 notice = null;
                 state = MailState.Stopped;
             }
@@ -49,7 +50,7 @@ namespace ClaudeStudio.ControlPlane {
             lock (gate) {
                 if (stopped || value == offline) return;
                 offline = value;
-                link = null;
+                link = pendingState = null;
                 state = MailState.Unknown;
                 notice = offline ? "连接已中断。恢复后请核对当前空间的登录状态。" : "连接已恢复。请先核对登录状态。";
             }
@@ -59,7 +60,7 @@ namespace ClaudeStudio.ControlPlane {
             if (!stopped && process.HasExited) Stop();
             if (state == MailState.Waiting && DateTime.UtcNow.Ticks >= expires) {
                 state = MailState.Expired;
-                link = null;
+                link = pendingState = null;
                 notice = "邮件已过期，请重新发起登录。";
                 audit("expired");
             }
@@ -77,8 +78,50 @@ namespace ClaudeStudio.ControlPlane {
         internal Task<bool> Cancel(string ticket) { return Send("cancel", ticket); }
         internal Task<bool> Confirm(string ticket) { return Send("confirm", ticket); }
 
-        // Never switch on the currently selected tab after an await. Compare the whole
-        // issued URI (including the run, request, state and code) before any exchange.
+        bool MatchesIdentity(PreviewLogin reply) {
+            return reply != null && reply.Space == identity.Space && identity.Matches(reply.Email, reply.Account, reply.Org);
+        }
+
+        PreviewLogin Exchange(PreviewLogin command) {
+            process.StandardInput.WriteLine(json.Serialize(command));
+            process.StandardInput.Flush();
+            string text = process.StandardOutput.ReadLine();
+            return text == null ? null : json.Deserialize<PreviewLogin>(text);
+        }
+
+        // Both hops share one timeout and the original process pipe. Selecting a
+        // different mailbox while the approval is in flight never changes the route.
+        PreviewLogin SendBound(PreviewLogin command, string originalState, Stopwatch elapsed) {
+            var approval = Exchange(command);
+            if (command.Action != "confirm" || approval == null || approval.Action == "mismatch" ||
+                approval.Action == "expired") return approval;
+            if (!MatchesIdentity(approval) || approval.Action != "approved" || approval.SignedIn ||
+                !OAuthCallbackRouter.MatchesPreviewRequest(originalState, approval.Callback)) {
+                audit("callback-rejected");
+                return null;
+            }
+
+            var delivery = PreviewLogin.Identity(identity.Space);
+            delivery.Action = "callback";
+            delivery.Callback = approval.Callback;
+            lock (gate) {
+                Update();
+                if (stopped || offline || !busy || state != MailState.Processing || pendingState != originalState ||
+                    link != command.Link || DateTime.UtcNow.Ticks >= expires || elapsed.ElapsedMilliseconds >= TimeoutMs)
+                    return null;
+                link = pendingState = null;
+                audit("callback-dispatched");
+            }
+            var receipt = Exchange(delivery);
+            if (!MatchesIdentity(receipt) || receipt.State != originalState) {
+                audit("receipt-rejected");
+                return null;
+            }
+            return receipt;
+        }
+
+        const int TimeoutMs = 5000;
+
         async Task<bool> Send(string action, string ticket) {
             Task<PreviewLogin> operation;
             lock (gate) {
@@ -93,7 +136,7 @@ namespace ClaudeStudio.ControlPlane {
                 } else {
                     if (state != MailState.Waiting || link == null || link != ticket) {
                         string peer = identity.Space == "A" ? "B" : "A";
-                        notice = ticket != null && ticket.StartsWith("claude://preview/" + peer + "/", StringComparison.Ordinal)
+                        notice = ticket != null && ticket.StartsWith(PreviewLogin.MailPrefix(peer), StringComparison.Ordinal)
                             ? "已拦截来自空间 " + peer + " 的链接。当前请求未变。"
                             : "该链接已失效或不属于本次请求。";
                         audit("rejected");
@@ -107,25 +150,22 @@ namespace ClaudeStudio.ControlPlane {
                 command.Action = action;
                 command.Link = ticket;
                 command.Until = DateTime.UtcNow.Add(PreviewLogin.Lifetime).Ticks;
+                string originalState = pendingState;
+                var elapsed = Stopwatch.StartNew();
                 exchange = operation = Task.Run(() => {
-                    try {
-                        process.StandardInput.WriteLine(json.Serialize(command));
-                        process.StandardInput.Flush();
-                        string text = process.StandardOutput.ReadLine();
-                        return text == null ? null : json.Deserialize<PreviewLogin>(text);
-                    } catch (Exception) { return null; }
+                    try { return SendBound(command, originalState, elapsed); }
+                    catch (Exception) { return null; }
                 });
             }
 
-            Task completed = await Task.WhenAny(operation, Task.Delay(5000)).ConfigureAwait(false);
+            Task completed = await Task.WhenAny(operation, Task.Delay(TimeoutMs)).ConfigureAwait(false);
             lock (gate) {
                 busy = false;
                 Update();
                 if (stopped || offline || state == MailState.Unknown) return false;
                 var reply = completed == operation ? operation.Result : null;
-                link = null;
-                if (reply == null || reply.Space != identity.Space ||
-                    !identity.Matches(reply.Email, reply.Account, reply.Org)) {
+                link = pendingState = null;
+                if (!MatchesIdentity(reply)) {
                     state = MailState.Unknown;
                     notice = "尚未核实结果。请先查看当前空间的状态，勿重复提交。";
                 } else if (reply.Action == "mismatch") {
@@ -138,12 +178,15 @@ namespace ClaudeStudio.ControlPlane {
                     state = MailState.SignedIn;
                 } else if (reply.Action == "cancelled" && action == "cancel") {
                     state = MailState.Cancelled;
-                } else if ((reply.Action == "waiting" && action == "begin") || (reply.Action == "status" && action == "status")) {
+                } else if ((reply.Action == "waiting" && action == "begin" && !reply.SignedIn) ||
+                           (reply.Action == "status" && action == "status")) {
                     if (reply.SignedIn) state = MailState.SignedIn;
                     else if (reply.Link == null && action == "status") state = MailState.Empty;
-                    else if (reply.Link != null && reply.Link.StartsWith("claude://preview/" + identity.Space + "/", StringComparison.Ordinal)) {
+                    else if (reply.Link != null && reply.Link.StartsWith(PreviewLogin.MailPrefix(identity.Space), StringComparison.Ordinal)
+                        && PreviewLogin.IsNonce(reply.State) && reply.Callback == null) {
                         expires = reply.Until;
                         link = reply.Link;
+                        pendingState = reply.State;
                         state = MailState.Waiting;
                         Update();
                     } else state = MailState.Unknown;

@@ -306,8 +306,8 @@ namespace ClaudeStudio.ControlPlane {
                 Notify();
                 return false;
             }
-            if (liveBackend == null) {
-                message = "模拟登录仅接受对应独立邮箱的本次确认。";
+            if (liveBackend == null || string.Equals(new Uri(normalized).Host, "preview", StringComparison.OrdinalIgnoreCase)) {
+                message = "模拟登录仅接受对应独立邮箱的本次确认，不能手动投递。";
                 AddAudit("OAUTH_REJECT", id.ToString(), message);
                 Notify();
                 return false;
