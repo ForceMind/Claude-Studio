@@ -387,7 +387,11 @@ const crossUrl = `https://fp-cross.test:${httpsPort}/iframe`;
 const oauthUrl = `https://oauth-idp.test:${httpsPort}/oauth-start`;
 const mailUrl = `https://mail-sim.test:${httpsPort}/`;
 
+const popupEvents = [];
 const manager = new InstanceManager({
+  onLinkEvent: (space, tab, event) => {
+    if (space === 'B' && tab && event.startsWith('popup-')) popupEvents.push(event);
+  },
   dataRoot: dataDir,
   proxyPort: mailPort,
   idleTimeoutMs: 30_000,
@@ -691,7 +695,12 @@ try {
   assert.equal(new Set(snapshots.map(s => s.pid)).size, 3);
   assert.equal(new Set(snapshots.map(s => path.resolve(s.userDataDir).toLowerCase())).size, 3);
   await checkMailRouting(manager, mainUrl, mailUrl, seenRequests);
+  popupEvents.length = 0;
   await checkBusyAccount(manager, () => pendingStream, () => pendingUpload);
+  assert.equal(popupEvents[0], 'popup-open');
+  assert.ok(popupEvents.includes('popup-loaded'));
+  assert.equal(popupEvents.at(-1), 'popup-closed');
+  console.log('PASS sanitized popup lifecycle');
 
   // Switch back to A so B is hidden in background, then hibernate B and wake it up!
   await manager.activate('A', { focus: false });

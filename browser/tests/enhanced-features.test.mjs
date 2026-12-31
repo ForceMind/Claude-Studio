@@ -16,7 +16,8 @@ import {
 import { parseProxyTarget, startRelay } from '../relay.mjs';
 import { choosePortableDirectory, readInstalledChoice, saveInstalledChoice } from '../shell/windows-edition.ts';
 import { redactProxyUrl } from '../shell/model.ts';
-import { buildDiagnosticsReport, buildSanitizedBackup } from '../shell/diagnostics.ts';
+import { EventEmitter as LinkEmitter } from 'node:events';
+import { buildDiagnosticsReport, buildSanitizedBackup, LinkHistory, observeLinks } from '../shell/diagnostics.ts';
 
 test('settings.json 写入保留 .bak 备份，主文件损坏时自动从备份恢复并隔离坏文件', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cb-settings-bak-'));
@@ -292,6 +293,40 @@ test('脱敏配置备份与诊断报告严格隐藏代理密码、邮箱地址�
     assert.ok(report.includes('"proxyMode":"socks5"'));
     assert.ok(!report.includes('127.0.0.1') && !report.includes('1080'));
   }
+});
+
+test('诊断事件仅保留类型与动态序号，过滤链接内容、子框架和外部字段，按账号清理', () => {
+  const history = new LinkHistory();
+  const owner = 'user@private.test';
+  const url = 'https://login.private.test/login?code=sensitive';
+  const settings = { profiles: { B: {}, [owner]: {} } };
+  const record = event => history.record(event, owner);
+  const guest = new LinkEmitter();
+  observeLinks(guest, false, record);
+  guest.emit('did-start-navigation', { isMainFrame: false, url });
+  guest.emit('did-navigate', {}, 'https://private.test/regular');
+  guest.emit('did-start-navigation', { isMainFrame: true, url });
+  guest.emit('will-redirect', { isMainFrame: true, url });
+  guest.emit('did-navigate', {}, url);
+  const popup = new LinkEmitter();
+  observeLinks(popup, true, record);
+  popup.emit('will-redirect', { isMainFrame: true, url });
+  popup.emit('did-fail-load', {}, -7, 'sensitive', url, true);
+  popup.emit('destroyed');
+  record(url);
+  history.record('mail-routed', owner, 'B');
+  const rows = history.export(settings);
+  assert.deepEqual(rows.map(row => row.event), ['auth-start','auth-redirect','auth-loaded',
+    'popup-open','popup-redirect','popup-failed','popup-closed','mail-routed']);
+  assert.deepEqual(rows.at(-1), { event: 'mail-routed', source: 2, target: 1 });
+  assert.doesNotMatch(JSON.stringify(rows), /private|sensitive|@/);
+  history.forget('B');
+  assert.equal(history.export(settings).length, 7);
+  for (let i = 0; i < 101; i++) record('popup-loaded');
+  assert.equal(history.export(settings).length, 100);
+  assert.equal(history.export({ profiles: { B: {} } }).length, 0);
+  history.forget(owner);
+  assert.deepEqual(history.export(settings), []);
 });
 
 test('匿名导出仅使用序号及选项，排除自由文本、网址、稳定标识与线路', () => {

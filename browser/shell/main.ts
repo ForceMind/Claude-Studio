@@ -14,7 +14,7 @@ import { startRelay } from '../relay.mjs';
 import { detectWindowsProxyPort } from './proxy-detection';
 import { AccountNetwork, securePreferences } from './network';
 import { address, compareInstanceRenderers, compareRenderers, effectiveProxyPort, effectiveProxyTarget, environmentWidth, home, linkedTabMode, maxTabs, profileName, restorableURL, sameAccountEnvironment, webURL } from './model';
-import { buildDiagnosticsReport, buildSanitizedBackup } from './diagnostics';
+import { buildDiagnosticsReport, buildSanitizedBackup, LinkHistory, observeLinks } from './diagnostics';
 import { configuredPageEnvironment, decodePageEnvironment } from './environment';
 import { isClaudeSite, isMailboxSpace, mailboxSpaceKey, restorableHandoffURL, transferableClaudeURL } from './mailbox-route';
 import type { Account, Command, Destination, ExitState, Mailbox, Page, PageCheck, Profile, Saved, Settings, SettingsPanelKind, ShellState, Tab } from './model';
@@ -105,6 +105,8 @@ let environmentEntry: LiveTab | undefined;
 const closedPages = new ClosedPages(closeView);
 const pending = new Map<string, Promise<LiveTab | undefined>>();
 const failures = new Map<string, string>();
+const links = new LinkHistory();
+const handoffTabs = new WeakSet<Tab>();
 const handoffTargets = new Map<string, string>();
 const popups = new Map<BrowserWindow, { account: Account; sourceTabId: string; mailboxId?: string; ready: boolean }>();
 
@@ -466,9 +468,11 @@ function serialize<T>(run: () => Promise<T> | T): Promise<T> {
   return result;
 }
 
-function recoveryWarning(id: Account) {
+function recoveryWarning(id: Account, overflow = false) {
   if (!closing && Object.hasOwn(settings.profiles, id))
-    notify(accountLabel(id) + ' 的本机恢复记录不可用，请检查本机加密和资料目录。');
+    notify(accountLabel(id) + (overflow
+      ? ' 的草稿超过 10 万字符，本次未保存。请先另存全文，原有恢复记录已保留。'
+      : ' 的本机恢复记录不可用，请检查本机加密和资料目录。'));
 }
 
 function notify(message: string): void {
@@ -488,6 +492,7 @@ function offerClaudeLink(owner: Account, sourceTabId: string, mailboxId: string,
   void serialize(() => {
     if (closing || owner !== account || resettingAccount === owner || selected().id !== sourceTabId ||
         selected().mailboxId !== mailboxId || panel || mailPicker || claudeLink || !Object.hasOwn(settings.mailboxes, mailboxId)) return;
+    links.record('mail-offered', owner);
     claudeLink = { id: randomUUID(), source: owner, tabId: sourceTabId, mailboxId, url };
     publish();
     win?.webContents.focus();
@@ -504,6 +509,7 @@ function configureRemote(contents: WebContents, owner: Account, space: Space, so
     }
     if (!webURL(event.url) && event.url !== 'about:blank') {
       event.preventDefault();
+      links.record('link-blocked', owner);
       if (account === owner) notify('已拦截这个链接使用的协议。');
     }
   });
@@ -515,6 +521,7 @@ function configureRemote(contents: WebContents, owner: Account, space: Space, so
     }
     if (event.isMainFrame && !webURL(event.url)) {
       event.preventDefault();
+      links.record('link-blocked', owner);
       if (account === owner) notify('已拦截这个重定向使用的协议。');
     }
   });
@@ -583,6 +590,7 @@ function configureRemote(contents: WebContents, owner: Account, space: Space, so
         // options.webContents carries Chromium's original guest and its opener.
         const popup = new BrowserWindow(options);
         const guest = popup.webContents;
+        observeLinks(guest, true, event => links.record(event, owner));
         const info = { account: owner, sourceTabId, mailboxId, ready: false };
         popups.set(popup, info);
         popup.setMenu(null);
@@ -624,6 +632,7 @@ function addFromPage(owner: Account, url: string, mailboxId?: string): void {
   void serialize(() => {
     if (!closing && resettingAccount !== owner && Object.hasOwn(settings.profiles, owner)) {
       addTab(owner, url, { destination: mailboxId ? 'mail' : undefined, activate: account === owner, mailboxId });
+      links.record('link-tab', owner);
     }
   }).catch(error => {
     if (account === owner) notify(error.message);
@@ -633,12 +642,13 @@ function addFromPage(owner: Account, url: string, mailboxId?: string): void {
 function constructTab(owner: Account, tab: Tab, space: Space, guest?: WebContents): LiveTab {
   const view = new WebContentsView(guest ? { webContents: guest } : { webPreferences: network.webPreferences(space) });
   const contents = view.webContents;
+  observeLinks(contents, false, event => links.record(event, owner));
   view.setVisible(false);
   view.setBackgroundColor('#ffffff');
   win!.contentView.addChildView(view);
   const entry: LiveTab = { account: owner, mailboxId: tab.mailboxId, handoff: handoffTargets.has(tab.id), space, view, visible: false, page: {} };
   if (!tab.mailboxId && settings.profiles[owner].restoreSession) {
-    entry.recovery = trackRecovery(contents, root, owner, tab.id, safeStorage, () => recoveryWarning(owner));
+    entry.recovery = trackRecovery(contents, root, owner, tab.id, safeStorage, overflow => recoveryWarning(owner, overflow));
   }
   live.set(tab.id, entry);
   configureRemote(contents, owner, space, tab.id, tab.mailboxId);
@@ -721,6 +731,7 @@ function adoptLinkedTab(owner: Account, sourceTabId: string, guest: WebContents,
   entry.page = { loading: true, url };
 
   insertLinkedTab(work, tab, sourceTabId);
+  links.record('link-tab', owner);
   if (foreground && owner === account && !hasSettingsDraft()) {
     work.active = tab.id;
     panel = null;
@@ -996,7 +1007,10 @@ function addTab(owner: Account, url = home, { destination, activate = true, mail
   if (space.tabs.length >= maxTabs) throw new Error('标签页已达上限，请先关闭不需要的标签。');
   const tab = makeTab(url, destination);
   if (mailboxId) tab.mailboxId = mailboxId;
-  if (handoff) handoffTargets.set(tab.id, handoff);
+  if (handoff) {
+    handoffTabs.add(tab);
+    handoffTargets.set(tab.id, handoff);
+  }
   space.tabs.push(tab);
   if (activate) {
     space.active = tab.id;
@@ -1048,6 +1062,7 @@ function chooseClaudeLink(id: string, target: unknown): void {
   if (!request || request.id !== id) return;
   if (target === undefined || account !== request.source || selected().id !== request.tabId ||
       selected().mailboxId !== request.mailboxId || !Object.hasOwn(settings.mailboxes, request.mailboxId)) {
+    links.record('mail-cancelled', request.source);
     claudeLink = undefined;
     publish();
     return;
@@ -1056,6 +1071,7 @@ function chooseClaudeLink(id: string, target: unknown): void {
   if (workspace(owner).tabs.length >= maxTabs) throw new Error('目标账号的标签已达上限。请改选账号，或取消后关闭标签再试。');
   claudeLink = undefined;
   const tab = addTab(owner, home, { activate: owner === account, handoff: request.url });
+  links.record('mail-routed', request.source, owner);
   if (owner !== account) {
     workspace(owner).active = tab.id;
     persist();
@@ -1072,7 +1088,8 @@ function closeTab(id: string, owner = account, remember = true): void {
   if (claudeLink?.tabId === id) claudeLink = undefined;
   const entry = live.get(id);
   if (instances) {
-    instances.closeTab(pageSpace(owner, tab.mailboxId), id);
+    instances.closeTab(pageSpace(owner, tab.mailboxId), id,
+      remember && !handoffTabs.has(tab) && !tab.mailboxId && tab.destination !== 'mail' && !closing);
     instancePageEnv.delete(id);
   }
   const contents = entry?.view.webContents;
@@ -1201,6 +1218,7 @@ async function resetAccount(id: Account, remove: boolean): Promise<void> {
     } else {
       await network.clearAccountData(id, settings.profiles[id]);
     }
+    links.forget(id);
     pruneRecovery(root, id);
     if (remove) {
       await saveSettings(root, next);
@@ -1451,7 +1469,10 @@ async function dispatch(command: Command): Promise<void> {
   const page = live.get(tab.id)?.view.webContents;
   const history = page && !page.isDestroyed() ? page.navigationHistory : undefined;
   notice = undefined;
-  if (command.type !== 'claude-link') claudeLink = undefined;
+  if (command.type !== 'claude-link' && claudeLink) {
+    links.record('mail-cancelled', claudeLink.source);
+    claudeLink = undefined;
+  }
   if (command.type !== 'mail-picker') mailPicker = false;
   switch (command.type) {
     case 'account':
@@ -1552,6 +1573,7 @@ async function dispatch(command: Command): Promise<void> {
         arch: process.arch,
         isolatedInstances,
         settings,
+        links,
         snapshots: instances?.snapshots()
       });
       await writeFile(picked.filePath, JSON.stringify(report, null, 2), 'utf8');
@@ -1630,6 +1652,7 @@ async function dispatch(command: Command): Promise<void> {
         break;
       }
       const liveEntry = live.get(tab.id);
+      handoffTabs.delete(tab);
       if (liveEntry) liveEntry.handoff = false;
       tab.url = restorableURL(target) || tab.url;
       panel = null;
@@ -1974,6 +1997,7 @@ async function start(): Promise<void> {
           }
           if (!newTabId) {
             addTab(owner, url, { destination: mailboxId ? 'mail' : undefined, activate: foreground && owner === account, mailboxId });
+            links.record('link-tab', owner);
             return;
           }
           const work = workspace(owner);
@@ -1986,6 +2010,7 @@ async function start(): Promise<void> {
           tab.id = newTabId;
           tab.mailboxId = mailboxId;
           insertLinkedTab(work, tab, tabId);
+          links.record('link-tab', owner);
           if (foreground && owner === account && !hasSettingsDraft()) {
             work.active = tab.id;
           }
@@ -2020,6 +2045,14 @@ async function start(): Promise<void> {
           }
         }).catch(() => {});
       },
+      onLinkEvent: (spaceKey, tabId, event) => {
+        for (const [owner, work] of Object.entries(saved.workspaces)) {
+          if (work.tabs.some(t => t.id === tabId && pageSpace(owner, t.mailboxId) === spaceKey)) {
+            links.record(event, owner);
+            return;
+          }
+        }
+      },
       onNotice: (spaceKey, message) => {
         const activeTab = selected();
         if (pageSpace(account, activeTab.mailboxId) === spaceKey) notify(message);
@@ -2029,7 +2062,7 @@ async function start(): Promise<void> {
           const targetTab = work.tabs.find(item => item.id === tabId && pageSpace(owner, item.mailboxId) === spaceKey);
           if (!targetTab) continue;
           if (targetTab.mailboxId && isClaudeSite(url)) return;
-          const clean = handoffTargets.has(tabId) ? restorableHandoffURL(url) : restorableURL(url);
+          const clean = handoffTabs.has(targetTab) ? restorableHandoffURL(url) : restorableURL(url);
           if (!sameDocument) instancePageEnv.delete(tabId);
           if (clean && clean !== targetTab.url) {
             targetTab.url = clean;

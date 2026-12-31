@@ -4,6 +4,7 @@ import { rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
+import type { LinkEvent } from '../shell/diagnostics.ts';
 import type { Account, PageReading, Profile } from '../shell/model.ts';
 import { isMailboxSpace } from '../shell/mailbox-route.ts';
 import { ensureInstanceMigrated, instanceDirectoryName, retireLegacyLogin } from './migration.ts';
@@ -118,9 +119,10 @@ export class InstanceManager {
   private readonly onClaudeLink?: (link: { spaceKey: Account; tabId: string; url: string }) => void;
   private readonly onOpenLink?: (event: { spaceKey: Account; tabId: string; newTabId?: string; url: string; foreground: boolean }) => void;
   private readonly onTabClosed?: (event: { spaceKey: Account; tabId: string }) => void;
+  private readonly onLinkEvent?: (space: Account, tab: string, event: LinkEvent) => void;
   private readonly onNotice?: (spaceKey: Account, message: string) => void;
   private readonly onNavigate?: (event: { spaceKey: Account; tabId: string; url: string; sameDocument: boolean }) => void;
-  private readonly onRecoveryWarning?: (id: Account) => void;
+  private readonly onRecoveryWarning?: (id: Account, overflow?: boolean) => void;
   private readonly onShortcut?: (action: ShortcutAction) => void;
   private idleTimeoutMs: number;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
@@ -142,9 +144,10 @@ export class InstanceManager {
     onClaudeLink?: (link: { spaceKey: Account; tabId: string; url: string }) => void;
     onOpenLink?: (event: { spaceKey: Account; tabId: string; newTabId?: string; url: string; foreground: boolean }) => void;
     onTabClosed?: (event: { spaceKey: Account; tabId: string }) => void;
+    onLinkEvent?: (space: Account, tab: string, event: LinkEvent) => void;
     onNotice?: (spaceKey: Account, message: string) => void;
     onNavigate?: (event: { spaceKey: Account; tabId: string; url: string; sameDocument: boolean }) => void;
-    onRecoveryWarning?: (id: Account) => void;
+    onRecoveryWarning?: (id: Account, overflow?: boolean) => void;
     onShortcut?: (action: ShortcutAction) => void;
   }) {
     this.dataRoot = path.resolve(options.dataRoot);
@@ -159,6 +162,7 @@ export class InstanceManager {
     this.onClaudeLink = options.onClaudeLink;
     this.onOpenLink = options.onOpenLink;
     this.onTabClosed = options.onTabClosed;
+    this.onLinkEvent = options.onLinkEvent;
     this.onNotice = options.onNotice;
     this.onNavigate = options.onNavigate;
     this.onRecoveryWarning = options.onRecoveryWarning;
@@ -428,6 +432,8 @@ export class InstanceManager {
           spaceKey: msg.spaceKey,
           tabId: msg.tabId
         });
+      } else if (msg.type === 'link-event') {
+        this.onLinkEvent?.(entry.spec.accountId, msg.tabId, msg.event);
       } else if (msg.type === 'notice') {
         this.onNotice?.(msg.spaceKey, msg.message);
       } else if (msg.type === 'navigated') {
@@ -438,7 +444,7 @@ export class InstanceManager {
           sameDocument: msg.sameDocument
         });
       } else if (msg.type === 'recovery-warning') {
-        this.onRecoveryWarning?.(entry.spec.accountId);
+        this.onRecoveryWarning?.(entry.spec.accountId, msg.overflow);
       } else if (msg.type === 'shortcut') {
         this.onShortcut?.(msg.action);
       } else if (msg.type === 'claude-link') {
@@ -569,10 +575,10 @@ export class InstanceManager {
     }
   }
 
-  closeTab(accountId: Account, tabId: string): void {
+  closeTab(accountId: Account, tabId: string, retain = false): void {
     const entry = this.requireEntry(accountId);
     if (entry.status === 'running') {
-      this.send(entry, { type: 'close-tab', tabId });
+      this.send(entry, { type: 'close-tab', tabId, retain });
     }
   }
 

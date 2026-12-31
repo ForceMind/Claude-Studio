@@ -113,7 +113,7 @@ export function pageSnapshot(href: string, previous?: RecordData) {
     editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: previous.text }));
     text = read();
   }
-  if (text.length > 100000) text = '';
+  if (text.length > 100000) return { overflow: true };
   let scroll: number | null = null;
   if (location.pathname.startsWith('/chat/')) {
     let node = document.querySelector<HTMLElement>('[data-testid="user-message"], .font-claude-response, [data-is-streaming]')?.parentElement;
@@ -131,17 +131,23 @@ export function pageSnapshot(href: string, previous?: RecordData) {
 }
 
 export function trackRecovery(contents: WebContents, root: string, owner: string, tab: string,
-  vault: Vault, warning: () => void) {
+  vault: Vault, warning: (overflow?: boolean) => void) {
   const store = recoveryStore(root, owner, tab, vault);
   let previous: RecordData | undefined, last = '', href = '', generation = 0;
   let running: Promise<void> | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let finishing: Promise<boolean> | undefined;
-  let warned = false, stopped = false, ready = false, active = true, disabled = false;
+  let warned: 'overflow' | 'storage' | undefined;
+  let stopped = false, ready = false, active = true, disabled = false;
   let retryUntil = 0;
   let unsaved = false;
-  const warn = () => { unsaved = true; if (!warned) warning(); warned = true; };
+  const warn = (overflow = false) => {
+    unsaved = true;
+    const reason = overflow ? 'overflow' : 'storage';
+    if (reason !== warned) warning(overflow);
+    warned = reason;
+  };
   function stopTimer() {
     if (!timer) return;
     clearInterval(timer);
@@ -181,23 +187,30 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
     const code = '(' + pageSnapshot.toString() + ')(' + JSON.stringify(url) + ',' + JSON.stringify(previous) + ')';
     const result = await contents.executeJavaScriptInIsolatedWorld(1002, [{ code }]);
     if (stopped || disabled || rev !== generation || contents.isDestroyed() || contents.getURL() !== url || !result) return;
+    // An oversized draft is not an empty editor. Never overwrite a known good snapshot.
+    if (result.overflow) { warn(true); return; }
     const data = { page, text: result.text, scroll: result.scroll };
     if (!valid(data)) return;
     // Scroll may need to wait for older messages. Never insert the same text a second time.
     previous = result.waiting && Date.now() < retryUntil ? { ...data, text: '' } : undefined;
     if (restoreOnly) return;
     const encoded = JSON.stringify(data);
-    if (last !== encoded) {
-      try {
-        store.write(data);
-        last = encoded;
-        unsaved = false;
-      } catch {
-        warn();
-        if (!vault.isEncryptionAvailable()) {
-          disabled = true;
-          stopTimer();
-        }
+    if (last === encoded) {
+      // A failed edit may have been reverted to the last durable snapshot.
+      unsaved = false;
+      warned = undefined;
+      return;
+    }
+    try {
+      store.write(data);
+      last = encoded;
+      unsaved = false;
+      warned = undefined;
+    } catch {
+      warn();
+      if (!vault.isEncryptionAvailable()) {
+        disabled = true;
+        stopTimer();
       }
     }
   }
@@ -269,7 +282,7 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
         stopTimer();
         cancelRetry();
         finishing = flush().then(saved => {
-          if (!saved && !stopped) warn();
+          if (!saved && !stopped && !unsaved) warn();
           return saved;
         }).finally(dispose);
       }

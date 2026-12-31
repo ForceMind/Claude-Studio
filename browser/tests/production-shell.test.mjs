@@ -187,6 +187,7 @@ async function start(t, release, {
         prompts.push(options ?? parent);
         return { response: decisions.shift() ?? 0 };
       },
+      async showSaveDialog() { return { canceled: false, filePath: path.join(user, 'diagnostics.json') }; },
       async showOpenDialog() { return { canceled: false, filePaths: [root] }; }
     }
   };
@@ -748,6 +749,14 @@ test('邮箱 Claude 链接只在明确确认的账号打开一次，取消和切
   assert.doesNotMatch(JSON.stringify(shell.state()), /synthetic-private/);
   const file = path.join(shell.user, 'window-state.json');
   assert.doesNotMatch(await readFile(file, 'utf8'), /synthetic-private/);
+  await shell.send({ type: 'export-diagnostics' });
+  const report = await readFile(path.join(shell.user, 'diagnostics.json'), 'utf8');
+  assert.doesNotMatch(report, /synthetic-private|mail\.example|@example|https?:/);
+  assert.deepEqual(JSON.parse(report).linkEvents.filter(row => row.event.startsWith('mail-')), [
+    { event: 'mail-offered', source: 1 }, { event: 'mail-cancelled', source: 1 },
+    { event: 'mail-offered', source: 1 }, { event: 'mail-cancelled', source: 1 },
+    { event: 'mail-offered', source: 1 }, { event: 'mail-routed', source: 1, target: 2 }
+  ]);
   await shell.send({ type: 'account', id: 'A' });
   assert.equal(shell.state().active, aMail);
   assert.equal(mail.url, mailbox.url);

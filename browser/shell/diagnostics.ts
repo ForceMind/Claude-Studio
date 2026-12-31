@@ -1,5 +1,70 @@
+import type { WebContents } from 'electron';
+import { restorableURL, webURL } from './model.ts';
 import type { InstanceSnapshot } from '../instances/protocol.ts';
 import type { Profile, Settings } from './model.ts';
+
+const linkEvents = [
+  'mail-offered', 'mail-cancelled', 'mail-routed', 'link-tab', 'link-blocked',
+  'auth-start', 'auth-redirect', 'auth-loaded', 'auth-failed',
+  'popup-open', 'popup-redirect', 'popup-loaded', 'popup-failed', 'popup-closed'
+] as const;
+export type LinkEvent = typeof linkEvents[number];
+
+// Session-only, bounded. Resolve IDs only at export, after any reorder or removal.
+export class LinkHistory {
+  private rows: { event: LinkEvent; owner: string; target?: string }[] = [];
+  record(event: LinkEvent, owner: string, target?: string) {
+    if (!linkEvents.includes(event)) return;
+    this.rows.push({ event, owner, target });
+    if (this.rows.length > 100) this.rows.shift();
+  }
+  forget(id: string) {
+    this.rows = this.rows.filter(row => row.owner !== id && row.target !== id);
+  }
+  export(settings: Settings) {
+    const ids = new Map(Object.keys(settings.profiles).map((id, i) => [id, i + 1]));
+    return this.rows.flatMap(({ event, owner, target }) => {
+      const source = ids.get(owner);
+      const destination = target === undefined ? undefined : ids.get(target);
+      if (!source || (target !== undefined && !destination)) return [];
+      return [{ event, source, ...(destination ? { target: destination } : {}) }];
+    });
+  }
+}
+
+// Only classify navigation locally. A completed load says nothing about authentication success.
+export function observeLinks(contents: WebContents, popup: boolean, emit: (event: LinkEvent) => void) {
+  let auth = false;
+  const start = (url: string) => {
+    if (!popup && !auth && webURL(url) && !restorableURL(url)) {
+      auth = true;
+      emit('auth-start');
+    }
+  };
+  if (popup) {
+    emit('popup-open');
+    contents.once('destroyed', () => emit('popup-closed'));
+  }
+  contents.on('did-start-navigation', event => {
+    if (event.isMainFrame && !event.isSameDocument) start(event.url);
+  });
+  contents.on('will-redirect', event => {
+    if (!event.isMainFrame) return;
+    start(event.url);
+    if (popup || auth) emit(popup ? 'popup-redirect' : 'auth-redirect');
+  });
+  contents.on('did-navigate', (_event, url) => {
+    start(url);
+    if (popup || auth) emit(popup ? 'popup-loaded' : 'auth-loaded');
+    auth = false;
+  });
+  contents.on('did-fail-load', (_event, code, _message, url, main) => {
+    if (!main || code === -3) return;
+    start(url);
+    if (popup || auth) emit(popup ? 'popup-failed' : 'auth-failed');
+    auth = false;
+  });
+}
 
 // Do not serialize user text, origins, URLs, endpoints or stable identifiers.
 // Only the type of connection is needed for troubleshooting.
@@ -41,6 +106,7 @@ export function buildDiagnosticsReport(options: {
   isolatedInstances: boolean;
   settings: Settings;
   snapshots?: InstanceSnapshot[];
+  links?: LinkHistory;
   now?: Date;
 }) {
   const { appVersion, electronVersion, chromiumVersion, platform, arch, isolatedInstances, settings, snapshots = [] } = options;
@@ -80,6 +146,7 @@ export function buildDiagnosticsReport(options: {
       mailboxes: Object.keys(settings.mailboxes).length,
       groups: new Set(Object.values(settings.profiles).map(p => p.group).filter(Boolean)).size
     },
+    linkEvents: options.links?.export(settings) ?? [],
     accounts
   };
 }

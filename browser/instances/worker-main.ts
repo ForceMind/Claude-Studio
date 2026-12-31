@@ -1,12 +1,14 @@
 import { randomUUID, X509Certificate } from 'node:crypto';
 import { readFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { cacheablePageURL, ClosedPages } from '../shell/closed-pages.ts';
+import { observeLinks, type LinkEvent } from '../shell/diagnostics.ts';
 import { trackRecovery } from '../shell/session-recovery.ts';
 import { app, BrowserWindow, Menu, safeStorage, session, WebContentsView } from 'electron';
 import type { Input, MenuItemConstructorOptions, WebContents } from 'electron';
 import { decodePageEnvironment, probeExit } from '../shell/environment.ts';
 import { isClaudeSite, isMailboxSpace, transferableClaudeURL } from '../shell/mailbox-route.ts';
-import { linkedTabMode, profileName, webURL } from '../shell/model.ts';
+import { linkedTabMode, profileName, restorableURL, webURL } from '../shell/model.ts';
 import { AccountNetwork } from '../shell/network.ts';
 import { recoverPopupConnection } from './popup-recovery.ts';
 import type { HostToWorkerMessage, InstanceLaunchConfig, Rect, ShortcutAction, TabSummary, WorkerToHostMessage } from './protocol.ts';
@@ -76,7 +78,14 @@ let closing = false;
 let exitAbort: AbortController | undefined;
 const tabs = new Map<string, TabEntry>();
 const closingTabs = new Map<string, Promise<void>>();
-const popups = new Map<BrowserWindow, { ready: boolean }>();
+const popups = new Map<BrowserWindow, { ready: boolean; tabId: string }>();
+const retained = new Map<string, { entry: TabEntry; muted: boolean }>();
+const closedPages = new ClosedPages(id => {
+  const page = retained.get(id);
+  retained.delete(id);
+  if (!page) return;
+  finishDetached(page.entry);
+});
 let activeTabId: string | null = null;
 const emptyPage = path.join(__dirname, 'profile-empty.html');
 const accountTitle = profileName(config.accountId, config.profile);
@@ -204,16 +213,20 @@ function publishState(): void {
   });
 }
 
-function attachPageGuards(contents: WebContents, tabId: string, requestLink?: (link: string) => void): void {
+function attachPageGuards(contents: WebContents, tabId: string, requestLink?: (link: string) => void, popup = false): void {
+  const record = (event: LinkEvent) => sendToHost({ type: 'link-event', event, tabId });
+  observeLinks(contents, popup, record);
   contents.on('will-navigate', event => {
     if (!webURL(event.url) && event.url !== 'about:blank') {
       event.preventDefault();
+      record('link-blocked');
       sendToHost({ type: 'notice', spaceKey: config.accountId, message: '已拦截这个链接使用的协议。' });
     }
   });
   contents.on('will-redirect', event => {
     if (event.isMainFrame && !webURL(event.url)) {
       event.preventDefault();
+      record('link-blocked');
       sendToHost({ type: 'notice', spaceKey: config.accountId, message: '已拦截这个重定向使用的协议。' });
     }
   });
@@ -253,7 +266,17 @@ function attachTabListeners(entry: TabEntry, requestLink?: (link: string) => voi
   const { id: tabId, view } = entry;
   attachPageGuards(view.webContents, tabId, requestLink);
 
+  const contents = view.webContents;
+  const inactive = () => tabs.get(tabId) !== entry;
+  contents.on('will-navigate', event => { if (inactive()) event.preventDefault(); });
+  contents.on('did-start-navigation', event => {
+    if (event.isMainFrame && retained.get(tabId)?.entry === entry) closedPages.discard(tabId);
+  });
+  contents.once('destroyed', () => {
+    if (retained.get(tabId)?.entry === entry) closedPages.discard(tabId);
+  });
   view.webContents.setWindowOpenHandler(details => {
+    if (inactive()) return { action: 'deny' };
     const targetUrl = webURL(details.url);
     if (mailboxInstance && isClaudeSite(details.url)) {
       const target = transferableClaudeURL(details.url);
@@ -306,10 +329,10 @@ function attachTabListeners(entry: TabEntry, requestLink?: (link: string) => voi
           recoverPopupConnection(guest, targetUrl.href, () =>
             !closing && !popup.isDestroyed() && network?.canReuse(config.accountId, owner) === true);
         }
-        const info = { ready: false };
+        const info = { ready: false, tabId };
         popups.set(popup, info);
         popup.setMenu(null);
-        attachPageGuards(guest, tabId, requestLink);
+        attachPageGuards(guest, tabId, requestLink, true);
         guest.on('before-input-event', (event, input) => {
           if (input.type === 'keyDown' && input.control && input.key.toLowerCase() === 'w') {
             event.preventDefault();
@@ -346,15 +369,17 @@ function attachTabListeners(entry: TabEntry, requestLink?: (link: string) => voi
 
   if (config.recoveryRoot && config.profile.restoreSession && !mailboxInstance) {
     entry.recovery = trackRecovery(view.webContents, config.recoveryRoot, config.accountId, tabId, safeStorage,
-      () => sendToHost({ type: 'recovery-warning' }));
+      overflow => sendToHost({ type: 'recovery-warning', overflow }));
   }
   view.webContents.on('before-input-event', (event, input) => {
+    if (inactive()) return;
     const action = matchShellShortcut(input);
     if (!action) return;
     event.preventDefault();
     sendToHost({ type: 'shortcut', action });
   });
   view.webContents.on('did-navigate', (_e, nextUrl) => {
+    if (inactive()) return;
     entry.error = undefined;
     if (!mailboxInstance || !isClaudeSite(nextUrl)) {
       entry.url = nextUrl;
@@ -363,6 +388,7 @@ function attachTabListeners(entry: TabEntry, requestLink?: (link: string) => voi
     publishState();
   });
   view.webContents.on('did-navigate-in-page', (_e, nextUrl, mainFrame) => {
+    if (inactive()) return;
     if (mainFrame && (!mailboxInstance || !isClaudeSite(nextUrl))) {
       entry.error = undefined;
       entry.url = nextUrl;
@@ -383,6 +409,7 @@ function attachTabListeners(entry: TabEntry, requestLink?: (link: string) => voi
     }
   });
   view.webContents.on('render-process-gone', () => {
+    if (retained.get(tabId)?.entry === entry) return closedPages.discard(tabId);
     entry.error = '网页进程已退出，请重试。';
     publishState();
   });
@@ -434,6 +461,24 @@ async function createTab(tabId: string, url: string, activate = true): Promise<T
     }
     return existing;
   }
+  const page = retained.get(tabId);
+  if (page) {
+    const { entry, muted } = page;
+    const wc = entry.view.webContents;
+    if (!wc.isDestroyed() && !wc.isLoadingMainFrame() && !entry.error &&
+        cacheablePageURL(wc.getURL()) && restorableURL(wc.getURL()) === url &&
+        network.canReuse(config.accountId, space) && closedPages.take(tabId, config.accountId)) {
+      retained.delete(tabId);
+      tabs.set(tabId, entry);
+      win.contentView.addChildView(entry.view);
+      wc.setAudioMuted(muted);
+      if (activate || !activeTabId) activeTabId = tabId;
+      layoutViews();
+      publishState();
+      return entry;
+    }
+    closedPages.discard(tabId);
+  }
   const view = new WebContentsView({ webPreferences: network.webPreferences(space) });
   view.setVisible(false);
   view.setBackgroundColor('#ffffff');
@@ -471,12 +516,29 @@ async function createTab(tabId: string, url: string, activate = true): Promise<T
   return entry;
 }
 
-function closeTab(tabId: string): void {
+function closeTab(tabId: string, retain = false): void {
   const entry = tabs.get(tabId);
   if (!entry) return;
   tabs.delete(tabId);
   if (win && !win.isDestroyed()) win.contentView.removeChildView(entry.view);
   const contents = entry.view.webContents;
+  if (retain && !closing && !mailboxInstance && !entry.error && !contents.isDestroyed() &&
+      !contents.isLoadingMainFrame() && !contents.isCurrentlyAudible() && cacheablePageURL(contents.getURL()) &&
+      ![...popups.values()].some(p => p.tabId === tabId) && space && network?.canReuse(config.accountId, space)) {
+    retained.set(tabId, { entry, muted: contents.isAudioMuted() });
+    contents.setAudioMuted(true);
+    entry.view.setVisible(false);
+    entry.recovery?.setActive(false);
+    closedPages.remember(tabId, config.accountId);
+  } else finishDetached(entry);
+  if (activeTabId === tabId) activeTabId = tabs.keys().next().value ?? null;
+  layoutViews();
+  publishState();
+}
+
+// Eviction can race a quick close. Finish the last edit before releasing the detached view.
+function finishDetached(entry: TabEntry) {
+  const { id: tabId, view: { webContents: contents } } = entry;
   const destroy = () => {
     entry.recovery?.dispose();
     if (!contents.isDestroyed()) contents.close({ waitForBeforeUnload: false });
@@ -487,11 +549,6 @@ function closeTab(tabId: string): void {
     });
     closingTabs.set(tabId, saving);
   } else destroy();
-  if (activeTabId === tabId) {
-    activeTabId = tabs.keys().next().value ?? null;
-  }
-  layoutViews();
-  publishState();
 }
 
 // Track request lifetimes, not network contents. In particular, an HTTP response
@@ -513,10 +570,14 @@ async function prepareHibernate(): Promise<boolean> {
       return wc.isDestroyed() || wc.isLoading() || wc.isCurrentlyAudible();
     });
   if (busy() || !network) return false;
-  const results = await Promise.all([...tabs.values()].map(entry => entry.recovery?.flush()));
+  const results = await Promise.all(recoveryEntries().map(entry => entry.recovery?.flush()));
   if (results.includes(false) || busy()) return false;
   await network.flushStorage();
   return !busy();
+}
+
+function recoveryEntries() {
+  return [...tabs.values(), ...Array.from(retained.values(), page => page.entry)];
 }
 
 async function shutdown(): Promise<void> {
@@ -524,7 +585,7 @@ async function shutdown(): Promise<void> {
   closing = true;
   exitAbort?.abort();
   exitAbort = undefined;
-  await Promise.all([...closingTabs.values(), ...[...tabs.values()].map(entry => entry.recovery?.flush())]);
+  await Promise.all([...closingTabs.values(), ...recoveryEntries().map(entry => entry.recovery?.flush())]);
   try {
     await network?.flushStorage();
   } catch { /* best-effort flush */ }
@@ -532,6 +593,7 @@ async function shutdown(): Promise<void> {
     if (!popup.isDestroyed()) popup.destroy();
   }
   popups.clear();
+  for (const id of retained.keys()) closedPages.discard(id);
   for (const id of [...tabs.keys()]) closeTab(id);
   network?.close();
   if (win && !win.isDestroyed()) win.destroy();
@@ -631,7 +693,7 @@ async function start(): Promise<void> {
         publishState();
       }
     } else if (msg.type === 'close-tab') {
-      closeTab(msg.tabId);
+      closeTab(msg.tabId, msg.retain);
     } else if (msg.type === 'navigate') {
       const target = (msg.tabId ? tabs.get(msg.tabId) : undefined) ?? (activeTabId ? tabs.get(activeTabId) : undefined);
       if (target && !target.view.webContents.isDestroyed()) {

@@ -66,6 +66,46 @@ function fixture(t) {
   return { root, vault, store, open };
 }
 
+test('超长输入不清空或覆盖有效草稿，回到上限后可再次保存', async t => {
+  const { open, store } = fixture(t);
+  for (const [id, href, key] of [['A', 'https://claude.ai/new', '/new'], ['B', url, page]]) {
+    const tab = open(id, 't1', href);
+    tab.editor.innerText = draft;
+    await tab.load();
+    const before = store(id).read(key);
+    assert.equal(before.text, draft);
+    tab.editor.innerText = '中'.repeat(100001);
+    tab.pane.scrollTop = 300;
+    assert.equal(await tab.flush(), false);
+    assert.equal(await tab.flush(), false);
+    assert.equal(tab.warnings(), 1);
+    assert.deepEqual(store(id).read(key), before);
+    tab.editor.innerText = '中'.repeat(100000);
+    assert.equal(await tab.flush(), true);
+    assert.equal(store(id).read(key).text, tab.editor.innerText);
+    tab.editor.innerText += '!';
+    assert.equal(await tab.finish(), false);
+    assert.equal(tab.warnings(), 2);
+    assert.equal(store(id).read(key).text.length, 100000);
+  }
+});
+
+test('写入失败后撤回到已保存快照可休眠，下一次失败仍会提示', async t => {
+  const { open, store, vault } = fixture(t);
+  const tab = open();
+  tab.editor.innerText = draft;
+  await tab.load();
+  vault.encryptString = () => { throw Error('write failure'); };
+  for (const attempt of [1, 2]) {
+    tab.editor.innerText = 'modified';
+    assert.equal(await tab.flush(), false);
+    assert.equal(tab.warnings(), attempt);
+    tab.editor.innerText = draft;
+    assert.equal(await tab.flush(), true);
+    assert.equal(store().read(page).text, draft);
+  }
+});
+
 test('快速关页等待正在读取的快照，再保存最后一笔输入与阅读位置，仅完成一次', async t => {
   const { open, store } = fixture(t);
   const tab = open();

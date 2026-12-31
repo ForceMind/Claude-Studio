@@ -57,6 +57,22 @@ export async function checkDraftRecovery({ root, tempDir, executable, certPem, m
           assert.equal(await evaluate('document.querySelector("#editor").textContent'), '');
           await evaluate('document.querySelector("#editor").textContent = ' + JSON.stringify(text) +
             '; document.querySelector("#reader").scrollTop = ' + top);
+          await evaluate('window.undoMarker = ' + JSON.stringify(account));
+          manager.closeTab(account, id, true);
+          await manager.openTab(account, id, url, true);
+          assert.equal(await evaluate('window.undoMarker'), account);
+          assert.equal(await evaluate('document.querySelector("#reader").scrollTop'), top);
+          assert.equal(manager.snapshot(account).tabs.filter(t => t.id === id).length, 1);
+          console.log('PASS undo original document:', account);
+          const login = origin + '/login';
+          await manager.openTab(account, 'private', login, false);
+          await manager.evalInPage(account, 'window.undoMarker = true', 'private');
+          manager.closeTab(account, 'private', true);
+          await manager.openTab(account, 'private', login, false);
+          assert.equal(await manager.evalInPage(account, '!!window.undoMarker', 'private'), false);
+          manager.closeTab(account, 'private');
+          console.log('PASS private page not cached:', account);
+          // Keep the previous destructive-close test: the disk path must still work independently.
           manager.closeTab(account, id);
           await manager.openTab(account, id, url, true);
         }

@@ -1,3 +1,4 @@
+import type { LinkEvent } from '../shell/diagnostics.ts';
 import type { Account, PageReading, Profile } from '../shell/model.ts';
 
 export type Rect = { x: number; y: number; width: number; height: number };
@@ -78,7 +79,7 @@ export type HostToWorkerMessage =
   | { type: 'set-bounds'; bounds: Rect }
   | { type: 'open-tab'; id: string; tabId: string; url: string; activate?: boolean }
   | { type: 'select-tab'; tabId: string }
-  | { type: 'close-tab'; tabId: string }
+  | { type: 'close-tab'; tabId: string; retain?: boolean }
   | { type: 'navigate'; tabId?: string; url: string }
   | { type: 'nav'; tabId?: string; action: 'back' | 'forward' | 'reload' | 'force-reload' | 'stop' }
   | { type: 'focus' }
@@ -120,7 +121,8 @@ export type WorkerToHostMessage =
   | { type: 'tab-closed'; spaceKey: Account; tabId: string }
   | { type: 'notice'; spaceKey: Account; message: string }
   | { type: 'navigated'; spaceKey: Account; tabId: string; url: string; sameDocument: boolean }
-  | { type: 'recovery-warning' }
+  | { type: 'link-event'; tabId: string; event: LinkEvent }
+  | { type: 'recovery-warning'; overflow?: boolean }
   | { type: 'shortcut'; action: ShortcutAction }
   | { type: 'focused' }
   | { type: 'command-result'; id: string; ok: boolean; value?: unknown; error?: string }
