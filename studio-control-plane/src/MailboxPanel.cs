@@ -167,7 +167,7 @@ namespace ClaudeStudio.ControlPlane {
                 string accent = id == SpaceId.A ? "#68B7FF" : "#FFC050";
                 card.TitleText.Text = "空间 " + id;
                 card.SubTitleText.Text = (cfg.UiLanguage == "zh-CN" ? "简体中文" : cfg.UiLanguage == "en-US" ? "English" : cfg.UiLanguage)
-                    + "   /   " + cfg.RendererTimezone;
+                    + "   /   " + cfg.RendererTimezone + "   ·   " + card.HotkeyText;
                 bool recover = view.Offline || card.NetworkBlocked;
                 card.Recover.Visibility = recover ? Visibility.Visible : Visibility.Collapsed;
                 card.Cut.Visibility = recover ? Visibility.Collapsed : Visibility.Visible;

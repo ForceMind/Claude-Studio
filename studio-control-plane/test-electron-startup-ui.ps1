@@ -78,9 +78,11 @@ try {
     }
     if ($DesktopInput) {
         $d = $data.desktopInput
-        if ($d.conflict -ne 1409 -or !$d.holderReceivedA -or !$d.bHotkeyReceived -or $d.trayMouseSequences -ne 3 -or
-            $d.bLaunches -ne 1 -or $d.bStopsBeforeCleanup -ne 0 -or !$d.aRegisteredAfterWindowRecreation -or
+        if ($d.conflict -ne 1409 -or !$d.holderReceivedA -or !$d.bHotkeyBeforeAndAfter -or $d.trayMouseSequences -ne 3 -or
+            !$d.previewLabelsChecked -or !$d.aConflictShown -or !$d.aRegisteredInPlace -or !$d.sameController -or
+            $d.bLaunches -ne 1 -or $d.bStopsBeforeCleanup -ne 0 -or
             (Get-Process -Id $d.holderPid -ErrorAction SilentlyContinue)) { throw 'Unexpected shortcut or tray result.' }
+        Write-Output "ConflictShown=True RecoveryMs=$($d.recoveryMs) SameController=True BHotkeyBeforeAndAfter=True"
     }
     foreach ($childId in $data.twinPids) {
         if (Get-Process -Id $childId -ErrorAction SilentlyContinue) { throw 'A test process is still running.' }

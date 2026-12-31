@@ -197,6 +197,16 @@ static partial class StartupUiTests {
             foreach (var match in Find<T>(child)) yield return match;
     }
 
+    static bool ShowsShortcut(MainWindow window, SpaceId id, string status) {
+        string label = "Ctrl+Alt+" + (id == SpaceId.A ? "1" : "2") + " " + status;
+        var card = Find<Border>(window).Single(b => b.Child is DockPanel && Find<TextBlock>(b)
+            .Any(t => t.Text.StartsWith("Space " + id + " · ") || t.Text == "空间 " + id));
+        var icon = (Forms.NotifyIcon)typeof(MainWindow).GetField("trayIcon", Hidden).GetValue(window);
+        return Find<TextBlock>(card).Any(t => t.IsVisible && t.Text.Contains(label)) &&
+            icon.ContextMenuStrip.Items.OfType<Forms.ToolStripMenuItem>()
+                .Any(i => i.Enabled && i.Available && i.Text == "启动 / 聚焦 Space " + id + " (" + label + ")");
+    }
+
     static void Invoke(MainWindow window, SpaceId id, string entry) {
         Console.Error.WriteLine("Invoke " + entry + " " + id);
         if (entry == "button") {
@@ -278,6 +288,8 @@ static partial class StartupUiTests {
 
     static void Exercise(StudioEngine engine, Twins twins, MainWindow window) {
         using (var dialogs = new Dialogs()) {
+            Check(ShowsShortcut(window, SpaceId.A, "已注册") && ShowsShortcut(window, SpaceId.B, "已注册"),
+                "Expected both shortcuts on cards and tray");
             var b = StartB(engine, twins, window, dialogs);
             foreach (string entry in new[] { "button", "hotkey", "tray" })
                 ExerciseEntry(engine, twins, b, dialogs, entry, () => Invoke(window, SpaceId.A, entry));

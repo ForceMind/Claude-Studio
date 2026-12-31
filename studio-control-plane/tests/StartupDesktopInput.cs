@@ -256,6 +256,30 @@ static partial class StartupUiTests {
         }
     }
 
+    static void CheckBShortcut(StudioEngine engine, Twins twins, MainWindow window, Dialogs dialogs) {
+        Func<int> deliveries = () => engine.GetAuditLog().Count(e => e.Space == "B" && e.Category == "ALREADY_RUNNING");
+        int before = deliveries(), attempts = twins.AttemptsA, warnings = dialogs.Count;
+        Chord(window, twins, KeyB);
+        PumpUntil(() => deliveries() == before + 1, "B shortcut not received");
+        Check(dialogs.CheckB() && twins.AttemptsA == attempts && dialogs.Count == warnings &&
+            ShowsShortcut(window, SpaceId.B, "已注册"), "B shortcut changed a space");
+    }
+
+    static void CheckPreviewShortcuts() {
+        // The preview has a separate subtitle refresh path. Use no network or launch actions here.
+        using (var preview = new StudioEngine()) {
+            preview.CustomClaudeExePath = Twin;
+            var window = CreateWindow(preview);
+            try {
+                window.ShowActivated = false;
+                window.Show();
+                window.RefreshAllUi();
+                Check(ShowsShortcut(window, SpaceId.A, "已被占用，自动重试中") &&
+                    ShowsShortcut(window, SpaceId.B, "已注册"), "Preview lost per-space shortcut state");
+            } finally { window.Close(); }
+        }
+    }
+
     static void ExerciseDesktop(StudioEngine engine, Twins twins) {
         CheckKeysFree();
         var info = new ProcessStartInfo(typeof(StartupUiTests).Assembly.Location, "--reserve-a") {
@@ -269,11 +293,16 @@ static partial class StartupUiTests {
                 Check(ready.Wait(4000) && ready.Result == "A-held", "Test registration unavailable");
                 int conflict = KeyStatus(KeyA);
                 Check(conflict == Taken && KeyStatus(KeyB) == 0, "Expected a conflict on A only");
+                CheckPreviewShortcuts();
+                Check(KeyStatus(KeyA) == Taken && KeyStatus(KeyB) == 0, "Preview cleanup affected shortcut ownership");
                 window = CreateWindow(engine);
                 window.Show();
                 window.UpdateLayout();
+                var controller = new WindowInteropHelper(window).Handle;
                 Check(KeyStatus(KeyA) == Taken && KeyStatus(KeyB) == Taken && !holder.HasExited, "Startup registration");
                 var b = StartB(engine, twins, window, dialogs);
+                Check(ShowsShortcut(window, SpaceId.A, "已被占用，自动重试中") &&
+                    ShowsShortcut(window, SpaceId.B, "已注册"), "Missing conflict warning or incorrect B status");
 
                 var received = holder.StandardOutput.ReadLineAsync();
                 twins.Fault = "enumerate";
@@ -281,11 +310,7 @@ static partial class StartupUiTests {
                 PumpUntil(() => received.IsCompleted, "Shortcut not received by first owner");
                 Check(received.Result == "A-received" && dialogs.Count == 0 && twins.AttemptsA == 0 &&
                     engine.IsSpaceStopped(SpaceId.A) && dialogs.CheckB(), "Unexpected routing while A is reserved");
-                Chord(window, twins, KeyB);
-                PumpUntil(() => engine.GetAuditLog().Any(e => e.Space == "B" && e.Category == "ALREADY_RUNNING"),
-                    "B shortcut not received");
-                Check(dialogs.CheckB() && twins.AttemptsA == 0 && dialogs.Count == 0, "B shortcut changed a space");
-                Console.Error.WriteLine("A went to the holder, B reached the controller; no conflict dialog.");
+                CheckBShortcut(engine, twins, window, dialogs);
 
                 int clicks;
                 using (var tray = new TrayClicks(window)) {
@@ -295,19 +320,23 @@ static partial class StartupUiTests {
                         "Incomplete notification icon mouse sequence");
                 }
 
+                Check(ShowsShortcut(window, SpaceId.A, "已被占用，自动重试中") &&
+                    ShowsShortcut(window, SpaceId.B, "已注册"), "Status lost after a tray launch");
+                int priorAttempts = twins.AttemptsA, priorWarnings = dialogs.Count;
                 holder.StandardInput.Close();
                 Check(holder.WaitForExit(3000) && holder.ExitCode == 0 && dialogs.CheckB(), "Test owner cleanup");
-                int afterRelease = KeyStatus(KeyA);
-                Check(afterRelease == 0 && KeyStatus(KeyB) == Taken, "Unexpected registration after conflict release");
-                Console.Error.WriteLine("A is free after release. Recreate only the test WPF window.");
-
-                // Deliberately preserve the same engine and B process across these two test windows.
-                window.Close();
-                CheckKeysFree();
-                window = CreateWindow(engine);
-                window.Show();
-                window.UpdateLayout();
-                Check(KeyStatus(KeyA) == Taken && KeyStatus(KeyB) == Taken && dialogs.CheckB(), "Re-registration");
+                var elapsed = Stopwatch.StartNew();
+                PumpUntil(() => {
+                    Check(window.IsLoaded && new WindowInteropHelper(window).Handle == controller &&
+                        dialogs.CheckB() && ShowsShortcut(window, SpaceId.B, "已注册"),
+                        "Controller or B changed during re-registration");
+                    return ShowsShortcut(window, SpaceId.A, "已注册");
+                }, "A did not recover in the original window");
+                elapsed.Stop();
+                Check(KeyStatus(KeyA) == Taken && KeyStatus(KeyB) == Taken && engine.IsSpaceStopped(SpaceId.A) &&
+                    twins.A == null && twins.AttemptsA == priorAttempts && dialogs.Count == priorWarnings,
+                    "Re-registration started A, showed a warning or lost a shortcut");
+                CheckBShortcut(engine, twins, window, dialogs);
                 ExerciseEntry(engine, twins, b, dialogs, "globalHotkey", () => {
                     int before = twins.AttemptsA;
                     Chord(window, twins, KeyA);
@@ -317,8 +346,10 @@ static partial class StartupUiTests {
                     !engine.EnableDriveRootDefaultDeny && engine.UpstreamPort == 0 && dialogs.CheckB(),
                     "Unexpected desktop result");
                 DesktopResult = new { conflict, holderPid = holder.Id, holderReceivedA = true, conflictDialogs = 0,
-                    attemptsAWhilePressingReservedKey = 0, bHotkeyReceived = true, trayMouseSequences = clicks,
-                    aAvailableAfterRelease = afterRelease == 0, aRegisteredAfterWindowRecreation = true,
+                    attemptsAWhilePressingReservedKey = 0, bHotkeyBeforeAndAfter = true, trayMouseSequences = clicks,
+                    previewLabelsChecked = true, aConflictShown = true, recoveryMs = elapsed.ElapsedMilliseconds,
+                    sameController = new WindowInteropHelper(window).Handle == controller,
+                    aRegisteredInPlace = ShowsShortcut(window, SpaceId.A, "已注册"),
                     bLaunches = twins.AttemptsB, bStopsBeforeCleanup = twins.StopsB };
             } finally {
                 if (!holder.HasExited) {

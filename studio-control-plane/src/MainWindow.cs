@@ -25,6 +25,7 @@ namespace ClaudeStudio.ControlPlane {
         const uint MOD_ALT = 0x0001;
         const uint MOD_CONTROL = 0x0002;
         const int WM_HOTKEY = 0x0312;
+        const int ERROR_HOTKEY_ALREADY_REGISTERED = 1409;
         const int HOTKEY_SPACE_A = 0x4101;
         const int HOTKEY_SPACE_B = 0x4202;
 
@@ -33,7 +34,6 @@ namespace ClaudeStudio.ControlPlane {
         Forms.NotifyIcon trayIcon;
         HwndSource hwndSource;
         DispatcherTimer liveRefreshTimer;
-        bool hotkeysRegistered;
         bool allowExit;
 
         // Global bar controls
@@ -47,6 +47,10 @@ namespace ClaudeStudio.ControlPlane {
         sealed class SpaceCardUi {
             public TextBlock TitleText;
             public TextBlock SubTitleText;
+            public Forms.ToolStripItem TrayStart;
+            public bool HotkeyRegistered;
+            public int? HotkeyError;
+            public string HotkeyText;
             public TextBlock StatePill;
             public Border StatePillBorder;
             public TextBlock SidText;
@@ -126,7 +130,10 @@ namespace ClaudeStudio.ControlPlane {
 
             SetupTrayIcon();
             liveRefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-            liveRefreshTimer.Tick += (s, e) => RefreshTelemetryOnly();
+            liveRefreshTimer.Tick += (s, e) => {
+                RegisterMissingHotkeys();
+                RefreshTelemetryOnly();
+            };
             liveRefreshTimer.Start();
             RefreshAllUi();
         }
@@ -136,17 +143,45 @@ namespace ClaudeStudio.ControlPlane {
             hwndSource = HwndSource.FromHwnd(helper.Handle);
             if (hwndSource != null) {
                 hwndSource.AddHook(WndProc);
-                bool a = RegisterHotKey(helper.Handle, HOTKEY_SPACE_A, MOD_CONTROL | MOD_ALT, 0x31);
-                bool b = RegisterHotKey(helper.Handle, HOTKEY_SPACE_B, MOD_CONTROL | MOD_ALT, 0x32);
-                hotkeysRegistered = a || b;
+                RegisterMissingHotkeys();
+                RefreshTelemetryOnly();
+            }
+        }
+
+        static int HotkeyId(SpaceId id) { return id == SpaceId.A ? HOTKEY_SPACE_A : HOTKEY_SPACE_B; }
+
+        // A conflict must never release or re-register the other space's working shortcut.
+        void RegisterMissingHotkeys() {
+            if (hwndSource == null || hwndSource.IsDisposed || hwndSource.Handle == IntPtr.Zero) return;
+            foreach (var pair in cardUi) {
+                var id = pair.Key;
+                var card = pair.Value;
+                if (card.HotkeyRegistered) continue;
+
+                char key = id == SpaceId.A ? '1' : '2';
+                bool ok = RegisterHotKey(hwndSource.Handle, HotkeyId(id), MOD_CONTROL | MOD_ALT, key);
+                int error = ok ? 0 : Marshal.GetLastWin32Error();
+                if (!ok && card.HotkeyError == error) continue;
+
+                card.HotkeyRegistered = ok;
+                card.HotkeyError = ok ? (int?)null : error;
+                string status = ok ? "已注册" : error == ERROR_HOTKEY_ALREADY_REGISTERED
+                    ? "已被占用，自动重试中"
+                    : "注册失败（错误 " + error + "），自动重试中";
+                card.HotkeyText = "Ctrl+Alt+" + key + " " + status;
+                card.SubTitleText.Foreground = HexBrush(!ok ? "#FBBF24" : engine.IsLiveBackend ? "#94A3B8" : "#B6C5D8");
+                card.TrayStart.Text = "启动 / 聚焦 Space " + id + " (" + card.HotkeyText + ")";
             }
         }
 
         IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) {
             if (msg == WM_HOTKEY) {
                 int id = wParam.ToInt32();
-                if (id == HOTKEY_SPACE_A) { StartOrFocusSpace(SpaceId.A, fromShortcut: true); handled = true; }
-                else if (id == HOTKEY_SPACE_B) { StartOrFocusSpace(SpaceId.B, fromShortcut: true); handled = true; }
+                var space = id == HOTKEY_SPACE_A ? SpaceId.A : id == HOTKEY_SPACE_B ? SpaceId.B : SpaceId.None;
+                if (space != SpaceId.None && cardUi[space].HotkeyRegistered) {
+                    handled = true;
+                    StartOrFocusSpace(space, fromShortcut: true);
+                }
             }
             return IntPtr.Zero;
         }
@@ -159,8 +194,10 @@ namespace ClaudeStudio.ControlPlane {
             };
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add("显示控制台", null, (s, e) => ShowAndActivate());
-            menu.Items.Add("启动 / 聚焦 Space A (Ctrl+Alt+1)", null, (s, e) => StartOrFocusSpace(SpaceId.A, fromShortcut: true));
-            menu.Items.Add("启动 / 聚焦 Space B (Ctrl+Alt+2)", null, (s, e) => StartOrFocusSpace(SpaceId.B, fromShortcut: true));
+            foreach (var id in new[] { SpaceId.A, SpaceId.B }) {
+                cardUi[id].TrayStart = menu.Items.Add("启动 / 聚焦 Space " + id, null,
+                    (s, e) => StartOrFocusSpace(id, fromShortcut: true));
+            }
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("一键全部急停离线", null, (s, e) => engine.EmergencyKillSwitchAll());
             menu.Items.Add("退出并全量回收 WFP 规则", null, (s, e) => ExitCleanly());
@@ -198,11 +235,11 @@ namespace ClaudeStudio.ControlPlane {
 
         void OnWindowClosed(object sender, EventArgs e) {
             if (liveRefreshTimer != null) { liveRefreshTimer.Stop(); liveRefreshTimer = null; }
-            if (hotkeysRegistered) {
-                var helper = new WindowInteropHelper(this);
-                UnregisterHotKey(helper.Handle, HOTKEY_SPACE_A);
-                UnregisterHotKey(helper.Handle, HOTKEY_SPACE_B);
-                hotkeysRegistered = false;
+            foreach (var pair in cardUi) {
+                if (!pair.Value.HotkeyRegistered) continue;
+                if (hwndSource != null && !hwndSource.IsDisposed && hwndSource.Handle != IntPtr.Zero)
+                    UnregisterHotKey(hwndSource.Handle, HotkeyId(pair.Key));
+                pair.Value.HotkeyRegistered = false;
             }
             if (hwndSource != null) { hwndSource.RemoveHook(WndProc); hwndSource = null; }
             if (trayIcon != null) { trayIcon.Visible = false; trayIcon.Dispose(); trayIcon = null; }
@@ -478,7 +515,8 @@ namespace ClaudeStudio.ControlPlane {
             header.Children.Add(pillBorder);
 
             var titleText = new TextBlock { FontSize = 15, FontWeight = FontWeights.Bold, Foreground = HexBrush("#F8FAFC") };
-            var subTitleText = new TextBlock { FontSize = 11.5, Foreground = HexBrush("#94A3B8"), Margin = new Thickness(0, 2, 0, 0) };
+            var subTitleText = new TextBlock { FontSize = 11.5, Foreground = HexBrush("#94A3B8"), Margin = new Thickness(0, 2, 0, 0),
+                TextWrapping = TextWrapping.Wrap };
             var titleStack = new StackPanel();
             titleStack.Children.Add(titleText);
             if (engine.IsLiveBackend) titleStack.Children.Add(subTitleText);
@@ -1087,7 +1125,8 @@ namespace ClaudeStudio.ControlPlane {
                 var snap = engine.GetSnapshot(id);
                 var ui = cardUi[id];
                 ui.TitleText.Text = string.Format("{0} · {1} · {2}", cfg.DisplayName, cfg.UiLanguage, cfg.RendererTimezone);
-                ui.SubTitleText.Text = string.Format("OS 标准账户: {0} | 快捷键: Ctrl+Alt+{1} | 资料物理隔离", cfg.LocalAccountName, id == SpaceId.A ? "1" : "2");
+                if (engine.IsLiveBackend)
+                    ui.SubTitleText.Text = string.Format("OS 标准账户 {0}  ·  {1}  ·  资料物理隔离", cfg.LocalAccountName, ui.HotkeyText);
 
                 string pillLabel; string pillBg;
                 switch (snap.State) {
