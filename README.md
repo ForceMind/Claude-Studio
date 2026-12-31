@@ -1,16 +1,23 @@
 # Claude Browser · Windows
 
-[官网](https://claude-studio.xincreates.com/) · [GitHub Pages 镜像](https://forcemind.github.io/Claude-Studio/) · [下载 Windows x64 安装版 v0.12.2](https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.2/ClaudeBrowser-Setup.exe) · [下载 Windows x64 便携版 v0.12.2](https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.2/ClaudeBrowser.exe)
+[官网](https://claude-studio.xincreates.com/) · [GitHub Pages 镜像](https://forcemind.github.io/Claude-Studio/) · [下载 Windows x64 安装版 v0.13.0](https://github.com/ForceMind/Claude-Studio/releases/download/v0.13.0/ClaudeBrowser-Setup.exe) · [下载 Windows x64 便携版 v0.13.0](https://github.com/ForceMind/Claude-Studio/releases/download/v0.13.0/ClaudeBrowser.exe)
 
-**Windows x64 0.12.2 实验内核版** 已发布。安装版与便携版使用同一份预编译实验内核 Electron 45.4.1，均支持应用内自动检查更新。两版使用项目自签证书，Windows 可能显示未知发布者，无需安装根证书。
+**Windows x64 0.13.0 实验内核版** 已发布。安装版与便携版使用同一份预编译实验内核 Electron 45.4.1，均支持应用内自动检查更新。两版使用项目自签证书，Windows 可能显示未知发布者，无需安装根证书。
 
-[GitHub 版本说明](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.12.2) · [下载 SHA-256 清单](https://github.com/ForceMind/Claude-Studio/releases/download/v0.12.2/SHA256SUMS.txt) · [两小时压力测试](#两小时压力测试)
+[GitHub 版本说明](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.13.0) · [下载 SHA-256 清单](https://github.com/ForceMind/Claude-Studio/releases/download/v0.13.0/SHA256SUMS.txt) · [两小时压力测试](#两小时压力测试)
 
-**从 0.12.0 / 0.12.1 项目签名版升级**　在「更新」菜单选择「检查更新」，按提示确认下载和安装。
+**从 0.12.0、0.12.1 或 0.12.2 项目签名版升级**　在「更新」菜单选择「检查更新」，按提示确认下载和安装。
 
 **从 0.11.0 或更早版本升级**　请先完全退出应用，手动升级一次。安装版沿用原安装目录。便携版请在原位置替换 EXE，保留同级的 `.browser-local` 目录。
 
-## Windows 0.12.2 实验内核版
+## Windows 0.13.0 实验内核版
+
+### 0.13.0 资料恢复与网页兼容性
+
+- **保留配置和草稿**　设置文件损坏或缺失时，应用会尝试从有效备份恢复，保留原有加密草稿。后台账号有请求、上传、音频或弹窗活动时会推迟休眠。草稿保存失败时也会暂缓休眠。
+- **区分账号与邮箱出口**　可以在环境卡分别刷新当前账号和共享邮箱的出口 IP。更换代理时，旧代理返回的地区信息不会覆盖新配置。
+- **改进网页编辑和媒体兼容性**　文字选择、音频、图片导出和语音使用浏览器原生行为。分享的诊断摘要会排除账号名、邮箱、代理地址及设备种子。
+- **升级验证**　[实验内核双包检查](https://github.com/ForceMind/Claude-Studio/actions/runs/52901061371)通过。0.12.2 更新器已离线验证本次两个签名原包。隔离测试副本完成安装版原位升级和便携版替换，自动重启及正常冷启动后，两个合成账号分别保留登录、标签、草稿和阅读位置。
 
 ### 0.12.2 稳定性与体验更新
 
@@ -30,7 +37,7 @@
 
 - **账号和邮箱**　仍在同一个窗口切换账号。每个账号和每个共享邮箱默认使用独立的浏览器主进程和资料目录。A、B 可以共用一个邮箱登录，各自保留邮箱标签。点击邮件中的 Claude 登录链接时，先核对来源账号，也可以改选目标账号。
 - **账号环境**　可分别设置代理端口、网页语言、时区、本机字体访问和详细浏览器信息。账号端口留空时沿用共用端口。环境卡显示进程模式、配置与网页读数。设备和 Windows 用户仍然共用，应用级隔离不提供独立的物理设备身份。
-- **设备指纹配置**　每个账号可保存自己的配置，重启后继续使用。可在环境卡查看设备指纹摘要，在账号设置中选择「重新生成指纹」。[跨环境测试](https://github.com/ForceMind/Claude-Studio/actions/runs/49734362357)覆盖跨源页面、iframe、三类 Worker、弹窗和二次导航。两个合成账号在首次启动和重启后的 28 组读数均与各自主页面一致。
+- **设备指纹配置**　每个账号可保存自己的配置，重启后继续使用。可在环境卡查看设备指纹摘要，在账号设置中选择「重新生成指纹」。0.13.0 将保存的配置与网页实际读数分开展示。图片、音频和语音等原生能力可能在不同账号中返回相同结果。
 - **窗口与弹窗**　修复主窗口重新获得焦点后挡住网页、隐藏主窗口时弹窗仍可见，以及 150% 缩放下最大化后网页尺寸偏大的问题。
 - **资料迁移**　首次打开某个空间时，应用会按需将旧分区复制到资料根目录下的 `instances/<空间>/`，并记录迁移结果。原有账号分区保留在 `electron/Partitions/`。网站是否要求重新登录取决于会话有效期。
 - **清除与回退**　从修复提交 [8fb5a19](https://github.com/ForceMind/Claude-Studio/commit/8fb5a1998afd5995b3094c51c09033704a52155d) 起，独立模式下清除登录或移除账号会保留旧分区备份，并阻止该账号重新导入旧登录。清除登录不会物理擦除备份。需要排查兼容性时，完全退出后给同一修复版添加启动参数 `--shared-browser-process`。此模式使用另一套会话，旧版 EXE 无法识别清理记录，可能重新载入旧登录。
@@ -65,7 +72,7 @@
 
 点地址栏右侧的账户名称打开环境卡，在卡内切换账户。点「添加账号」或按 Ctrl+Shift+N，输入名称并保存，应用会切到新账号。环境卡分别列出账户配置和当前网页实测的语言、时区，并显示运行中的 Electron 和 Chromium 版本。各账号共用本机设备。打开共享邮箱时，卡片标明当前标签属于哪个账号，以及选用的邮箱条目。
 
-在账号网页打开环境卡，点「刷新检测」。代理连通时，应用通过当前账号的会话向 [ipify](https://www.ipify.org/) 查询实际出口，同时重读网页语言和时区。检测失败可在原页重试。共享邮箱标签不参与账号网页检测。
+在环境卡点「刷新检测」，账号和共享邮箱分别使用各自的代理查询出口 IP。邮箱和手动设置地区的账号通过 [ipify](https://www.ipify.org/) 查询。开启自动匹配的账号通过 ipapi.is 查询出口地区，语言和时区变更前会请你确认。账号页还会重读网页语言和时区。检测失败可在原页重试。
 
 - 第一次使用时，在「账户与代理设置」点「自动识别」，读取 Windows 已开启的单一本机 HTTP 代理端口，也可以手动填写。保存后端口才生效。网页语言、时区和邮箱服务可以下拉选择或自定义。初始配置和新建账户的网页语言默认使用英语（美国），已有账户保留原设置。时区按中文城市和地区显示，附当前 UTC 偏移与 IANA 标识，并按当地时区规则切换夏令时。中文相关的预设放在末尾。未设置邮箱时默认使用 Gmail。
 - 每个账户使用独立的持久会话，登录窗口保留发起页面的账户和 opener。切换账户时会切换标签，并隐藏其他账户的弹窗。
@@ -89,7 +96,7 @@
 
 从 0.12.0 项目签名版起，应用在启动及每天北京时间 12:00 通过已配置的本地代理检查更新。睡眠或断网错过检查后会补查，也可以在「更新」菜单选择「检查更新」。下载与退出安装分别需要确认。若无法检查，请先确认代理在线并可访问 GitHub。
 
-安装版在原目录升级，便携版同卷替换并保留上一版备份。应用先保存标签和会话，更新校验成功后自动重开。遇到重启失败时可从原位置打开。从 0.12.0 升至 0.12.1 的隔离演练验证了两版实际替换和重启、两个合成账号登录及四个标签保留。再次重启后，两个账号还分别恢复了加密草稿和阅读位置。网站端会话仍可能过期。
+安装版在原目录升级，便携版同卷替换并保留上一版备份。应用先保存标签和会话，更新校验成功后自动重开。遇到重启失败时可从原位置打开。若旧便携版在使用 Windows 短路径时升级失败，请完全退出应用，在原位置手动替换 EXE 并保留 `.browser-local`。网站端会话仍可能过期。
 
 客户端分别读取[安装版清单](https://raw.githubusercontent.com/ForceMind/Claude-Studio/windows-updates/win32-x64-setup.json)和[便携版清单](https://raw.githubusercontent.com/ForceMind/Claude-Studio/windows-updates/win32-x64.json)，验证 Ed25519 签名、有效期、防降级序号、版本、版型、下载地址、大小、SHA-256 和固定的项目签名证书。校验失败时停止更新。手动下载后可用 `Get-FileHash .\ClaudeBrowser-Setup.exe -Algorithm SHA256` 核对上方清单，便携版请将文件名换成 `ClaudeBrowser.exe`。
 
