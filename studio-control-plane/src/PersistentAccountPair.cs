@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Security.Principal;
 using Microsoft.Win32;
 
@@ -45,6 +46,32 @@ namespace ClaudeStudio.ControlPlane {
         }
         public void Remove(string name, string sid) {
             SpaceAccountProvisioner.DeleteStandardSpaceAccountAndProfile(name, sid);
+        }
+    }
+
+    // A temporary session only has its original creation receipts. Never adopt or
+    // retry by name, and never stop cleanup of the peer after one failed removal.
+    internal static class TemporaryAccountCleanup {
+        // .NET Framework's AggregateException.Message omits the individual messages.
+        // Both startup and exit dialogs display just the top-level message.
+        internal static Exception Report(string headline, List<Exception> failures) {
+            var details = string.Join(Environment.NewLine, failures.ConvertAll(error => error.Message));
+            return new InvalidOperationException(headline + Environment.NewLine + details, new AggregateException(failures));
+        }
+
+        internal static void RemoveAndVerify(IPersistentAccountStore store, string space, string name, string sid,
+            Func<bool> profileGone, List<Exception> failures) {
+            try {
+                if (string.IsNullOrEmpty(sid) || store.Sid(name) != sid)
+                    throw new InvalidOperationException("账户归属已变化，已停止删除。");
+                store.Remove(name, sid);
+                if (store.Sid(name) != null || store.SidExists(sid))
+                    throw new InvalidOperationException("仍检测到账户记录。");
+                if (!profileGone()) throw new InvalidOperationException("仍检测到用户资料。");
+            } catch (Exception ex) {
+                failures.Add(new InvalidOperationException("空间 " + space + " 临时账户或资料清理未确认。请核对原账户归属后再重试。" +
+                    ex.Message, ex));
+            }
         }
     }
 

@@ -17,7 +17,7 @@ namespace ClaudeStudio.ControlPlane {
     // Pure-C# Live Session Host embedded directly inside ClaudeStudioControlPlane.exe.
     // Eliminates ALL PowerShell launcher scripts for end-user operation:
     //   - EphemeralLab: creates temp ClaudeStudioLabA/B, stages read-only official claude.exe copy,
-    //     boots RealDesktopPsecBackend + StudioEngine, and performs 100% full cleanup on Dispose().
+    //     boots RealDesktopPsecBackend + StudioEngine, then checks temporary account removal on Dispose().
     //   - PersistentDaily: provisions user-named standard accounts (with DPAPI-encrypted local vault),
     //     reuses version-cached read-only app staging, preserves per-space isolated profiles across launches,
     //     and still removes 100% of WFP filters & running processes on Dispose().
@@ -28,6 +28,7 @@ namespace ClaudeStudio.ControlPlane {
         sealed class AccountHandle {
             public string Name;
             public string Sid;
+            public string ProfilePath;
             public IntPtr OrigToken;
             public IntPtr CopyToken;
             public IntPtr ProfileHandle;
@@ -160,6 +161,7 @@ namespace ClaudeStudio.ControlPlane {
                         h.OrigToken = StudioPsecGuardHost.AcquireOwnedSeedToken(name, password, sid);
                     }
                     h.ProfileHandle = StudioPsecGuardHost.LoadOwnedProfile(h.OrigToken, name, sid);
+                    if (isEphemeral) h.ProfilePath = SpaceAccountProvisioner.ProfileDirectory(h.OrigToken);
                     h.CopyToken = StudioPsecGuardHost.DuplicateHardened(h.OrigToken, hostSid);
                 }
 
@@ -201,12 +203,17 @@ namespace ClaudeStudio.ControlPlane {
                 eng.ConfigureUpstreamMode(upHost, upPort, liveForward, false, out upErr);
 
                 return new LiveSessionHost(sessionMode, info, stageDir, isEphemeral, isEphemeral, localUp, bk, eng, acctHandles);
-            } catch {
+            } catch (Exception startFailure) {
                 try { if (eng != null) eng.Dispose(); } catch { }
                 try { if (bk != null) bk.Dispose(); } catch { }
                 try { if (localUp != null) localUp.Stop(); } catch { }
-                CleanupAccounts(acctHandles, isEphemeral);
-                if (isEphemeral && Directory.Exists(stageDir)) { try { Directory.Delete(stageDir, true); } catch { } }
+                var failures = new List<Exception>();
+                CleanupAccounts(acctHandles, isEphemeral, failures);
+                if (isEphemeral) CleanupStage(stageDir, failures);
+                if (failures.Count != 0) {
+                    failures.Insert(0, startFailure);
+                    throw TemporaryAccountCleanup.Report("启动失败，清理未完成。", failures);
+                }
                 throw;
             }
         }
@@ -242,17 +249,41 @@ namespace ClaudeStudio.ControlPlane {
             return new string(chars);
         }
 
-        static void CleanupAccounts(Dictionary<SpaceId, AccountHandle> map, bool deleteAccounts) {
-            foreach (var h in map.Values) {
-                try { if (h.OrigToken != IntPtr.Zero && h.ProfileHandle != IntPtr.Zero) StudioPsecGuardHost.UnloadLabProfile(h.OrigToken, h.ProfileHandle); } catch { }
+        static bool ProfileGone(AccountHandle h) {
+            using (var profile = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\" + h.Sid)) {
+                if (profile != null) return false;
+            }
+            if (string.IsNullOrEmpty(h.ProfilePath)) return true; // Startup stopped before loading a profile.
+            try { File.GetAttributes(h.ProfilePath); return false; }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return true; }
+        }
+
+        static void CleanupStage(string path, List<Exception> failures) {
+            if (string.IsNullOrEmpty(path)) return;
+            try { Directory.Delete(path, true); }
+            catch (DirectoryNotFoundException) { }
+            catch (Exception ex) { failures.Add(new IOException("临时程序副本清理失败。", ex)); }
+        }
+
+        static void CleanupAccounts(Dictionary<SpaceId, AccountHandle> map, bool deleteAccounts, List<Exception> failures) {
+            foreach (var entry in map) {
+                var h = entry.Value;
+                try {
+                    if (h.OrigToken != IntPtr.Zero && h.ProfileHandle != IntPtr.Zero)
+                        StudioPsecGuardHost.UnloadProfileChecked(h.OrigToken, h.ProfileHandle);
+                } catch (Exception ex) { failures.Add(new InvalidOperationException("空间 " + entry.Key + " 用户配置卸载失败。", ex)); }
                 try { if (h.CopyToken != IntPtr.Zero) StudioPsecGuardHost.CloseToken(h.CopyToken); } catch { }
                 try { if (h.OrigToken != IntPtr.Zero) StudioPsecGuardHost.CloseToken(h.OrigToken); } catch { }
                 h.ProfileHandle = IntPtr.Zero; h.CopyToken = IntPtr.Zero; h.OrigToken = IntPtr.Zero;
             }
-            if (deleteAccounts) {
+            if (deleteAccounts && map.Count > 0) {
                 Thread.Sleep(250);
-                foreach (var h in map.Values) {
-                    try { SpaceAccountProvisioner.DeleteStandardSpaceAccountAndProfile(h.Name, h.Sid); } catch { }
+                var store = new WindowsPersistentAccountStore();
+                foreach (var entry in map) {
+                    var h = entry.Value;
+                    TemporaryAccountCleanup.RemoveAndVerify(store, entry.Key.ToString(), h.Name, h.Sid, () => ProfileGone(h), failures);
                 }
             }
         }
@@ -293,16 +324,14 @@ namespace ClaudeStudio.ControlPlane {
             disposed = true;
             try { engine.EmergencyKillSwitchAll(); } catch { }
             try { engine.Dispose(); } catch { }
-            Exception cleanupFailure = null;
-            try { backend.Dispose(); } catch (Exception ex) { cleanupFailure = ex; }
+            var failures = new List<Exception>();
+            try { backend.Dispose(); } catch (Exception ex) { failures.Add(ex); }
             try { if (embeddedTestUpstream != null) embeddedTestUpstream.Stop(); } catch { }
             Thread.Sleep(300);
-            CleanupAccounts(accounts, deleteAccountsOnDispose);
-            if (deleteStageOnDispose && !string.IsNullOrEmpty(stagedAppDir) && Directory.Exists(stagedAppDir)) {
-                try { Directory.Delete(stagedAppDir, true); } catch { }
-            }
+            CleanupAccounts(accounts, deleteAccountsOnDispose, failures);
+            if (deleteStageOnDispose) CleanupStage(stagedAppDir, failures);
             if (persistentLease != null) persistentLease.Dispose();
-            if (cleanupFailure != null) throw cleanupFailure;
+            if (failures.Count != 0) throw TemporaryAccountCleanup.Report("以下清理项需要核对。", failures);
         }
     }
 }

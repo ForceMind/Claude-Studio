@@ -33,7 +33,7 @@ static partial class StartupUiTests {
 
     // Only the existing pipe-based preview launcher can start a child. No real session host,
     // account provisioning, proxy, WFP or ACL backend is constructed.
-    sealed class Twins : ISpaceRuntimeBackend {
+    sealed partial class Twins : ISpaceRuntimeBackend, IDesktopSpaceBackend {
         readonly StudioEngine preview = new StudioEngine();
         readonly string tree, spaces;
         public string BackendModeLabel { get { return "A/B 模拟器启动提示测试"; } }
@@ -117,7 +117,10 @@ static partial class StartupUiTests {
             if (id == SpaceId.A) A = null; else B = null;
             return true;
         }
-        public void Dispose() { preview.Dispose(); }
+        public void Dispose() {
+            try { preview.Dispose(); }
+            finally { foreach (var job in Jobs.Values) CloseHandle(job); }
+        }
     }
 
     delegate bool Visit(IntPtr hwnd, IntPtr data);
@@ -170,12 +173,17 @@ static partial class StartupUiTests {
         }
         bool Observe(IntPtr dialog, IntPtr data) {
             if (!IsWindowVisible(dialog) || Text(dialog, true) != "#32770") return true;
-            Title = Text(dialog, false);
-            Body = "";
+            string title = Text(dialog, false);
+            string body = "";
             EnumChildWindows(dialog, (child, unused) => {
-                if (Text(child, true) == "Static" && IsWindowVisible(child)) Body += Text(child, false);
+                if (Text(child, true) == "Static" && IsWindowVisible(child)) body += Text(child, false);
                 return true;
             }, IntPtr.Zero);
+            // The native dialog may be visible one poll before its text control.
+            // Don't count or dismiss it until the actual message can be asserted.
+            if (string.IsNullOrEmpty(title) || string.IsNullOrWhiteSpace(body)) return true;
+            Title = title;
+            Body = body;
             try { BWhileOpen = CheckB != null && CheckB(); }
             catch (InvalidOperationException) { BWhileOpen = false; }
             Count++;
@@ -218,9 +226,9 @@ static partial class StartupUiTests {
             ((IInvokeProvider)new ButtonAutomationPeer(start)).Invoke();
         } else if (entry == "hotkey") {
             // Exercise the actual WPF HWND hook without sending keys to the foreground application.
-            Check(id == SpaceId.A, "Unexpected hotkey");
+            int key = id == SpaceId.A ? KeyA : KeyB;
             SendMessage(new WindowInteropHelper(window).Handle, 0x0312 /* WM_HOTKEY */,
-                new IntPtr(0x4101), new IntPtr((0x31 << 16) | 3)); // Ctrl+Alt+1
+                new IntPtr(id == SpaceId.A ? 0x4101 : 0x4202), new IntPtr((key << 16) | 3));
         } else {
             Check(entry == "tray", "Unknown entry");
             var icon = (Forms.NotifyIcon)typeof(MainWindow).GetField("trayIcon", Hidden).GetValue(window);
@@ -249,7 +257,7 @@ static partial class StartupUiTests {
     }
 
     static void ExerciseEntry(StudioEngine engine, Twins twins, SpaceRuntimeSnapshot b, Dialogs dialogs,
-        string entry, Action start) {
+        string entry, Action start, MainWindow focusWindow = null) {
         foreach (string op in new[] { "enumerate", "attributes" }) {
             int before = dialogs.Count, attempts = twins.AttemptsA;
             dialogs.BWhileOpen = false;
@@ -282,17 +290,19 @@ static partial class StartupUiTests {
         Results.Add(new { entry, outcome = "retried", calls = StartupCalls.Current,
             bPid = b.Pid, bHwnd = b.WindowHandle, bResponsive = true, aPid = a.Pid,
             aHwnd = a.WindowHandle, aState = a.State.ToString(), aResponsive = true });
+        if (focusWindow != null) ExerciseDailyWindows(engine, twins, focusWindow, entry, a, b);
         engine.StopSpaceAndRollback(SpaceId.A);
         Check(engine.IsSpaceStopped(SpaceId.A) && twins.A == null && dialogs.CheckB(), entry + " A only stop");
     }
 
     static void Exercise(StudioEngine engine, Twins twins, MainWindow window) {
+        CheckUnmeasured(engine, window);
         using (var dialogs = new Dialogs()) {
             Check(ShowsShortcut(window, SpaceId.A, "已注册") && ShowsShortcut(window, SpaceId.B, "已注册"),
                 "Expected both shortcuts on cards and tray");
             var b = StartB(engine, twins, window, dialogs);
             foreach (string entry in new[] { "button", "hotkey", "tray" })
-                ExerciseEntry(engine, twins, b, dialogs, entry, () => Invoke(window, SpaceId.A, entry));
+                ExerciseEntry(engine, twins, b, dialogs, entry, () => Invoke(window, SpaceId.A, entry), window);
             Check(dialogs.Count == 6 && twins.AttemptsA == 9 && twins.AttemptsB == 1 &&
                 !engine.EnableDriveRootDefaultDeny && engine.UpstreamPort == 0, "Unexpected side effects");
         }
@@ -325,6 +335,7 @@ static partial class StartupUiTests {
                 engine.CustomClaudeExePath = Twin; // In memory only. Bypass real installation discovery.
                 if (desktop) ExerciseDesktop(engine, twins);
                 else {
+                    ExerciseSettings(temp);
                     var window = CreateWindow(engine);
                     try {
                         window.Show();
@@ -336,7 +347,8 @@ static partial class StartupUiTests {
             Check(!IO.Directory.Exists(IO.Path.Combine(temp, "ClaudeStudioTwinPreview-" + Process.GetCurrentProcess().Id)),
                 "Preview directory left over");
             var json = new JavaScriptSerializer().Serialize(new {
-                nonElevated = true, defaultDeny = false, twinPids = TwinPids, results = Results, desktopInput = DesktopResult
+                nonElevated = true, defaultDeny = false, twinPids = TwinPids, results = Results, desktopInput = DesktopResult,
+                focusReadbacks = FocusReadbacks, dailySettings = !desktop
             });
             IO.File.WriteAllText(IO.Path.Combine(dir, "report.json"), json, new UTF8Encoding(false));
             return 0;

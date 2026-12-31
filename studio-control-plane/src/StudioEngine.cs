@@ -35,9 +35,11 @@ namespace ClaudeStudio.ControlPlane {
         bool upstreamHealthy = false;
         UpstreamHealthProbeConfig healthProbeConfig;
         UpstreamProbeResult lastUpstreamProbe = new UpstreamProbeResult { Ok = false, Mode = "uninitialized", Reason = "not-probed" };
-        bool hostContinuous = true;
+        HostProbeReading lastHostProbe;
         string modeLabel = "安全预览模式 (未提权)";
         LiveSessionMode sessionMode = LiveSessionMode.PreviewOnly;
+        // The lab identities belong to the running session, never to the saved account pair.
+        string savedAccountA = "ClaudeSpaceA", savedAccountB = "ClaudeSpaceB";
 
         public event Action StateChanged;
 
@@ -138,7 +140,8 @@ namespace ClaudeStudio.ControlPlane {
         public int UpstreamPort { get { return upstreamPort; } }
         public bool UpstreamHealthy { get { return upstreamHealthy; } }
         public UpstreamProbeResult LastUpstreamProbe { get { lock (gate) return lastUpstreamProbe; } }
-        public bool HostContinuous { get { return hostContinuous; } }
+        public HostProbeReading LastHostProbe { get { lock (gate) return lastHostProbe; } }
+        public bool HostContinuous { get { var probe = LastHostProbe; return probe != null && probe.Passed; } }
 
         public void ConfigureHealthProbe(UpstreamHealthProbeConfig config) {
             lock (gate) healthProbeConfig = config;
@@ -151,7 +154,7 @@ namespace ClaudeStudio.ControlPlane {
             twinLauncher.MailAudit = (id, result) => AddAudit("PREVIEW_MAIL", id.ToString(), result);
             sessionMode = mode;
             if (liveBackend != null) {
-                if (mode == LiveSessionMode.EphemeralLab) modeLabel = "临时实机双空间模式 (关窗全清 · 零残留)";
+                if (mode == LiveSessionMode.EphemeralLab) modeLabel = "临时实机双空间模式";
                 else if (mode == LiveSessionMode.PersistentDaily) modeLabel = "长期双空间实机模式 (资料持久化)";
                 else modeLabel = liveBackend.BackendModeLabel;
             }
@@ -207,7 +210,6 @@ namespace ClaudeStudio.ControlPlane {
                 DynamicExceptionOpen = false,
                 ProxyOwnerPid = 0,
                 ProxyPort = cfg.ProxyPort,
-                DnsSendCount = 0,
                 LastTransitionUtc = DateTime.UtcNow.ToString("o"),
                 LastNote = "Stopped (clean baseline)",
                 LocaleReadings = BuildLocaleReadings(cfg)
@@ -216,11 +218,12 @@ namespace ClaudeStudio.ControlPlane {
 
         static LocaleTimezoneReadings BuildLocaleReadings(SpaceProfileConfig cfg) {
             var nativeTz = NativeTimezoneHelper.ReadWin32NativeTimezone();
+            var projected = NativeTimezoneHelper.ProjectUtc(cfg.RendererTimezone, DateTimeOffset.UtcNow);
             return new LocaleTimezoneReadings {
                 WindowLanguage = cfg.UiLanguage,
                 WindowTitle = string.Format("Claude Studio | {0} | {1} | {2}", cfg.DisplayName, cfg.UiLanguage, cfg.RendererTimezone),
                 RendererTimezone = cfg.RendererTimezone,
-                RendererRefUtcFormatted = NativeTimezoneHelper.FormatFixedUtcWithOffset(cfg.RendererOffsetMinutes),
+                RendererRefUtcFormatted = projected.HasValue ? projected.Value.ToString("yyyy-MM-dd HH:mm zzz") : "未换算",
                 RequestAcceptLanguage = cfg.AcceptLanguage,
                 ChildLangEnv = cfg.ChildLangEnv,
                 ChildTzEnv = cfg.RendererTimezone,
@@ -243,7 +246,7 @@ namespace ClaudeStudio.ControlPlane {
                     StaticBlockActive = s.StaticBlockActive, DynamicExceptionOpen = s.DynamicExceptionOpen,
                     ProxyOwnerPid = s.ProxyOwnerPid, ProxyPort = s.ProxyPort, DnsSendCount = s.DnsSendCount,
                     LastTransitionUtc = s.LastTransitionUtc, LastNote = s.LastNote,
-                    LocaleReadings = BuildLocaleReadings(configs[id])
+                    LocaleReadings = BuildLocaleReadings(configs[id]), LaunchLocale = s.LaunchLocale
                 };
             }
         }
@@ -365,12 +368,12 @@ namespace ClaudeStudio.ControlPlane {
                     EnableStrictDomainAllowlist = enableStrictDomainAllowlist,
                     StrictDomainAllowlistCsv = strictDomainAllowlistCsv,
                     CustomClaudeExePath = customClaudeExePath ?? "",
-                    SpaceAAccountName = configs[SpaceId.A].LocalAccountName,
+                    SpaceAAccountName = sessionMode == LiveSessionMode.EphemeralLab ? savedAccountA : configs[SpaceId.A].LocalAccountName,
                     SpaceALanguage = configs[SpaceId.A].UiLanguage,
                     SpaceATimezone = configs[SpaceId.A].RendererTimezone,
                     SpaceAChildLang = configs[SpaceId.A].ChildLangEnv,
                     SpaceAOffsetMinutes = configs[SpaceId.A].RendererOffsetMinutes,
-                    SpaceBAccountName = configs[SpaceId.B].LocalAccountName,
+                    SpaceBAccountName = sessionMode == LiveSessionMode.EphemeralLab ? savedAccountB : configs[SpaceId.B].LocalAccountName,
                     SpaceBLanguage = configs[SpaceId.B].UiLanguage,
                     SpaceBTimezone = configs[SpaceId.B].RendererTimezone,
                     SpaceBChildLang = configs[SpaceId.B].ChildLangEnv,
@@ -402,28 +405,21 @@ namespace ClaudeStudio.ControlPlane {
                 }
                 if (!string.IsNullOrWhiteSpace(timezone)) {
                     c.RendererTimezone = timezone.Trim();
-                    c.RendererOffsetMinutes = GuessOffsetMinutes(c.RendererTimezone);
+                    var projected = NativeTimezoneHelper.ProjectUtc(c.RendererTimezone, DateTimeOffset.UtcNow);
+                    c.RendererOffsetMinutes = projected.HasValue ? (int)projected.Value.Offset.TotalMinutes : 0;
                 }
             }
             Notify();
-        }
-
-        static int GuessOffsetMinutes(string tz) {
-            switch (tz) {
-                case "Asia/Shanghai": return 480;
-                case "Asia/Tokyo": return 540;
-                case "America/Los_Angeles": return -420;
-                case "America/New_York": return -240;
-                case "Europe/London": return 60;
-                case "UTC": return 0;
-                default: return 0;
-            }
         }
 
         public void ApplyUserConfig(StudioUserConfig cfg, out string summary) {
             summary = "No saved config loaded.";
             if (cfg == null) return;
             lock (gate) {
+                if (sessionMode == LiveSessionMode.EphemeralLab) {
+                    if (!string.IsNullOrWhiteSpace(cfg.SpaceAAccountName)) savedAccountA = cfg.SpaceAAccountName;
+                    if (!string.IsNullOrWhiteSpace(cfg.SpaceBAccountName)) savedAccountB = cfg.SpaceBAccountName;
+                }
                 customClaudeExePath = cfg.CustomClaudeExePath ?? "";
                 liveForwardUpstream = cfg.LiveForwardUpstream;
                 enableDriveRootDefaultDeny = cfg.EnableDriveRootDefaultDeny;
@@ -482,15 +478,9 @@ namespace ClaudeStudio.ControlPlane {
         }
 
         public bool ConfigureUpstreamMode(string host, int port, bool liveForwardToUpstream, bool allowReserved10810, out string error) {
-            error = null;
-            if (!StudioConfigStore.IsPlainProxyHost(host)) {
-                error = "请输入单独的代理主机名或 IP，不能包含网址、端口或凭据。";
-                return false;
-            }
-            if (port < 1 || port > 65535) { error = "Upstream port must be 1..65535."; return false; }
-            if (port == ReservedHostProxyPort && !allowReserved10810) {
-                error = "Port 10810 is a reserved host proxy resource. Use an independent port in development/verification mode.";
-                AddAudit("GUARD", "GLOBAL", "Blocked attempt to bind/target reserved host proxy port 10810.");
+            if (!StudioConfigStore.ValidateUpstream(host, port, allowReserved10810, out error)) {
+                if (port == ReservedHostProxyPort)
+                    AddAudit("GUARD", "GLOBAL", "Blocked attempt to bind/target reserved host proxy port 10810.");
                 return false;
             }
             lock (gate) {
@@ -581,7 +571,7 @@ namespace ClaudeStudio.ControlPlane {
             }
 
             bool ok = loopbackOk && dnsOk;
-            lock (gate) { hostContinuous = ok; }
+            lock (gate) { lastHostProbe = new HostProbeReading(loopbackOk, dnsOk); }
             detail = string.Format("loopbackTcp={0}, publicDns={1}", loopbackOk, dnsOk);
             AddAudit("HOST", "GLOBAL", "Host continuity probe: " + detail);
             Notify();
@@ -614,16 +604,30 @@ namespace ClaudeStudio.ControlPlane {
             focused = false;
             if (id != SpaceId.A && id != SpaceId.B) throw new ArgumentException("Expected Space A or B");
             if (liveBackend != null) {
-                bool wasStopped = IsSpaceStopped(id);
-                if (!wasStopped) {
-                    AddAudit("ALREADY_RUNNING", id.ToString(), "Live space already running; foreground not verified");
+                var desktop = liveBackend as IDesktopSpaceBackend;
+                if (!IsSpaceStopped(id)) {
+                    long window = 0;
+                    focused = desktop != null && GetSnapshot(id).State != SpaceNetworkState.RollingBack &&
+                        desktop.TryFocusWindow(id, out window);
+                    string resultNote = focused ? "已核对窗口归属并切回原窗口。" : "未能切回原窗口，请确认窗口已就绪。未重复启动。";
+                    lock (gate) {
+                        states[id].WindowHandle = focused ? window : 0;
+                    }
+                    AddAudit(focused ? "FOCUS" : "FOCUS_FAILED", id.ToString(), resultNote);
                     Notify();
                     return GetSnapshot(id);
                 }
+                DesktopLaunchLocale launchLocale = null;
+                if (desktop != null) {
+                    lock (gate) launchLocale = new DesktopLaunchLocale(configs[id]);
+                    desktop.PrepareLaunchLocale(id, launchLocale);
+                }
                 SpaceRuntimeSnapshot liveSnap; string note;
-                liveBackend.StartColdBlocked(id, out liveSnap, out note);
+                if (!liveBackend.StartColdBlocked(id, out liveSnap, out note) || liveSnap == null)
+                    throw new InvalidOperationException(note ?? "未取得空间启动结果。");
                 lock (gate) {
                     configs[id].ProxyPort = liveSnap.ProxyPort;
+                    liveSnap.LaunchLocale = launchLocale;
                     liveSnap.LocaleReadings = BuildLocaleReadings(configs[id]);
                     states[id] = liveSnap;
                 }
@@ -677,7 +681,6 @@ namespace ClaudeStudio.ControlPlane {
                     st.StaticBlockActive = true;
                     st.DynamicExceptionOpen = false;
                     st.ProxyPort = port;
-                    st.DnsSendCount = 0;
                     st.LastTransitionUtc = DateTime.UtcNow.ToString("o");
 
                     if (healthyNow) {
@@ -880,6 +883,7 @@ namespace ClaudeStudio.ControlPlane {
             var parsedDiagAllow = StudioConfigStore.ParseDomainAllowlistCsv(strictDomainAllowlistCsv, out ignoredBadAllow);
             int configuredAllowlistCount = enableStrictDomainAllowlist && parsedDiagAllow != null ? parsedDiagAllow.Length : 0;
 
+            var hostProbe = LastHostProbe;
             var payload = new Dictionary<string, object> {
                 { "schema", "claude-studio-sanitized-diagnostics-v1" },
                 { "utcExported", DateTime.UtcNow.ToString("o") },
@@ -907,7 +911,8 @@ namespace ClaudeStudio.ControlPlane {
                     { "utcChecked", lastUpstreamProbe != null ? lastUpstreamProbe.UtcChecked : "" }
                 }},
                 { "upstreamEndpointSanitized", upstreamPort > 0 ? "(configured)" : "(unconfigured)" },
-                { "hostContinuous", hostContinuous },
+                { "hostContinuous", hostProbe == null ? (bool?)null : hostProbe.Passed },
+                { "hostProbe", hostProbe },
                 { "hostWindowsNativeTimezone", "shared" },
                 { "spaces", new Dictionary<string, object> {
                     { "A", SanitizeSpaceSnapshot(snapA) },
@@ -942,7 +947,9 @@ namespace ClaudeStudio.ControlPlane {
                 { "dynamicExceptionOpen", s.DynamicExceptionOpen },
                 { "proxyConfigured", s.ProxyPort > 0 },
                 { "dnsSendCount", s.DnsSendCount },
+                { "launchLocale", s.LaunchLocale },
                 { "localeTimezoneReadings", new {
+                    source = "configured", clientMeasured = false,
                     s.LocaleReadings.WindowLanguage, s.LocaleReadings.RendererTimezone,
                     s.LocaleReadings.RequestAcceptLanguage, s.LocaleReadings.ChildLangEnv,
                     s.LocaleReadings.ChildTzEnv, WindowsNativeTimezone = "shared"

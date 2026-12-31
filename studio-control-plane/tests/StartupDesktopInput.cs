@@ -257,11 +257,12 @@ static partial class StartupUiTests {
     }
 
     static void CheckBShortcut(StudioEngine engine, Twins twins, MainWindow window, Dialogs dialogs) {
-        Func<int> deliveries = () => engine.GetAuditLog().Count(e => e.Space == "B" && e.Category == "ALREADY_RUNNING");
+        Func<int> deliveries = () => engine.GetAuditLog().Count(e => e.Space == "B" && e.Category == "FOCUS");
         int before = deliveries(), attempts = twins.AttemptsA, warnings = dialogs.Count;
         Chord(window, twins, KeyB);
         PumpUntil(() => deliveries() == before + 1, "B shortcut not received");
-        Check(dialogs.CheckB() && twins.AttemptsA == attempts && dialogs.Count == warnings &&
+        Check(dialogs.CheckB() && GetForegroundWindow() == twins.B.MainWindowHandle &&
+            twins.AttemptsA == attempts && dialogs.Count == warnings &&
             ShowsShortcut(window, SpaceId.B, "已注册"), "B shortcut changed a space");
     }
 
@@ -301,6 +302,7 @@ static partial class StartupUiTests {
                 var controller = new WindowInteropHelper(window).Handle;
                 Check(KeyStatus(KeyA) == Taken && KeyStatus(KeyB) == Taken && !holder.HasExited, "Startup registration");
                 var b = StartB(engine, twins, window, dialogs);
+                twins.Attach(SpaceId.B, twins.B);
                 Check(ShowsShortcut(window, SpaceId.A, "已被占用，自动重试中") &&
                     ShowsShortcut(window, SpaceId.B, "已注册"), "Missing conflict warning or incorrect B status");
 

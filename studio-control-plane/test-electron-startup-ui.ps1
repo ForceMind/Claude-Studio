@@ -36,7 +36,7 @@ try {
         "/reference:$wpf\UIAutomationTypes.dll","/reference:$wpf\UIAutomationClient.dll",
         "$PSScriptRoot\tests\StartupDesktopInput.cs","$PSScriptRoot\src\PsecDefaultDenyPolicy.cs",
         "$PSScriptRoot\src\PsecPolicyStartup.cs","$PSScriptRoot\tests\ElectronSplitPolicyReview.cs",
-        "$PSScriptRoot\tests\StartupUiTests.cs")
+        "$PSScriptRoot\tests\DailyUseTests.cs","$PSScriptRoot\tests\StartupUiTests.cs")
     & "$fx\csc.exe" @options
     if ($LASTEXITCODE -ne 0) { throw 'Startup UI test compilation failed.' }
 
@@ -75,6 +75,10 @@ try {
     if (!$data.nonElevated -or $data.defaultDeny -or $data.twinPids.Count -ne (1 + $entries.Count) -or
         $data.results.Count -ne (3 * $entries.Count)) {
         throw 'Unexpected startup UI report.'
+    }
+    if (!$DesktopInput) {
+        if (!$data.dailySettings -or $data.focusReadbacks -ne 6) { throw 'Missing settings or foreground evidence.' }
+        Write-Output 'SettingsRoundTrip=True ProxyInputsRejected=7 FocusReadbacks=6 ReopenLocale=True Diagnostics=True'
     }
     if ($DesktopInput) {
         $d = $data.desktopInput

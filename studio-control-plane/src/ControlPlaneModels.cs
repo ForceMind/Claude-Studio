@@ -57,6 +57,31 @@ namespace ClaudeStudio.ControlPlane {
         public string NativeTimezoneBoundaryNote { get; set; }
     }
 
+    public sealed class HostProbeReading {
+        public bool LoopbackTcp { get; private set; }
+        public bool PublicDns { get; private set; }
+        public string CheckedUtc { get; private set; }
+        public bool Passed { get { return LoopbackTcp && PublicDns; } }
+
+        internal HostProbeReading(bool loopback, bool dns) {
+            LoopbackTcp = loopback;
+            PublicDns = dns;
+            CheckedUtc = DateTime.UtcNow.ToString("o");
+        }
+    }
+
+    public sealed class DesktopLaunchLocale {
+        public string UiLanguage { get; private set; }
+        public string Lang { get; private set; }
+        public string Timezone { get; private set; }
+
+        internal DesktopLaunchLocale(SpaceProfileConfig config) {
+            UiLanguage = config.UiLanguage;
+            Lang = config.ChildLangEnv;
+            Timezone = config.RendererTimezone;
+        }
+    }
+
     public sealed class SpaceRuntimeSnapshot {
         public SpaceId Id { get; set; }
         public SpaceNetworkState State { get; set; }
@@ -69,7 +94,8 @@ namespace ClaudeStudio.ControlPlane {
         public bool DynamicExceptionOpen { get; set; }
         public int ProxyOwnerPid { get; set; }
         public int ProxyPort { get; set; }
-        public int DnsSendCount { get; set; }
+        public int? DnsSendCount { get; set; }
+        public DesktopLaunchLocale LaunchLocale { get; internal set; }
         public string LastTransitionUtc { get; set; }
         public string LastNote { get; set; }
         public LocaleTimezoneReadings LocaleReadings { get; set; }
@@ -140,10 +166,22 @@ namespace ClaudeStudio.ControlPlane {
             };
         }
 
-        public static string FormatFixedUtcWithOffset(int offsetMinutes) {
-            var baseUtc = new DateTimeOffset(2026, 7, 1, 12, 0, 0, TimeSpan.Zero);
-            var shifted = baseUtc.ToOffset(TimeSpan.FromMinutes(offsetMinutes));
-            return shifted.ToString("yyyy-MM-ddTHH:mm:sszzz");
+        // A projection of settings for the six UI presets, never an observation of Electron.
+        public static DateTimeOffset? ProjectUtc(string zone, DateTimeOffset instant) {
+            string windowsId;
+            switch (zone) {
+                case "Asia/Shanghai": windowsId = "China Standard Time"; break;
+                case "Asia/Tokyo": windowsId = "Tokyo Standard Time"; break;
+                case "America/Los_Angeles": windowsId = "Pacific Standard Time"; break;
+                case "America/New_York": windowsId = "Eastern Standard Time"; break;
+                case "Europe/London": windowsId = "GMT Standard Time"; break;
+                case "UTC": return instant.ToUniversalTime();
+                default: return null;
+            }
+            try { return TimeZoneInfo.ConvertTime(instant, TimeZoneInfo.FindSystemTimeZoneById(windowsId)); }
+            catch (TimeZoneNotFoundException) { return null; }
+            catch (InvalidTimeZoneException) { return null; }
+            catch (System.Security.SecurityException) { return null; }
         }
     }
 }

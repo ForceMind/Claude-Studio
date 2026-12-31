@@ -10,6 +10,11 @@ using System.Threading;
 using System.Web.Script.Serialization;
 
 namespace ClaudeStudio.ControlPlane {
+    public interface IDesktopSpaceBackend {
+        bool TryFocusWindow(SpaceId id, out long window);
+        void PrepareLaunchLocale(SpaceId id, DesktopLaunchLocale locale);
+    }
+
     public sealed class RealDesktopSpaceSpec {
         public SpaceId Space { get; set; }
         public string AccountName { get; set; }
@@ -28,11 +33,17 @@ namespace ClaudeStudio.ControlPlane {
         public string[] ExtraReadWriteDirs { get; set; }
         public string[] ExtraReadOnlyDirs { get; set; }
         public bool EnableDriveRootDefaultDeny { get; set; }
+
+        public void SetLaunchLocale(DesktopLaunchLocale locale) {
+            UiLanguage = locale.UiLanguage;
+            EnvLang = locale.Lang;
+            EnvTimezone = locale.Timezone;
+        }
     }
 
     // Production-grade Real Desktop 3-Layer PSEC 1.1 + 4 Static BLOCK WFP + Dynamic ProxyOwner + EmbeddedDualProxyRelay backend.
     // Directly integrates the verified Option A real official Claude Desktop dual-space launch chain into StudioEngine!
-    public sealed partial class RealDesktopPsecBackend : ISpaceRuntimeBackend, IEmbeddedRelayBackend {
+    public sealed partial class RealDesktopPsecBackend : ISpaceRuntimeBackend, IEmbeddedRelayBackend, IDesktopSpaceBackend {
         sealed class Slot {
             public readonly object SlotGate = new object();
             public RealDesktopSpaceSpec Spec;
@@ -128,6 +139,22 @@ namespace ClaudeStudio.ControlPlane {
                 if (sl.Layer1Pid > 0) list.Add(sl.Layer1Pid);
                 if (sl.Layer2Pid > 0) list.Add(sl.Layer2Pid);
                 return list.ToArray();
+            }
+        }
+
+        public bool TryFocusWindow(SpaceId id, out long window) {
+            lock (gate) {
+                window = 0;
+                var sl = slots[id];
+                return sl.Layer1 != null && DesktopWindowFocus.TryFocusJobWindow(sl.Layer1.DesktopJob, sl.Spec.TargetDesktopExe, out window);
+            }
+        }
+
+        public void PrepareLaunchLocale(SpaceId id, DesktopLaunchLocale locale) {
+            lock (gate) {
+                var sl = slots[id];
+                if (sl.Layer1 != null) throw new InvalidOperationException("请先停止当前空间再更改启动参数。");
+                sl.Spec.SetLaunchLocale(locale);
             }
         }
 
@@ -368,7 +395,7 @@ namespace ClaudeStudio.ControlPlane {
                     ContainerSid = sl.ContainerSid, WfpSublayerWeight = sl.WfpWeight,
                     WfpManifestSha256Prefix12 = sl.ManifestHash12, StaticBlockActive = true,
                     DynamicExceptionOpen = false, ProxyOwnerPid = 0, ProxyPort = sl.ProxyPort,
-                    DnsSendCount = 0, LastTransitionUtc = DateTime.UtcNow.ToString("o"), LastNote = note
+                    LastTransitionUtc = DateTime.UtcNow.ToString("o"), LastNote = note
                 };
                 return true;
             }

@@ -388,6 +388,8 @@ public sealed class StudioPsecGuardHost : IDisposable {
     const uint CleanupExit = 0x4e34;
 
     IntPtr job = IntPtr.Zero, process = IntPtr.Zero, thread = IntPtr.Zero;
+    // Borrowed while the owning desktop slot is locked. Only the guard closes it.
+    internal IntPtr DesktopJob { get { return job; } }
     public int Pid { get; private set; }
     public int Tid { get; private set; }
     public long StartTicks { get; private set; }
@@ -682,6 +684,10 @@ public sealed class StudioPsecGuardHost : IDisposable {
 
     public static void UnloadLabProfile(IntPtr token, IntPtr profileHandle) {
         if (token != IntPtr.Zero && profileHandle != IntPtr.Zero) UnloadUserProfile(token, profileHandle);
+    }
+
+    internal static void UnloadProfileChecked(IntPtr token, IntPtr profileHandle) {
+        Require(UnloadUserProfile(token, profileHandle), "UnloadUserProfile");
     }
 
     public static StudioPsecGuardHost StartSuspended(IntPtr token, string executable, string arguments, bool withProfile, string desktopName) {

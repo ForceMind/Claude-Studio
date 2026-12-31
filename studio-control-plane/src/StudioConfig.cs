@@ -66,6 +66,15 @@ namespace ClaudeStudio.ControlPlane {
     }
 
     public static class StudioConfigStore {
+        internal static bool ValidateUpstream(string host, int port, bool allowReserved, out string error) {
+            error = null;
+            if (!IsPlainProxyHost(host)) error = "请输入单独的代理主机名或 IP，不能包含网址、端口或凭据。";
+            else if (port < 1 || port > 65535) error = "请输入 1 至 65535 之间的代理端口。";
+            else if (!allowReserved && port == StudioEngine.ReservedHostProxyPort)
+                error = "10810 是宿主保留端口，请使用独立的代理端口。";
+            return error == null;
+        }
+
         internal static bool IsPlainProxyHost(string host) {
             if (string.IsNullOrWhiteSpace(host) || host.IndexOfAny(new[] { '@', '/', '\\', '?', '#', '%' }) >= 0) return false;
             return Uri.CheckHostName(host.Trim()) != UriHostNameType.Unknown;
@@ -125,30 +134,29 @@ namespace ClaudeStudio.ControlPlane {
                 } else {
                     cfg.StrictDomainAllowlistCsv = string.Join(",", parsedAllow);
                 }
-                if (!IsPlainProxyHost(cfg.UpstreamHost)) {
+                string validationError;
+                if (!ValidateStoredUpstream(cfg, out validationError)) {
                     cfg.UpstreamHost = "127.0.0.1";
                     cfg.UpstreamPort = 0;
                     cfg.LiveForwardUpstream = false;
                 }
-                // Hard safety boundary: never auto-restore reserved host proxy port 10810 on startup.
-                if (cfg.UpstreamPort == StudioEngine.ReservedHostProxyPort) cfg.UpstreamPort = 0;
                 return cfg;
             } catch {
                 return new StudioUserConfig();
             }
         }
 
+        static bool ValidateStoredUpstream(StudioUserConfig cfg, out string error) {
+            // Zero is only the internal, unconfigured preview default. The user form always requires a port.
+            error = null;
+            return (cfg.UpstreamPort == 0 && !cfg.LiveForwardUpstream && IsPlainProxyHost(cfg.UpstreamHost)) ||
+                ValidateUpstream(cfg.UpstreamHost, cfg.UpstreamPort, false, out error);
+        }
+
         public static bool Save(StudioUserConfig cfg, out string error, string customPath = null) {
             error = null;
             if (cfg == null) { error = "Config object is null."; return false; }
-            if (!IsPlainProxyHost(cfg.UpstreamHost)) {
-                error = "请输入单独的代理主机名或 IP，不能包含网址、端口或凭据。";
-                return false;
-            }
-            if (cfg.UpstreamPort == StudioEngine.ReservedHostProxyPort) {
-                error = "Refused to persist reserved host proxy port 10810.";
-                return false;
-            }
+            if (!ValidateStoredUpstream(cfg, out error)) return false;
             string path = string.IsNullOrWhiteSpace(customPath) ? DefaultConfigPath : customPath;
             try {
                 cfg.Schema = "claude-studio-config-v2";

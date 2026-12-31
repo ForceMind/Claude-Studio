@@ -100,8 +100,85 @@ namespace ClaudeStudio.ControlPlane {
         }
     }
 
-    // Launches an isolated interactive ClaudeDesktopTwin window for visual walkthroughs in Safe-Control mode
-    // (never touches official clients, never modifies system accounts/WFP/port 10810).
+    public static class DesktopWindowFocus {
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hwnd, int cmd);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool QueryInformationJobObject(IntPtr job, int kind, IntPtr data, int length, out int used);
+        [DllImport("kernel32.dll")] static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool member);
+        [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern bool QueryFullProcessImageNameW(IntPtr process, int flags, StringBuilder image, ref int size);
+
+        static bool OwnsWindow(Process process, IntPtr hwnd) {
+            int pid;
+            return hwnd != IntPtr.Zero && GetWindowThreadProcessId(hwnd, out pid) != 0
+                && pid == process.Id && !process.HasExited;
+        }
+
+        internal static bool Activate(Process process, IntPtr hwnd) {
+            if (!OwnsWindow(process, hwnd)) return false;
+            if (IsIconic(hwnd)) ShowWindowAsync(hwnd, 9); // SW_RESTORE
+            SetForegroundWindow(hwnd);
+            var wait = Stopwatch.StartNew();
+            do {
+                if (!OwnsWindow(process, hwnd)) return false;
+                if (GetForegroundWindow() == hwnd && !IsIconic(hwnd)) return true;
+                Thread.Sleep(10);
+            } while (wait.ElapsedMilliseconds < 250);
+            return false;
+        }
+
+        // The snapshot PID is a guardian, not the application. Resolve only members
+        // of this launch's job, then check the executable and hold its handle through activation.
+        public static bool TryFocusJobWindow(IntPtr job, string executable, out long window) {
+            window = 0;
+            if (job == IntPtr.Zero || string.IsNullOrEmpty(executable)) return false;
+            for (int capacity = 32; capacity <= 4096; capacity *= 2) {
+                int bytes = 8 + capacity * IntPtr.Size, used;
+                IntPtr data = Marshal.AllocHGlobal(bytes);
+                try {
+                    if (!QueryInformationJobObject(job, 3 /* JobObjectBasicProcessIdList */, data, bytes, out used)) {
+                        if (Marshal.GetLastWin32Error() == 234) continue; // ERROR_MORE_DATA
+                        return false;
+                    }
+                    int count = Marshal.ReadInt32(data, 4);
+                    if (count > capacity || count < 0) return false;
+                    for (int i = 0; i < count; i++) {
+                        int pid = Marshal.ReadIntPtr(data, 8 + i * IntPtr.Size).ToInt32();
+                        IntPtr handle = OpenProcess(0x1000 /* QUERY_LIMITED_INFORMATION */, false, pid);
+                        if (handle == IntPtr.Zero) continue;
+                        try {
+                            bool member;
+                            if (!IsProcessInJob(handle, job, out member) || !member) continue;
+                            var path = new StringBuilder(1024);
+                            int length = path.Capacity;
+                            if (!QueryFullProcessImageNameW(handle, 0, path, ref length) ||
+                                !string.Equals(path.ToString(), executable, StringComparison.OrdinalIgnoreCase)) continue;
+                            using (var process = Process.GetProcessById(pid)) {
+                                IntPtr hwnd = process.MainWindowHandle;
+                                if (hwnd == IntPtr.Zero) continue;
+                                if (!Activate(process, hwnd)) return false;
+                                window = hwnd.ToInt64();
+                                return true;
+                            }
+                        } catch (ArgumentException) { } // Member exited.
+                        catch (InvalidOperationException) { }
+                        catch (System.ComponentModel.Win32Exception) { }
+                        finally { CloseHandle(handle); }
+                    }
+                    return false;
+                } finally { Marshal.FreeHGlobal(data); }
+            }
+            return false;
+        }
+    }
+
+    // Launches only the isolated synthetic twin in preview mode.
     public sealed class InteractiveTwinLauncher : IDisposable {
         readonly Dictionary<SpaceId, Process> activeWindows = new Dictionary<SpaceId, Process>();
         readonly Dictionary<SpaceId, PreviewMailbox> mailboxes = new Dictionary<SpaceId, PreviewMailbox>();
@@ -119,17 +196,6 @@ namespace ClaudeStudio.ControlPlane {
         }
         readonly string sandboxTempRoot;
         bool ownsTempRoot;
-        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
-        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
-        [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hwnd, int cmd);
-        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
-
-        static bool OwnsWindow(Process process, IntPtr hwnd) {
-            int pid;
-            return hwnd != IntPtr.Zero && GetWindowThreadProcessId(hwnd, out pid) != 0
-                && pid == process.Id && !process.HasExited;
-        }
 
         // Null means no running twin. A denied focus request must never spawn a second copy.
         internal bool? FocusExisting(SpaceId id, out string message) {
@@ -144,18 +210,9 @@ namespace ClaudeStudio.ControlPlane {
             try {
                 process.Refresh();
                 IntPtr hwnd = process.MainWindowHandle;
-                if (!OwnsWindow(process, hwnd)) return false;
-                if (IsIconic(hwnd)) ShowWindowAsync(hwnd, 9); // SW_RESTORE
-                SetForegroundWindow(hwnd);
-                var wait = Stopwatch.StartNew();
-                do {
-                    if (!OwnsWindow(process, hwnd)) return false;
-                    if (GetForegroundWindow() == hwnd && !IsIconic(hwnd)) {
-                        message = string.Format("已聚焦空间 {0} 模拟窗口 (PID={1}, HWND={2})", id, process.Id, hwnd);
-                        return true;
-                    }
-                    Thread.Sleep(10);
-                } while (wait.ElapsedMilliseconds < 250);
+                if (!DesktopWindowFocus.Activate(process, hwnd)) return false;
+                message = string.Format("已聚焦空间 {0} 模拟窗口 (PID={1}, HWND={2})", id, process.Id, hwnd);
+                return true;
             } catch (InvalidOperationException) { } // Exited while resolving the window.
             return false;
         }

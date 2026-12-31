@@ -220,7 +220,6 @@ namespace ClaudeStudio.ControlPlane {
                     DynamicExceptionOpen = false,
                     ProxyOwnerPid = 0,
                     ProxyPort = sp.ProxyPort,
-                    DnsSendCount = 0,
                     LastTransitionUtc = DateTime.UtcNow.ToString("o"),
                     LastNote = note
                 };

@@ -300,7 +300,7 @@ namespace ClaudeStudio.ControlPlane {
 
             var rightBtns = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
             if (!isLive) {
-                var ephBtn = MakeButton("▶ 启动临时实机双空间（免建账号·关窗全清）", "#0F766E", "#FFFFFF");
+                var ephBtn = MakeButton("▶ 临时实机（创建两个本地标准账户）", "#0F766E", "#FFFFFF");
                 ephBtn.FontWeight = FontWeights.Bold;
                 ephBtn.Click += (s, e) => ElevateIntoMode("--live-ephemeral", false);
                 var perBtn = MakeButton("★ 启动长期双空间实机模式（保留资料）", "#2563EB", "#FFFFFF");
@@ -312,7 +312,7 @@ namespace ClaudeStudio.ControlPlane {
                 var noteBadge = new TextBlock {
                     Text = isPersistent
                         ? "已连接实机 PSEC 1.1 · 关闭窗口自动清零 WFP，保留独立登录资料"
-                        : "已连接临时实机 PSEC 1.1 · 关闭窗口自动删除临时账户与全部 WFP",
+                        : "临时实机 · 正常退出时尝试清理两个本地账户及资料，失败会提示",
                     Foreground = HexBrush("#CCFBF1"), FontSize = 12, FontWeight = FontWeights.SemiBold,
                     VerticalAlignment = VerticalAlignment.Center
                 };
@@ -453,14 +453,7 @@ namespace ClaudeStudio.ControlPlane {
             var applyBtn = MakeButton("应用并检测", "#334155", "#F8FAFC");
             applyBtn.Click += (s, e) => {
                 int port;
-                if (!int.TryParse(upstreamPortBox.Text.Trim(), out port)) {
-                    MessageBox.Show("请输入有效端口号 (1-65535)。", "端口无效", MessageBoxButton.OK, MessageBoxImage.Warning);
-                    return;
-                }
-                string err;
-                if (!engine.ConfigureUpstreamMode(upstreamHostBox.Text, port, liveForwardCheck.IsChecked == true, false, out err)) {
-                    MessageBox.Show(err, "安全边界拦截", MessageBoxButton.OK, MessageBoxImage.Warning);
-                }
+                if (ReadUpstreamForm(out port)) ApplyUpstreamForm(port);
             };
             left.Children.Add(applyBtn);
 
@@ -480,7 +473,7 @@ namespace ClaudeStudio.ControlPlane {
             upstreamBadge = new TextBlock { Text = "● 上游未连通", Foreground = HexBrush("#F59E0B"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 10, 0), FontWeight = FontWeights.SemiBold };
             left.Children.Add(upstreamBadge);
 
-            hostBadge = new TextBlock { Text = "● 宿主在线", Foreground = HexBrush("#10B981"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), FontWeight = FontWeights.SemiBold };
+            hostBadge = new TextBlock { Text = "宿主未检测", Foreground = HexBrush("#94A3B8"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), FontWeight = FontWeights.SemiBold };
             left.Children.Add(hostBadge);
 
             var hostBtn = MakeButton("测宿主对照", "#334155", "#E2E8F0");
@@ -745,7 +738,7 @@ namespace ClaudeStudio.ControlPlane {
                 }
                 RefreshAllUi();
             };
-            var launchEphBtn = MakeButton("启动临时实机演练 (免建长期账户·UAC)", "#0F766E", "#FFFFFF");
+            var launchEphBtn = MakeButton("临时实机（创建两个本地标准账户 · UAC）", "#0F766E", "#FFFFFF");
             launchEphBtn.Click += (s, e) => ElevateIntoMode("--live-ephemeral", true);
             var launchPerBtn = MakeButton("以此设置启动长期双空间 (UAC)", "#2563EB", "#FFFFFF");
             launchPerBtn.Click += (s, e) => StartPersistentModeWithConfirm();
@@ -808,26 +801,47 @@ namespace ClaudeStudio.ControlPlane {
             return b;
         }
 
+        bool ReadUpstreamForm(out int port) {
+            int.TryParse(upstreamPortBox.Text.Trim(), out port); // 0 is rejected, including blank or malformed input.
+            string error;
+            if (StudioConfigStore.ValidateUpstream(upstreamHostBox.Text, port, false, out error)) return true;
+            if (settingsStatusText != null) {
+                settingsStatusText.Text = "设置未保存。" + error;
+                settingsStatusText.Foreground = HexBrush("#F87171");
+            }
+            MessageBox.Show(error + " 本次代理设置未应用，原配置保持不变。", "设置检查", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+
+        bool ApplyUpstreamForm(int port) {
+            string error;
+            if (engine.ConfigureUpstreamMode(upstreamHostBox.Text, port, liveForwardCheck.IsChecked == true, false, out error))
+                return true;
+            MessageBox.Show(error + " 本次代理设置未应用，原配置保持不变。", "设置检查", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+
         bool ApplySettingsFormToEngine() {
-            if (upstreamHostBox != null && !StudioConfigStore.IsPlainProxyHost(upstreamHostBox.Text)) {
-                MessageBox.Show("请输入单独的代理主机名或 IP，不能包含网址、端口或凭据。", "设置检查", MessageBoxButton.OK, MessageBoxImage.Warning);
-                return false;
+            int port;
+            if (!ReadUpstreamForm(out port)) return false;
+            string[] parsed = null;
+            bool strictOn = strictAllowlistCheck != null && strictAllowlistCheck.IsChecked == true;
+            if (allowlistBox != null) {
+                string badDomain;
+                parsed = StudioConfigStore.ParseDomainAllowlistCsv(allowlistBox.Text, out badDomain);
+                if (badDomain != null) {
+                    MessageBox.Show("严格域名白名单包含非法项（请只填裸域名后缀，不能含网址、端口、通配符或凭据）：" + badDomain, "设置检查", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return false;
+                }
+                if (strictOn && (parsed == null || parsed.Length == 0)) {
+                    MessageBox.Show("启用严格域名白名单时，至少需要保留一个合法域名后缀。", "设置检查", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return false;
+                }
             }
             if (claudeExeBox != null) engine.CustomClaudeExePath = claudeExeBox.Text.Trim();
             if (defaultDenyCheck != null) engine.EnableDriveRootDefaultDeny = defaultDenyCheck.IsChecked == true;
             if (blockTelemetryCheck != null) engine.BlockThirdPartyTelemetry = blockTelemetryCheck.IsChecked == true;
             if (allowlistBox != null) {
-                string badDomain;
-                var parsed = StudioConfigStore.ParseDomainAllowlistCsv(allowlistBox.Text, out badDomain);
-                if (badDomain != null) {
-                    MessageBox.Show("严格域名白名单包含非法项（请只填裸域名后缀，不能含网址、端口、通配符或凭据）：" + badDomain, "设置检查", MessageBoxButton.OK, MessageBoxImage.Warning);
-                    return false;
-                }
-                bool strictOn = strictAllowlistCheck != null && strictAllowlistCheck.IsChecked == true;
-                if (strictOn && (parsed == null || parsed.Length == 0)) {
-                    MessageBox.Show("启用严格域名白名单时，至少需要保留一个合法域名后缀。", "设置检查", MessageBoxButton.OK, MessageBoxImage.Warning);
-                    return false;
-                }
                 engine.StrictDomainAllowlistCsv = parsed != null && parsed.Length > 0
                     ? string.Join(",", parsed)
                     : StudioUserConfig.DefaultStrictDomainAllowlistCsv;
@@ -841,12 +855,7 @@ namespace ClaudeStudio.ControlPlane {
             if (acctBBox != null && langBCombo != null && tzBCombo != null) {
                 engine.UpdateSpacePreferences(SpaceId.B, acctBBox.Text, langBCombo.Text, tzBCombo.Text);
             }
-            int port;
-            if (upstreamPortBox != null && int.TryParse(upstreamPortBox.Text.Trim(), out port) && port > 0 && port != StudioEngine.ReservedHostProxyPort) {
-                string ignored;
-                engine.ConfigureUpstreamMode(upstreamHostBox.Text, port, liveForwardCheck != null && liveForwardCheck.IsChecked == true, false, out ignored);
-            }
-            return true;
+            return ApplyUpstreamForm(port);
         }
 
         UIElement BuildOAuthCallbackTab() {
@@ -1060,7 +1069,7 @@ namespace ClaudeStudio.ControlPlane {
             grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
             var bar = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
-            var refreshBtn = MakeButton("刷新 5 项读数", "#334155", "#FFFFFF");
+            var refreshBtn = MakeButton("刷新配置与启动参数", "#334155", "#FFFFFF");
             refreshBtn.Click += (s, e) => RefreshAllUi();
             var exportBtn = MakeButton("导出脱敏诊断包 (JSON)", "#047857", "#FFFFFF");
             exportBtn.Click += (s, e) => {
@@ -1076,6 +1085,7 @@ namespace ClaudeStudio.ControlPlane {
 
             localeMatrixBox = new TextBox {
                 IsReadOnly = true, AcceptsReturn = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                TextWrapping = TextWrapping.Wrap,
                 Background = HexBrush("#0F172A"), Foreground = HexBrush("#E2E8F0"), BorderBrush = HexBrush("#334155"),
                 FontFamily = new System.Windows.Media.FontFamily("Consolas"), FontSize = 12, Padding = new Thickness(10)
             };
@@ -1117,14 +1127,22 @@ namespace ClaudeStudio.ControlPlane {
                 ? string.Format("● 上游在线 ({0}:{1} · {2})", engine.UpstreamHost, engine.UpstreamPort, modeTag)
                 : string.Format("● 上游离线 ({0}:{1} · {2}{3})", engine.UpstreamHost, engine.UpstreamPort, modeTag, reasonTag);
             upstreamBadge.Foreground = HexBrush(engine.UpstreamHealthy ? "#10B981" : "#F59E0B");
-            hostBadge.Text = engine.HostContinuous ? "● 宿主网络在线" : "● 宿主网络异常";
-            hostBadge.Foreground = HexBrush(engine.HostContinuous ? "#10B981" : "#EF4444");
+            var host = engine.LastHostProbe;
+            hostBadge.Text = host == null ? "宿主未检测" : string.Format("宿主 {0} UTC · 回环{1} · 解析{2}",
+                host.CheckedUtc.Substring(11, 8), host.LoopbackTcp ? "通过" : "失败", host.PublicDns ? "通过" : "失败");
+            hostBadge.ToolTip = (host == null ? "" : host.CheckedUtc + "\n") +
+                "仅检测新建本机回环连接和域名解析。公网连接和已有连接未检测。";
+            hostBadge.Foreground = HexBrush(host == null ? "#94A3B8" : host.Passed ? "#10B981" : "#EF4444");
 
             foreach (SpaceId id in new[] { SpaceId.A, SpaceId.B }) {
                 var cfg = engine.GetConfig(id);
                 var snap = engine.GetSnapshot(id);
                 var ui = cardUi[id];
-                ui.TitleText.Text = string.Format("{0} · {1} · {2}", cfg.DisplayName, cfg.UiLanguage, cfg.RendererTimezone);
+                var launched = snap.LaunchLocale;
+                bool pending = launched != null && (launched.UiLanguage != cfg.UiLanguage || launched.Timezone != cfg.RendererTimezone);
+                ui.TitleText.Text = string.Format("{0} · {1} · {2}{3}", cfg.DisplayName,
+                    launched == null ? cfg.UiLanguage : launched.UiLanguage, launched == null ? cfg.RendererTimezone : launched.Timezone,
+                    pending ? " · 待重开" : "");
                 if (engine.IsLiveBackend)
                     ui.SubTitleText.Text = string.Format("OS 标准账户 {0}  ·  {1}  ·  资料物理隔离", cfg.LocalAccountName, ui.HotkeyText);
 
@@ -1147,7 +1165,8 @@ namespace ClaudeStudio.ControlPlane {
                     ? string.Format(" | 代理命中={0} (活跃隧道={1})", pStats.TotalConnections, pStats.ActiveTunnels)
                     : "";
                 ui.PortDnsText.Text = string.Format("专用入口: {0}{1} | 系统 DNS 代发: {2} | PID: {3}",
-                    snap.ProxyPort > 0 ? ("127.0.0.1:" + snap.ProxyPort) : "(未分配)", proxyExtra, snap.DnsSendCount, snap.Pid);
+                    snap.ProxyPort > 0 ? ("127.0.0.1:" + snap.ProxyPort) : "(未分配)", proxyExtra,
+                    snap.DnsSendCount.HasValue ? snap.DnsSendCount.Value.ToString() : "未检测", snap.Pid);
                 ui.NoteText.Text = snap.LastNote;
                 if (!engine.IsLiveBackend) {
                     ui.NetworkState.Text = "网络演练 · " + pillLabel;
@@ -1166,19 +1185,22 @@ namespace ClaudeStudio.ControlPlane {
                     p.DisplayName, p.WriterSpace, p.SpaceAReadOnly, p.SpaceBReadOnly, p.CanonicalPath));
             }
 
-            var aLoc = engine.GetSnapshot(SpaceId.A).LocaleReadings;
-            var bLoc = engine.GetSnapshot(SpaceId.B).LocaleReadings;
             var sb = new StringBuilder();
-            sb.AppendLine("=== 5 类语言与时区透明读数（严格分项，不掩盖原生边界） ===");
-            sb.AppendLine();
-            sb.AppendLine(string.Format("1. 窗口语言       | A: {0,-26} | B: {1}", aLoc.WindowLanguage, bLoc.WindowLanguage));
-            sb.AppendLine(string.Format("2. 渲染器时区     | A: {0,-26} | B: {1}", aLoc.RendererTimezone + " (" + aLoc.RendererRefUtcFormatted + ")", bLoc.RendererTimezone + " (" + bLoc.RendererRefUtcFormatted + ")"));
-            sb.AppendLine(string.Format("3. 请求语言       | A: {0,-26} | B: {1}", aLoc.RequestAcceptLanguage, bLoc.RequestAcceptLanguage));
-            sb.AppendLine(string.Format("4. 子进程偏好     | A: LANG={0}, TZ={1}", aLoc.ChildLangEnv, aLoc.ChildTzEnv));
-            sb.AppendLine(string.Format("                  | B: LANG={0}, TZ={1}", bLoc.ChildLangEnv, bLoc.ChildTzEnv));
-            sb.AppendLine(string.Format("5. Win32 原生时区 | Bias={0}min | Standard={1} | Daylight={2}",
-                aLoc.WindowsNativeTimezone.BiasMinutes, aLoc.WindowsNativeTimezone.StandardName, aLoc.WindowsNativeTimezone.DaylightName));
-            sb.AppendLine("   边界说明       | " + aLoc.NativeTimezoneBoundaryNote);
+            sb.AppendLine("下次启动配置 · 客户端语言、时区、请求头及子进程环境未实测");
+            foreach (var space in new[] { SpaceId.A, SpaceId.B }) {
+                var snap = engine.GetSnapshot(space);
+                var cfg = snap.LocaleReadings;
+                var launch = snap.LaunchLocale;
+                sb.AppendLine("空间 " + space);
+                sb.AppendLine(string.Format("  界面语言配置 {0}　预期请求语言 {1}", cfg.WindowLanguage, cfg.RequestAcceptLanguage));
+                sb.AppendLine(string.Format("  配置时区 {0}　按规则换算 {1}", cfg.RendererTimezone, cfg.RendererRefUtcFormatted));
+                sb.AppendLine(string.Format("  子进程配置 LANG={0}　TZ={1}", cfg.ChildLangEnv, cfg.ChildTzEnv));
+                sb.AppendLine(launch == null ? "  本次实机启动参数未记录" :
+                    string.Format("  本次实机启动参数 --lang={0}　LANG={1}　TZ={2}", launch.UiLanguage, launch.Lang, launch.Timezone));
+            }
+            var native = NativeTimezoneHelper.ReadWin32NativeTimezone();
+            sb.AppendLine(string.Format("Windows 原生时区（宿主共享） Bias={0}min　标准时间 {1}　夏令时间 {2}",
+                native.BiasMinutes, native.StandardName, native.DaylightName));
             localeMatrixBox.Text = sb.ToString();
 
             var logSb = new StringBuilder();

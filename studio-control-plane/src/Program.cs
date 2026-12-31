@@ -142,7 +142,7 @@ namespace ClaudeStudio.ControlPlane {
                 try { host.Dispose(); } catch (Exception ex) { cleanupFailure = ex; }
             }
             if (cleanupFailure == null) return 0;
-            MessageBox.Show(cleanupFailure.Message, "项目权限恢复待处理", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show(cleanupFailure.Message, "空间清理待处理", MessageBoxButton.OK, MessageBoxImage.Error);
             return 1;
         }
 

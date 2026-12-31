@@ -9,7 +9,7 @@ class AccountOwnershipTests {
         public readonly Dictionary<string, string> Local = new Dictionary<string, string>();
         public readonly string[] Records = new string[2];
         public readonly List<string> Writes = new List<string>();
-        public bool FailRemoveB, FailRecordB;
+        public bool FailRemoveB, FailRecordB, IgnoreRemove;
         public string Record(int slot) { return Records[slot]; }
         public string Sid(string name) { string sid; return Local.TryGetValue(name, out sid) ? sid : null; }
         public bool SidExists(string sid) { return Local.ContainsValue(sid); }
@@ -27,7 +27,7 @@ class AccountOwnershipTests {
             if (FailRemoveB && name == B) throw new InvalidOperationException("simulated failure");
             if (Sid(name) != sid) throw new Exception("unowned remove");
             Writes.Add("remove " + name);
-            Local.Remove(name);
+            if (!IgnoreRemove) Local.Remove(name);
         }
     }
     static void Check(bool yes, string text) { if (!yes) throw new Exception(text); }
@@ -67,6 +67,30 @@ class AccountOwnershipTests {
         Check(!f.Local.ContainsKey(A) && f.Records[0] == null && f.Records[1] != null, "partial uninstall evidence lost");
         f.FailRemoveB = false; Remove(f); Remove(f);
         Check(f.Local.Count == 0 && f.Records[1] == null, "retry failed");
+        var errors = new List<Exception>();
+        var lab = new Fake { FailRemoveB = true };
+        lab.Local[A] = first; lab.Local[B] = second;
+        TemporaryAccountCleanup.RemoveAndVerify(lab, "B", B, second, () => true, errors);
+        TemporaryAccountCleanup.RemoveAndVerify(lab, "A", A, first, () => true, errors);
+        Check(errors.Count == 1 && errors[0].Message.Contains(" B ") && errors[0].InnerException.Message == "simulated failure"
+            && lab.Sid(A) == null && lab.Sid(B) == second, "error hidden or peer cleanup skipped");
+        lab.FailRemoveB = false;
+        TemporaryAccountCleanup.RemoveAndVerify(lab, "B", B, first, () => true, errors);
+        Check(errors.Count == 2 && lab.Sid(B) == second && lab.Writes.Count == 1, "reused name not protected");
+        lab.IgnoreRemove = true;
+        TemporaryAccountCleanup.RemoveAndVerify(lab, "B", B, second, () => true, errors);
+        Check(errors.Count == 3 && lab.Sid(B) == second, "no readback after apparent success");
+        lab.IgnoreRemove = false;
+        TemporaryAccountCleanup.RemoveAndVerify(lab, "B", B, second, () => false, errors);
+        Check(errors.Count == 4 && lab.Sid(B) == null, "profile left behind without warning");
+        lab.Local[B] = second;
+        TemporaryAccountCleanup.RemoveAndVerify(lab, "B", B, second, () => { throw new UnauthorizedAccessException(); }, errors);
+        Check(errors.Count == 5 && errors[4].InnerException is UnauthorizedAccessException, "profile check failed silently");
+        var failure = TemporaryAccountCleanup.Report("Cleanup", errors);
+        Check(failure.Message.Contains(" B ") && failure.Message.Contains("simulated failure") &&
+            ((AggregateException)failure.InnerException).InnerExceptions.Count == errors.Count,
+            "top-level dialog lost the affected space or suppressed the cause");
+        Console.WriteLine("PASS temporary cleanup, peer continuity, changed identity, user and profile readback, verification error");
         Console.WriteLine("PASS collision, pair preflight, create, reuse, replaced SID, renamed SID, malformed record, legacy vault, swapped vault, failed receipt, partial uninstall and idempotent retry");
     }
 }
