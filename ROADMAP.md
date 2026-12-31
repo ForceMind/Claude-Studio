@@ -2,7 +2,9 @@
 
 ## 2026.12.30 · 官网自签版下载与生产回验
 
-**已核对待发布文件。** [官网](website/index.html)已同步 `2026.12.30` 的首页、下载链接、文件名、PowerShell 校验命令和 SHA-256。保留「未知发布者」「无法验证发布者」及校验失败即停止安装的提示。新自签包与本地验收文件一致，部署目录仅含四个网站文件、新版自签包和两个既有历史下载文件。已用页面所列命令核对安装包。待向 `claude-studio-sandbox` 发布并从生产域名下载复核。
+**已发布并从[正式官网](https://claude-studio-sandbox.pages.dev/#windows)下载回验通过。** Cloudflare Pages 项目 `claude-studio-sandbox` 的生产部署为 `c76577a7-c806-4da6-824a-7d19e555a7ef`，分支 `sandbox-account-ownership`，网站提交 `3b29556`。保留两个原有历史直链。当前主下载为 [2026.12.30 Windows x64 自签包](https://claude-studio-sandbox.pages.dev/downloads/ClaudeStudioSandbox-2026.12.30-windows-x64-Setup-self-signed.exe)。
+- 首页与下载均返回 HTTP 200。网页版本、下载地址、显示文件名及 PowerShell 校验命令一致，保留「未知发布者」「无法验证发布者」和校验失败停止安装的提示。按生产主页中的实际链接下载，文件为 265,904 字节，PE 版本 `2026.12.30.1`，SHA-256 为 `59F62745D136474CABAE690A7952621CA2214FA0DAD7F4AFE955632026E080A0`，与网页所列一致，且与已验收自签包逐字节相同。
+- 首页、脚本、样式、插画和两份历史下载的线上哈希均与发布目录一致。只做了 HTTP 下载及文件核对，未在浏览器渲染、执行安装器、改动在用安装或使用保留代理端口。生产回读报告 SHA-256 为 `B46180E53327D1616ED2E1D2E82369F3B77947C69D88976BC099C08814A22869`，原始报告仅留本机。
 
 ## 2026.12.30 · Windows 安装卸载与旧版恢复
 
