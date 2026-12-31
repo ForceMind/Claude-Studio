@@ -4,7 +4,8 @@
 
 - [GitHub Latest v0.13.2](https://github.com/ForceMind/Claude-Studio/releases/tag/v0.13.2) 指向 `2d74742`。安装版、便携版与 [SHA256SUMS.txt](https://github.com/ForceMind/Claude-Studio/releases/download/v0.13.2/SHA256SUMS.txt) 经过公开下载回检，大小和 SHA-256 与下表一致。
 - [生产清单 f12c5e8](https://github.com/ForceMind/Claude-Studio/commit/f12c5e8776de73da12b1c1520ed8cea4dc9d403f) 同时更新两个版型，从序号 7 升至 8。已从公开地址回读并核验 Ed25519 签名、文件、大小和摘要，有效至北京时间 2035 年 12 月 31 日结束。
-- 官网、仓库下载入口和正式更新源验收正在同步。
+- [仓库首页](https://github.com/ForceMind/Claude-Studio/commit/a9c987b97213888d99bc07a0fa1eb042d243c898)及[浏览器分支](https://github.com/ForceMind/Claude-Studio/commit/e8bc36af4c236dd4c2ffdd4ea70c2c3d9c6ab7aa)已核对安装版、便携版和校验清单链接。[Cloudflare Pages 生产部署](https://1557e698.claude-studio-1pm.pages.dev)与 [GitHub Pages 构建](https://github.com/ForceMind/Claude-Studio/actions/runs/53006345456)使用同一份官网文件。[官网](https://claude-studio.xincreates.com/)、[默认域名](https://claude-studio-1pm.pages.dev/)及[镜像](https://forcemind.github.io/Claude-Studio/)均返回 HTTP 200，首页与部署文件逐字节一致。
+- 正式更新源验收通过。[安装版](https://github.com/ForceMind/Claude-Studio/actions/runs/53006347349/job/164124893339)及[便携版](https://github.com/ForceMind/Claude-Studio/actions/runs/53006347349/job/164124893623)均由公开的 0.13.1 升级到 0.13.2。便携版另外使用带当前更新助手的 0.13.1 版本号测试副本，确认实际使用 Windows 8.3 临时短路径。三次均从生产源下载 0.13.2，核对 SHA-256，收到 INSTALLED 回执。自动重启和再次启动后，A、B 合成登录独立，设置、四个标签、顺序及选中项保留。
 
 ## Windows 0.13.2 项目签名候选与升级演练
 
