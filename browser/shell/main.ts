@@ -1375,6 +1375,14 @@ function appMenu(): MenuItemConstructorOptions[] {
       { label: '强制刷新', accelerator: 'Ctrl+Shift+R', click: menuAction({ type: 'force-reload' }) }
     ] },
     { label: '账户', submenu: accountMenu() },
+    { label: '诊断', submenu: [
+      { label: '加密保留最近 100 条脱敏事件', type: 'checkbox', checked: links.persistent, click: () => {
+        links.setPersistent(!links.persistent);
+        refreshMenu();
+      } },
+      { label: '关闭保留并清空记录', click: () => { links.setPersistent(false); refreshMenu(); } },
+      { label: '导出脱敏诊断报告', click: menuAction({ type: 'export-diagnostics' }) }
+    ] },
     productionUpdates?.menu() ?? { label: '更新', submenu: [{
       label: updatePolicyInvalid ? '更新策略无效，检查已暂停' : '未配置生产更新源', enabled: false
     }] },
@@ -1941,6 +1949,11 @@ async function start(): Promise<void> {
     (_details, callback) => callback({ cancel: true }));
   let recoveredSettings = false;
   settings = await loadSettings(root, { onRecovery: () => { recoveredSettings = true; } });
+  links.connect(root, safeStorage, Object.keys(settings.profiles), () => {
+    notice = '无法读写本地脱敏记录，请检查加密和目录权限。';
+    if (win && !closing) { refreshMenu(); publish(); }
+  });
+  app.once('quit', () => links.flush());
   if (!Object.hasOwn(settings.profiles, account)) account = Object.keys(settings.profiles)[0];
   saved = loadState(root, Object.keys(settings.profiles), settings.mailboxes);
   for (const [id, work] of Object.entries(saved.workspaces)) {

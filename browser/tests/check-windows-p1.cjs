@@ -170,8 +170,16 @@ function observeWorker() {
 
 function metrics(app, contents) {
   const group = app.getAppMetrics();
+  const privateFor = pid => {
+    const kb = group.find(p => p.pid === pid)?.memory.privateBytes;
+    return Number.isFinite(kb) ? Math.round(kb / 1024) : null;
+  };
   const mib = key => Math.round(group.reduce((sum, p) => sum + p.memory[key], 0) / 1024);
   return {
+    mainMiB: privateFor(process.pid), rendererMiB: privateFor(contents.getOSProcessId()),
+    heapMiB: Math.round(process.memoryUsage().heapUsed / 1048576),
+    handles: process.getActiveResourcesInfo().length,
+    listeners: app.eventNames().reduce((sum, name) => sum + app.listenerCount(name), 0),
     main: process.pid, renderer: contents.getOSProcessId(),
     pids: group.map(p => p.pid), workingSetMiB: mib('workingSetSize'),
     privateMiB: group.every(p => Number.isFinite(p.memory.privateBytes)) ? mib('privateBytes') : null
@@ -351,7 +359,7 @@ async function drive() {
   const latency = [];
   let rounds = 0, nextSample = 0, opened = 0, samples = 0, recoveries = 0;
   let identities, finalProcesses;
-  async function sample() {
+  async function sample(cooled = false) {
     const a = await read('A', 'metrics'), b = await read('B', 'metrics');
     const groups = [metrics(app, win.webContents), a.metrics, b.metrics];
     const current = groups.flatMap(g => [g.main, g.renderer]);
@@ -364,9 +372,11 @@ async function drive() {
     const row = {
       ms: Math.round(performance.now() - started), rounds, opened,
       workingSetMiB: groups.map(g => g.workingSetMiB), privateMiB: groups.map(g => g.privateMiB),
+      mainMiB: groups.map(g => g.mainMiB), rendererMiB: groups.map(g => g.rendererMiB),
+      heapMiB: groups.map(g => g.heapMiB), handles: groups.map(g => g.handles), listeners: groups.map(g => g.listeners),
       processes: groups.map(g => g.pids.length), contents: [a.count, b.count]
     };
-    console.log('P1-sample', scale, JSON.stringify(row));
+    console.log(cooled ? 'P1-cooled' : 'P1-sample', scale, JSON.stringify(row));
     samples++;
   }
   console.log('P1-start', scale, 'durationMs', duration, 'metrics order: shell A B');
@@ -411,6 +421,10 @@ async function drive() {
   const quantile = p => +latency[Math.ceil(rounds * p) - 1].toFixed(2);
   console.log('P1-switchMs', scale, 'p50', quantile(0.5), 'p95', quantile(0.95), 'max', quantile(1), 'samples', samples);
   console.log('P1-stable', scale, 'elapsedMs', Math.round(performance.now() - started), 'switches', rounds, 'popups', opened, 'proxyRecoveries', recoveries);
+  if (soak && scale === 1.5) {
+    await delay(30000);
+    await sample(true);
+  }
   assert.equal(workers.size, 2);
   const pids = [...workers.values()].map(child => { assert.equal(child.exitCode, null); return child.pid; });
   await fs.writeFile(path.join(process.env.CLAUDE_BROWSER_DATA_DIR, 'result.json'), JSON.stringify({ pids, finalProcesses, failures }));

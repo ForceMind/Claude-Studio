@@ -295,6 +295,55 @@ test('脱敏配置备份与诊断报告严格隐藏代理密码、邮箱地址�
   }
 });
 
+test('脱敏记录默认不写盘，开启后重启、重排、清除、停用及加密故障', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cb-history-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'link-history.bin');
+  const owner = 'user@private.test', ids = [owner, 'B'];
+  const settings = { profiles: { B: {}, [owner]: {} } };
+  let warnings = 0;
+  const vault = {
+    isEncryptionAvailable: () => true,
+    encryptString: s => {
+      assert.doesNotMatch(s, /@|private|https|cookie|sensitive/i);
+      return Buffer.from(s).reverse();
+    },
+    decryptString: b => b.reverse().toString()
+  };
+  const start = () => {
+    const h = new LinkHistory();
+    h.connect(root, vault, ids, () => warnings++);
+    return h;
+  };
+  let h = start();
+  h.record('link-tab', owner);
+  h.flush();
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+  h.setPersistent(true);
+  for (let i = 0; i < 110; ++i) h.record('auth-start', owner);
+  h.record('mail-routed', owner, 'B');
+  h.record('https://private.test/?cookie=sensitive', owner);
+  h.record('popup-open', 'B');
+  h.flush();
+  assert.doesNotMatch((await readFile(file)).toString(), /private|popup-open/);
+  h = start();
+  assert.equal(h.persistent, true);
+  assert.equal(h.export(settings).length, 100);
+  assert.deepEqual(h.export(settings).at(-2), { event: 'mail-routed', source: 2, target: 1 });
+  h.forget(owner);
+  h = start();
+  assert.deepEqual(h.export(settings), [{ event: 'popup-open', source: 1 }]);
+  h.setPersistent(false);
+  assert.equal(start().persistent, false);
+  assert.deepEqual(h.export(settings), []);
+  assert.equal(warnings, 0);
+  vault.isEncryptionAvailable = () => false;
+  h.setPersistent(true);
+  assert.equal(warnings, 1);
+  assert.equal(h.persistent, false);
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+});
+
 test('诊断事件仅保留类型与动态序号，过滤链接内容、子框架和外部字段，按账号清理', () => {
   const history = new LinkHistory();
   const owner = 'user@private.test';

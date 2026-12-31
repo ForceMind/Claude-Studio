@@ -41,23 +41,41 @@ export function recoveryStore(root: string, owner: string, tab: string, vault: V
   function requireVault() {
     if (!vault.isEncryptionAvailable()) throw new Error('无法加密恢复记录');
   }
-  function clear() { rmSync(file, { force: true }); }
+  // Each tab has one atomic encrypted journal. Keep recent conversations independently.
+  const limit = 20;
+  let unreadable = false;
+  function records(): RecordData[] {
+    requireVault();
+    if (!existsSync(file)) return [];
+    if (unreadable) throw new Error('恢复记录不可用');
+    try {
+      const row = JSON.parse(vault.decryptString(readFileSync(file)));
+      const entries = row.version === 1 ? [row.data] : row.version === 2 ? row.entries : null;
+      if (row.owner !== owner || row.tab !== tab || !Array.isArray(entries) || entries.length > limit ||
+          !entries.every(d => valid(d) && typeof d.page === 'string' && recoveryPage('https://claude.ai' + d.page) === d.page))
+        throw new Error('恢复记录不可用');
+      return entries;
+    } catch (error) {
+      unreadable = true;
+      throw error;
+    }
+  }
+  function clear() {
+    rmSync(file, { force: true });
+    unreadable = false;
+  }
   return {
     clear,
     read(page: string): RecordData | undefined {
-      requireVault();
-      if (!existsSync(file)) return;
-      const row = JSON.parse(vault.decryptString(readFileSync(file)));
-      if (row.version !== 1 || row.owner !== owner || row.tab !== tab || !valid(row.data))
-        throw new Error('恢复记录不可用');
-      return row.data.page === page ? row.data : undefined;
+      return records().find(row => row.page === page);
     },
     write(data: RecordData) {
       if (!valid(data) || recoveryPage('https://claude.ai' + data.page) !== data.page)
         throw new Error('恢复数据无效');
-      if (!data.text && data.scroll === null) return clear();
-      requireVault();
-      const bytes = vault.encryptString(JSON.stringify({ version: 1, owner, tab, data }));
+      const entries = records().filter(row => row.page !== data.page);
+      if (data.text || data.scroll !== null) entries.unshift(data);
+      if (!entries.length) return clear();
+      const bytes = vault.encryptString(JSON.stringify({ version: 2, owner, tab, entries: entries.slice(0, limit) }));
       mkdirSync(folder, { recursive: true });
       const temp = path.join(folder, randomUUID() + '.tmp');
       try {
@@ -243,7 +261,19 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
     clearTimeout(retry);
     retry = undefined;
   }
-  function reset() { cancelRetry(); generation++; href = ''; previous = undefined; ready = false; }
+  function reset() {
+    cancelRetry();
+    generation++;
+    href = '';
+    previous = undefined;
+    ready = false;
+  }
+  function committed() {
+    unsaved = disabled = false;
+    warned = undefined;
+    ready = true;
+    startTimer();
+  }
   async function restoreDocument(rev: number) {
     if (running) await running;
     if (stopped || disabled || finishing || rev !== generation) return;
@@ -262,18 +292,19 @@ export function trackRecovery(contents: WebContents, root: string, owner: string
   contents.on('did-start-navigation', event => {
     if (event.isMainFrame && !event.isSameDocument) reset();
   });
-  contents.on('dom-ready', () => { ready = true; void restoreDocument(generation); });
+  contents.on('dom-ready', () => { committed(); void restoreDocument(generation); });
   contents.on('did-navigate-in-page', (_event, url, main) => {
     if (!main) return;
     const old = recoveryPage(href);
     const next = recoveryPage(url);
     if (old === next && old) { href = url; return; }
     reset();
-    if (old && next && old !== next) {
+    committed();
+    if (old === '/new' && next && next !== old) {
       // A newly sent message changes /new into /chat/<id> without a full navigation.
-      try { store.clear(); } catch { warn(); }
+      try { store.write({ page: old, text: '', scroll: null }); } catch { warn(); }
     }
-    ready = true;
+    if (!active) void restoreDocument(generation);
   });
   return {
     dispose,

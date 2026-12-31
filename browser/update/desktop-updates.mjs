@@ -48,11 +48,44 @@ function checkPackageResponse(response, offset, total) {
   return resumed;
 }
 
-// Retain a prefix only in this open, private staging file and only for this signed offer.
+// The directory is edition-specific and the filename binds the prefix to the
+// entire signed payload. Never resume through a link or trust a stored offset.
+async function openPartial(file, total) {
+  const info = await lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  if (!info) return open(file, 'wx+', 0o600);
+  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) throw new ReleaseDataError('更新暂存文件无效。');
+  const handle = await open(file, 'r+');
+  try {
+    const current = await handle.stat();
+    if (current.dev !== info.dev || current.ino !== info.ino || current.nlink !== 1 || !current.isFile())
+      throw new ReleaseDataError('更新暂存文件已改变。');
+    if (current.size >= total) await handle.truncate(0);
+    return handle;
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
+async function readPrefix(staged, hash, control) {
+  const size = (await staged.stat()).size;
+  if (!size) return 0;
+  const buffer = Buffer.allocUnsafe(Math.min(256 * 1024, size));
+  for (let position = 0; position < size;) {
+    control.throwIfAborted();
+    const { bytesRead } = await staged.read(buffer, 0, Math.min(buffer.length, size - position), position);
+    if (!bytesRead) throw new ReleaseDataError('无法读取更新暂存文件。');
+    hash.update(buffer.subarray(0, bytesRead));
+    position += bytesRead;
+  }
+  return size;
+}
+
 async function transferPackage(staged, candidate, control, request, revalidate, progress, idleMs, delays) {
-  let size = 0;
   let hash = createHash('sha256');
-  progress(0, candidate.size, false);
+  let size = await readPrefix(staged, hash, control);
+  if (size) await revalidate();
+  progress(size, candidate.size, false);
   for (let attempt = 0; ; attempt++) {
     control.throwIfAborted();
     if (attempt) await revalidate();
@@ -233,6 +266,7 @@ export class DesktopUpdates {
       }
       control.throwIfAborted();
       if (this.#ready?.token !== asset.state.digest) await this.#removeReady();
+      if (!this.#download) await this.#discardOtherPrefixes(asset.available ? asset.state.digest : undefined);
       this.#candidate = asset.available ? { asset, envelope } : undefined;
       return asset.available ? asset.version : undefined;
     });
@@ -255,18 +289,33 @@ export class DesktopUpdates {
     await mkdir(this.#stagingDirectory, { recursive: true, mode: 0o700 });
     const directory = await mkdtemp(path.join(this.#stagingDirectory, 'package-'));
     const file = path.join(directory, 'ClaudeBrowser-' + candidate.version + this.#target.extension);
+    const partial = path.join(this.#stagingDirectory, token + '.part');
     let retained = false;
     try {
-      const staged = await open(file, 'wx', 0o600);
+      const staged = await openPartial(partial, candidate.size);
+      let preserve = false;
       try {
-        await transferPackage(staged, candidate, control,
-          (signal, offset) => this.#request(candidate.url, signal, {
-            githubRelease: this.#target.isGitHubReleaseAsset?.(candidate) === true, offset
-          }),
-          () => this.#serialize(() => this.#validateCandidate(token)),
-          progress, this.#downloadIdleMs, this.#retryDelays);
+        try {
+          await transferPackage(staged, candidate, control,
+            (signal, offset) => this.#request(candidate.url, signal, {
+              githubRelease: this.#target.isGitHubReleaseAsset?.(candidate) === true, offset
+            }),
+            () => this.#serialize(() => this.#validateCandidate(token)),
+            progress, this.#downloadIdleMs, this.#retryDelays);
+        } catch (error) {
+          // Keep only incomplete transfers. Invalid responses, expired offers and
+          // failed integrity checks must force a fresh download on the next attempt.
+          const { size } = await staged.stat();
+          preserve = !(error instanceof ReleaseDataError) && error?.retryable !== false &&
+            size > 0 && size < candidate.size && this.#candidate?.asset.state.digest === token;
+          if (preserve) await staged.sync();
+          throw error;
+        } finally {
+          await staged.close();
+        }
+        await rename(partial, file);
       } finally {
-        await staged.close();
+        if (!preserve) await rm(partial, { force: true });
       }
       control.throwIfAborted();
       await this.#verifyPlatform(file, candidate, AbortSignal.any([control, AbortSignal.timeout(10 * 60_000)]));
@@ -369,6 +418,17 @@ export class DesktopUpdates {
   async #removePackage({ file, directory }) {
     await rm(file, { force: true });
     await rmdir(directory);
+  }
+
+  async #discardOtherPrefixes(keep) {
+    const files = await readdir(this.#stagingDirectory, { withFileTypes: true }).catch(error => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const entry of files) {
+      if (entry.isFile() && /^[a-f0-9]{64}\.part$/.test(entry.name) && entry.name !== keep + '.part')
+        await rm(path.join(this.#stagingDirectory, entry.name), { force: true });
+    }
   }
 
   async #recoverStaging() {

@@ -193,6 +193,63 @@ test('合成重启按账号、标签和对话恢复明文内容与滚动位置�
   assert.equal(store().read(page).text, '');
 });
 
+test('切换会话与重启按标签分别恢复，发送新对话只清理 /new，兼容旧密文', async t => {
+  const { open, root, vault, store } = fixture(t);
+  const other = page.replace('11111111', '22222222');
+  const data = { page, text: draft, scroll: 241 };
+  store().write(data);
+  const file = readdirSync(root, { recursive: true }).find(f => f.endsWith('.bin'));
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(path.join(root, file), vault.encryptString(JSON.stringify({ version: 1, owner: 'A', tab: 't1', data })));
+  const tab = open();
+  await tab.load();
+  const change = (key, text, pos) => {
+    tab.editor.children = [];
+    tab.editor.innerText = text;
+    tab.pane.scrollTop = pos;
+    tab.context.location = new URL('https://claude.ai' + key);
+    tab.contents.emit('did-navigate-in-page', {}, tab.context.location.href, true);
+    return tab.flush();
+  };
+  await change(other, '第二条', 732);
+  await change('/new', '发送了', 0);
+  await change(page, '', 0);
+  assert.equal(tab.editor.children.map(n => n.textContent).join('\n'), draft);
+  assert.equal(tab.pane.scrollTop, 241);
+  await tab.finish();
+  assert.equal(store().read('/new'), undefined);
+  assert.deepEqual(store().read(page), data);
+  const back = open('A', 't1', 'https://claude.ai' + other);
+  await back.load();
+  assert.equal(back.pane.scrollTop, 732);
+  assert.equal(back.editor.children[0].textContent, '第二条');
+  assert.equal(store('B').read(other), undefined);
+  assert.equal(store('A', 't2').read(other), undefined);
+});
+
+test('异常阻止当前草稿休眠，离开后释放，迟到的异常不能污染新页', async t => {
+  const { open, vault } = fixture(t);
+  for (const mode of ['overflow', 'encryption', 'late']) {
+    vault.isEncryptionAvailable = () => mode !== 'encryption';
+    const tab = open('A', mode);
+    let resolve;
+    if (mode === 'late') {
+      tab.contents.executeJavaScriptInIsolatedWorld = () => new Promise(r => { resolve = r; });
+      tab.contents.emit('dom-ready');
+    } else {
+      tab.editor.innerText = 'a'.repeat(100001);
+      await tab.load();
+      assert.equal(await tab.flush(), false);
+    }
+    tab.contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    tab.context.location = new URL('https://example.test/');
+    tab.contents.emit('dom-ready');
+    resolve?.({ overflow: true });
+    assert.equal(await tab.flush(), true, mode);
+    tab.dispose();
+  }
+});
+
 test('等待编辑器和历史消息，保留网页草稿，用户滚动或输入后不再回填', async t => {
   const { open, store } = fixture(t);
   store().write({ page, text: draft, scroll: 886 });

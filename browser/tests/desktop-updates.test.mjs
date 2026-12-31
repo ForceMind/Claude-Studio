@@ -213,6 +213,78 @@ test('慢速下载持续收到数据时重置空闲计时，不因总用时超�
   assert.equal(attempts, 1);
 });
 
+test('重启后两种发行形式按签名清单续传，再次断流仍保留，安装前再次验签', async t => {
+  for (const setup of [false, true]) {
+    const demo = await sandbox(t);
+    const setupBase = 'https://downloads.example.test/setup/';
+    const policy = setup ? desktopTarget({ ...raw, targets: { ...raw.targets,
+      'win32-x64-setup': { ...raw.targets['win32-x64'], feed: 'https://manifest.example.test/setup.json', assets: [setupBase] }
+    } }, 'win32', 'x64', '0.5.0', 'setup') : target;
+    const envelope = manifest(setup ? { edition: 'setup', url: setupBase + 'ClaudeBrowser-Setup.exe' } : {});
+    const offsets = [];
+    let verified = 0;
+    for (let phase = 0; phase < 3; ++phase) {
+      const updater = demo.create({
+        target: policy, retryDelays: [],
+        request: async (url, _control, options) => {
+          if (url === policy.feed) return new Response(envelope);
+          offsets.push(options.offset);
+          if (!phase) return interrupted(6);
+          if (phase === 1) return new Response(new ReadableStream({
+            start(controller) { controller.enqueue(fileBytes.subarray(6, 11)); },
+            pull(controller) { controller.error(new Error('reset')); }
+          }), { status: 206, headers: remainder(6).headers });
+          return remainder(options.offset);
+        },
+        verifyPlatform: async file => { assert.deepEqual(await readFile(file), fileBytes); verified++; }
+      });
+      await updater.check(signal);
+      const token = updater.offer.token;
+      if (phase < 2) await assert.rejects(updater.download(token));
+      else {
+        await updater.download(token);
+        await updater.verifyReady(token);
+      }
+      await updater.close();
+    }
+    assert.deepEqual(offsets, [0, 6, 11]);
+    assert.equal(verified, 2);
+  }
+});
+
+test('跨重启清单变化或忽略范围则重下，损坏前缀与错位响应不交给安装器', async t => {
+  for (const mode of ['changed', 'ignored', 'corrupt', 'wrong-range', 'exit']) {
+    const demo = await sandbox(t);
+    const started = Promise.withResolvers();
+    const first = demo.create({ retryDelays: [], verifyPlatform: async () => assert.fail(),
+      request: async url => url === feed ? new Response(manifest()) : interrupted(6, mode === 'exit') });
+    await first.check(signal);
+    const pending = assert.rejects(first.download(first.offer.token, n => { if (n) started.resolve(); }));
+    await started.promise;
+    if (mode !== 'exit') await pending;
+    await first.close();
+    await pending;
+    const dir = path.join(demo.root, 'update-staging', 'win32-x64-stable');
+    const [name] = await readdir(dir);
+    assert.match(name, /^[0-9a-f]{64}\.part$/);
+    if (mode === 'corrupt') await writeFile(path.join(dir, name), 'broken');
+    const next = demo.create({ request: async (url, _control, options) => {
+      if (url === feed) return new Response(manifest(mode === 'changed' ? { sequence: 8 } : {}));
+      assert.equal(options.offset, mode === 'changed' ? 0 : 6);
+      return ['changed','ignored'].includes(mode) ? new Response(fileBytes) :
+        remainder(options.offset, mode === 'wrong-range' ? 2 : 6);
+    }, verifyPlatform: async file => assert.deepEqual(await readFile(file), fileBytes) });
+    await next.check(signal);
+    const download = next.download(next.offer.token);
+    if (['corrupt','wrong-range'].includes(mode)) {
+      await assert.rejects(download, ReleaseDataError);
+      assert.equal(next.ready, undefined);
+    } else await download;
+    await next.close();
+    assert.deepEqual(await readdir(dir), []);
+  }
+});
+
 test('服务端忽略 Range 时从零重下，不拼接旧前缀；中断次数有上限', async t => {
   for (const success of [true, false]) {
     let attempts = 0;

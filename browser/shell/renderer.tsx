@@ -380,7 +380,7 @@ function SettingsPanel({ state, send }: {
         <button className="secondary" type="button" disabled={busy}
           onClick={() => void manage({ type: 'export-diagnostics' })}>导出诊断报告</button>
       </div>
-      <p className="hint">诊断报告包含本次运行最近 100 条登录跳转、弹窗与链接处理事件，仅显示事件类型和账号序号，不含网址或邮件内容。</p>
+      <p className="hint">诊断报告仅列出最近 100 条跳转、弹窗与链接事件的类型和账号序号。默认仅本次运行保留，可在主菜单「诊断」中开启本机加密保存或清空记录。</p>
     </fieldset>}
     <PreferenceField key={id + '-mail'} label="此账号的旧邮箱" presets={mailboxOptions} discouraged={chineseMailbox}
       value={form.mail} change={mail => setForm({ ...form, mail })} customLabel="自定义 HTTPS 邮箱主页"

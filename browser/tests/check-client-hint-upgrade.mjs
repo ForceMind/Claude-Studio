@@ -1,9 +1,10 @@
-// Run both bundled desktop shells with disposable data and a loopback proxy that drops every request.
+// Run both bundled desktop shells with disposable data and a loopback-only HTTPS fixture.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import net from 'node:net';
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID, X509Certificate } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import electron from 'electron';
@@ -25,15 +26,29 @@ const a = randomUUID();
 const b = randomUUID();
 const mail = randomUUID();
 const origin = 'https://migration-fixture.test';
-const proxy = net.createServer(socket => socket.destroy());
+const proxy = http.createServer((_req, res) => res.writeHead(403).end());
+const sockets = new Set();
+proxy.on('connection', socket => {
+  sockets.add(socket);
+  socket.once('close', () => sockets.delete(socket));
+  socket.on('error', () => socket.destroy());
+});
 const shared = { name: 'Synthetic', address: 'example@migration-fixture.test', url: origin + '/mail' };
 const profile = { language: 'en-US', zone: 'UTC', mail: '' };
 // A driver in Electron's main process inspects the real shell without a debugging port.
 const driver = [
   "const assert = require('node:assert/strict');",
   "const { app, BrowserWindow, session } = require('electron');",
-  "const [entry, origin, a, b, mail, phase, port, expectNative, initial] = JSON.parse(process.argv.at(-1));",
+  "const [entry, origin, a, b, mail, phase, port, expectNative, initial, pin] = JSON.parse(process.argv.at(-1));",
   "console.log('Starting bundled shell ' + phase);",
+  "let loaded = false;",
+  "app.on('certificate-error', (event, _wc, url, _error, cert, callback) => {",
+  "  if (new URL(url).origin !== origin || new (require('node:crypto').X509Certificate)(cert.data).fingerprint256 !== pin) return;",
+  "  event.preventDefault(); callback(true);",
+  "});",
+  "app.on('web-contents-created', (_event, wc) => wc.on('did-finish-load', async () => {",
+  "  if (wc.getURL() === origin + '/a') loaded = await wc.executeJavaScript('document.title').catch(() => '') === 'migration-ok';",
+  "}));",
   "require(entry);",
   "(async () => {",
   "  let win;",
@@ -45,6 +60,11 @@ const driver = [
   "  }",
   "  assert.ok(win, 'the bundled shell must render');",
   "  if (expectNative) assert.equal(typeof session.defaultSession.setRestrictHighEntropyUserAgentHints, 'function');",
+  "  if (phase === 'restart') {",
+  "    while (!loaded && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 40));",
+  "    assert.ok(loaded, 'restored migration page must load via the synthetic HTTPS proxy');",
+  "    console.log('PASS migration HTTPS navigation');",
+  "  }",
   "  const shell = code => win.webContents.executeJavaScript(code);",
   "  assert.equal((await shell('window.claudeBrowser.read()')).active, a);",
   "  assert.equal(await shell('window.claudeBrowser.send({type:\"account\",id:\"B\"})'), undefined);",
@@ -89,6 +109,24 @@ const driver = [
 ].join('\n');
 
 try {
+  const key = path.join(root, 'fixture.key'), cert = path.join(root, 'fixture.crt');
+  const conf = path.join(root, 'fixture.cnf');
+  await writeFile(conf, '[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN=migration-fixture.test\n[ext]\nsubjectAltName=DNS:migration-fixture.test\n');
+  execFileSync('C:/Program Files/Git/usr/bin/openssl.exe', ['req', '-x509', '-newkey', 'rsa:2048',
+    '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-config', conf], { windowsHide: true, timeout: 15000, stdio: 'ignore' });
+  const pem = await readFile(cert);
+  const pin = new X509Certificate(pem).fingerprint256;
+  const site = https.createServer({ key: await readFile(key), cert: pem }, (req, res) => {
+    if (!['/a', '/mail'].includes(req.url)) return res.writeHead(404).end();
+    res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
+    res.end('<!doctype html><title>migration-ok</title><link rel="icon" href="data:,">');
+  });
+  proxy.on('connect', (req, socket, head) => {
+    if (req.url !== 'migration-fixture.test:443') return socket.destroy();
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    if (head.length) socket.unshift(head);
+    site.emit('connection', socket);
+  });
   await new Promise((resolve, reject) => {
     proxy.once('error', reject);
     proxy.listen(0, '127.0.0.1', resolve);
@@ -123,7 +161,7 @@ try {
       delete env.PORTABLE_EXECUTABLE_DIR;
       // Pass one JSON argument so Electron's launcher does not parse a positional URL as its target.
       const child = spawn(prototype ? candidateEngine : electron, ['--user-data-dir=' + path.join(data, 'electron'), script,
-        JSON.stringify([entry, origin, a, b, mail, phase, port, prototype, initial])], {
+        JSON.stringify([entry, origin, a, b, mail, phase, port, prototype, initial, pin])], {
         env, stdio: ['ignore', 'pipe', 'inherit'], cwd: workspace, windowsHide: false, timeout: 35000
       });
       child.stdout.pipe(process.stdout, { end: false });
@@ -137,6 +175,7 @@ try {
     }
   }
 } finally {
+  for (const socket of sockets) socket.destroy();
   if (proxy.listening) await new Promise(resolve => proxy.close(resolve));
   assert.equal(path.dirname(path.resolve(root)), path.resolve(parent));
   assert.match(path.basename(root), /^hints-upgrade-/);

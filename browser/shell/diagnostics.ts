@@ -1,3 +1,6 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import type { WebContents } from 'electron';
 import { restorableURL, webURL } from './model.ts';
 import type { InstanceSnapshot } from '../instances/protocol.ts';
@@ -10,16 +13,95 @@ const linkEvents = [
 ] as const;
 export type LinkEvent = typeof linkEvents[number];
 
-// Session-only, bounded. Resolve IDs only at export, after any reorder or removal.
+type HistoryVault = {
+  isEncryptionAvailable(): boolean;
+  encryptString(value: string): Buffer;
+  decryptString(value: Buffer): string;
+};
+type LinkRow = { event: LinkEvent; owner: string; target?: string };
+
+// Opt-in is represented by the encrypted journal itself. Account numbers are
+// resolved at export, never persisted across reorders or reused for another ID.
 export class LinkHistory {
-  private rows: { event: LinkEvent; owner: string; target?: string }[] = [];
+  private rows: LinkRow[] = [];
+  private disk?: { file: string; vault: HistoryVault; warn: () => void };
+  private timer?: ReturnType<typeof setTimeout>;
+  private salt: string = randomUUID();
+  private enabled = false;
+  get persistent() { return this.enabled; }
+  private key(id: string) {
+    return createHash('sha256').update(this.salt).update(id).digest('hex');
+  }
+  connect(root: string, vault: HistoryVault, ids: string[], warn: () => void) {
+    const file = path.join(root, 'link-history.bin');
+    this.disk = { file, vault, warn };
+    if (!existsSync(file)) return;
+    try {
+      const info = lstatSync(file);
+      if (!info.isFile() || info.size > 131072 || !vault.isEncryptionAvailable()) throw new Error();
+      const data = JSON.parse(vault.decryptString(readFileSync(file)));
+      if (data.version !== 1 || typeof data.salt !== 'string' || !/^[a-f0-9-]{36}$/.test(data.salt) ||
+          !Array.isArray(data.rows) || data.rows.length > 100) throw new Error();
+      this.salt = data.salt;
+      const byKey = new Map(ids.map(id => [this.key(id), id]));
+      this.rows = data.rows.flatMap((row: LinkRow) => {
+        const owner = byKey.get(row.owner);
+        const target = row.target === undefined ? undefined : byKey.get(row.target);
+        if (!linkEvents.includes(row.event) || !owner || (row.target !== undefined && !target)) return [];
+        return [{ event: row.event, owner, target }];
+      });
+      this.enabled = true;
+      if (this.rows.length !== data.rows.length) this.flush();
+    } catch {
+      warn();
+    }
+  }
+  setPersistent(value: boolean) {
+    if (!this.disk) return;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    if (!value) {
+      try { rmSync(this.disk.file, { force: true }); }
+      catch { this.disk.warn(); return; }
+      this.rows = [];
+      this.salt = randomUUID();
+    }
+    this.enabled = value;
+    if (value) this.flush();
+  }
+  flush() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    if (!this.enabled || !this.disk) return;
+    const { file, vault, warn } = this.disk;
+    const temp = file + '.' + randomUUID() + '.tmp';
+    try {
+      if (!vault.isEncryptionAvailable()) throw new Error();
+      const rows = this.rows.map(({ event, owner, target }) => ({
+        event, owner: this.key(owner), target: target === undefined ? undefined : this.key(target)
+      }));
+      const bytes = vault.encryptString(JSON.stringify({ version: 1, salt: this.salt, rows }));
+      writeFileSync(temp, bytes, { flag: 'wx', mode: 0o600, flush: true });
+      renameSync(temp, file);
+    } catch {
+      this.enabled = false;
+      // A failed rewrite must not resurrect pre-clear records at restart.
+      try { rmSync(temp, { force: true }); rmSync(file, { force: true }); } catch { /* report below */ }
+      warn();
+    }
+  }
   record(event: LinkEvent, owner: string, target?: string) {
     if (!linkEvents.includes(event)) return;
     this.rows.push({ event, owner, target });
     if (this.rows.length > 100) this.rows.shift();
+    if (this.enabled && !this.timer) {
+      this.timer = setTimeout(() => this.flush(), 500);
+      this.timer.unref();
+    }
   }
   forget(id: string) {
     this.rows = this.rows.filter(row => row.owner !== id && row.target !== id);
+    this.flush();
   }
   export(settings: Settings) {
     const ids = new Map(Object.keys(settings.profiles).map((id, i) => [id, i + 1]));

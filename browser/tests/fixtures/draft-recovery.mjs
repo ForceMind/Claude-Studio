@@ -80,6 +80,22 @@ export async function checkDraftRecovery({ root, tempDir, executable, certPem, m
         await until(() => evaluate('document.querySelector("#editor")?.textContent === ' + JSON.stringify(text) +
           ' && document.querySelector("#reader")?.scrollTop === ' + top), account + ' ' + scenario, 12000);
         assert.equal(manager.snapshot(account).visible, visible);
+        if (visible) {
+          const second = draftPath.replace('11111111', '22222222');
+          const switchTo = (route, value, position) => evaluate(
+            'history.pushState(null, "", ' + JSON.stringify(route) + ');' +
+            'document.querySelector("#editor").textContent = ' + JSON.stringify(value) + ';' +
+            'document.querySelector("#reader").scrollTop = ' + position);
+          await switchTo(second, 'second-' + account, 162);
+          await new Promise(resolve => setTimeout(resolve, 2750));
+          await switchTo(draftPath, '', 0);
+          await until(() => evaluate('document.querySelector("#editor").textContent === ' + JSON.stringify(text) +
+            ' && document.querySelector("#reader").scrollTop === ' + top), 'first conversation', 8000);
+          await switchTo(second, '', 0);
+          await until(() => evaluate('document.querySelector("#editor").textContent === ' + JSON.stringify('second-' + account) +
+            ' && document.querySelector("#reader").scrollTop === 162'), 'second conversation', 8000);
+          console.log('PASS per-conversation drafts', account);
+        }
         console.log('PASS draft and scroll:', account, scenario, top);
       }
     } finally { await manager.shutdownAll(); }
